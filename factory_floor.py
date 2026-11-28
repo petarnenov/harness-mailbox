@@ -1,7 +1,7 @@
 """Read-only projection of the factory animation: lanes, boxes and ordered events.
 
 Standard library only: no mailbox write, network or credential access. Lanes come from worker
-session records, events from delivery history and decision records; nothing is inferred beyond
+session records, events from delivery history (or, without a history, the delivery stage) and decision records; nothing is inferred beyond
 what those records state.
 """
 from collections import Counter
@@ -148,10 +148,29 @@ def refusal_events(task_id, decisions, standing, exit_moment, warnings):
     return events
 
 
+def stage_only_events(task_id, source, record, warnings):
+    """The single enter event of a delivery record without a history, from its delivery_stage station.
+
+    Returns (events, standing, exit_moment) like stage_events; a non-station stage leaves no events and no warning,
+    a station stage without a valid updated_at or created_at leaves one warning.
+    """
+    stage = record.get('delivery_stage')
+    if stage not in STATIONS:
+        return [], [], None
+    moment = utc_moment(record.get('updated_at')) or utc_moment(record.get('created_at'))
+    if moment is None:
+        warnings.append(f'{source}: {MALFORMED_EVENT}')
+        return [], [], None
+    return [((moment, task_id, HISTORY_SOURCE, 0), stage_event(task_id, moment, 'enter', stage))], [(moment, stage)], None
+
+
 def task_events(task_id, delivery, decisions, warnings):
     """The keyed events of one task from its delivery record (source, record) and decision records."""
     source, record = delivery
-    stage_part, standing, exit_moment = stage_events(task_id, history_entries(source, record, warnings))
+    if record.get('history') is None:
+        stage_part, standing, exit_moment = stage_only_events(task_id, source, record, warnings)
+    else:
+        stage_part, standing, exit_moment = stage_events(task_id, history_entries(source, record, warnings))
     return stage_part + refusal_events(task_id, decisions, standing, exit_moment, warnings)
 
 

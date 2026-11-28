@@ -487,13 +487,93 @@ class GuardedReadTests(FactoryCase):
                 payload = self.payload()
                 self.assertEqual(([], [f'deliveries/T-H.json: {MALFORMED}']), (payload['boxes'], payload['warnings']))
 
-    def test_history_that_is_absent_or_null_gives_no_box_and_no_warning(self):
-        self.owned_task_record('T-H')
-        for record in ({'delivery_stage': 'review'}, {'delivery_stage': 'review', 'history': None}):
-            with self.subTest(record=record):
-                self.put('deliveries/T-H.json', record)
+    def put_historyless(self, task_id='T-H', **fields):
+        self.owned_task_record(task_id)
+        self.put(f'deliveries/{task_id}.json', fields)
+
+    def test_a_record_without_history_at_a_station_gets_a_box_and_one_enter_event_at_its_updated_at(self):
+        for stage in fixture.STAGE_ORDER:
+            for history in ({}, {'history': None}):
+                with self.subTest(stage=stage, history=history):
+                    self.put_historyless(delivery_stage=stage, updated_at=stamp(7), created_at=stamp(1), **history)
+                    payload = self.payload()
+                    self.assertEqual([('T-H', stage)], [(box['task_id'], box['stage']) for box in payload['boxes']])
+                    self.assertEqual([], payload['warnings'])
+                    self.assertEqual([{'id': f'T-H/stage/{stage}', 'task_id': 'T-H', 'kind': 'enter', 'stage': stage, 'gate': None,
+                                       'at': stamp(7)}], payload['events'])
+
+    def test_a_record_without_history_falls_back_to_created_at_when_updated_at_is_missing_or_invalid(self):
+        for name, fields in (('missing', {}), ('not text', {'updated_at': 5}), ('naive', {'updated_at': '2026-11-20T09:05:00'}),
+                             ('garbage', {'updated_at': 'yesterday'}), ('null', {'updated_at': None})):
+            with self.subTest(name):
+                self.put_historyless(delivery_stage='review', created_at=stamp(3), **fields)
                 payload = self.payload()
-                self.assertEqual(([], []), (payload['boxes'], payload['warnings']))
+                self.assertEqual(([('enter', 'review', stamp(3))], []),
+                                 ([(e['kind'], e['stage'], e['at']) for e in payload['events']], payload['warnings']))
+                self.assertEqual(['T-H'], [box['task_id'] for box in payload['boxes']])
+
+    def test_a_record_without_history_normalises_a_non_utc_offset_to_utc(self):
+        self.put_historyless(delivery_stage='implementation', updated_at='2026-11-20T11:30:00+02:00')
+        self.assertEqual(['2026-11-20T09:30:00Z'], [event['at'] for event in self.payload()['events']])
+
+    def test_a_record_without_history_reads_delivery_stage_only_not_process_stage(self):
+        self.put_historyless(process_stage='review', updated_at=stamp(2))
+        payload = self.payload()
+        self.assertEqual(([], [], []), (payload['boxes'], payload['events'], payload['warnings']))
+
+    def test_a_record_without_history_at_a_non_station_stage_gives_no_box_no_event_and_no_warning_whatever_its_times(self):
+        for stage in ('ready', 'complete', None, 'other', 5):
+            for times in ({'updated_at': stamp(2)}, {}, {'updated_at': 'yesterday', 'created_at': 5}):
+                with self.subTest(stage=stage, times=times):
+                    fields = dict(times) if stage is None else {'delivery_stage': stage, **times}
+                    self.put_historyless(**fields)
+                    payload = self.payload()
+                    self.assertEqual(([], [], []), (payload['boxes'], payload['events'], payload['warnings']))
+
+    def test_a_record_without_history_at_a_station_and_without_a_valid_time_gives_no_box_and_one_warning(self):
+        for name, times in (('no times', {}), ('both invalid', {'updated_at': 'yesterday', 'created_at': '2026-11-20T09:05:00'}),
+                            ('not text', {'updated_at': 5, 'created_at': ['x']}), ('null', {'updated_at': None, 'created_at': None})):
+            with self.subTest(name):
+                self.put_historyless(delivery_stage='verification', **times)
+                payload = self.payload()
+                self.assertEqual(([], [], ['deliveries/T-H.json: malformed factory event']),
+                                 (payload['boxes'], payload['events'], payload['warnings']))
+
+    def test_a_refusal_decided_after_the_enter_moment_of_a_record_without_history_is_a_refuse_event_at_its_station(self):
+        self.put_historyless(delivery_stage='implementation', updated_at=stamp(5))
+        self.put('decisions/T-H/g2.json', {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(6)})
+        self.assertEqual([('T-H/stage/implementation', 'enter', 'implementation', None), ('T-H/refuse/g2', 'refuse', 'implementation', 'g2')],
+                         [(e['id'], e['kind'], e['stage'], e['gate']) for e in self.events_of('T-H')])
+
+    def test_a_refusal_decided_before_the_enter_moment_of_a_record_without_history_is_left_out(self):
+        self.put_historyless(delivery_stage='implementation', updated_at=stamp(5))
+        self.put('decisions/T-H/g2.json', {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(4)})
+        self.assertEqual([('enter', 'implementation')], self.steps_of('T-H'))
+
+    def test_a_done_or_cancelled_task_with_a_record_without_history_at_a_station_gets_no_box_no_event_and_no_warning(self):
+        for status in ('done', 'cancelled'):
+            with self.subTest(status=status):
+                self.put('tasks/proj-alpha/T-H.json', {'id': 'T-H', 'project': 'proj-alpha', 'owner_session_id': ALPHA, 'status': status})
+                self.put('deliveries/T-H.json', {'delivery_stage': 'review', 'updated_at': stamp(5)})
+                payload = self.payload()
+                self.assertEqual(([], [], []), (payload['boxes'], payload['events'], payload['warnings']))
+
+    def test_a_history_list_wins_over_delivery_stage_and_updated_at_of_the_record(self):
+        self.owned_task_record('T-H')
+        self.put('deliveries/T-H.json', {'delivery_stage': 'review', 'updated_at': stamp(9), 'created_at': stamp(8),
+                                         'history': [{'stage': 'investigating', 'at': stamp(1)}, {'stage': 'review', 'at': stamp(2)}]})
+        self.assertEqual([('T-H/stage/investigating', stamp(1)), ('T-H/stage/review', stamp(2))],
+                         [(event['id'], event['at']) for event in self.events_of('T-H')])
+
+    def test_an_empty_history_list_gives_no_event_even_when_the_record_has_a_station_and_times(self):
+        self.owned_task_record('T-H')
+        self.put('deliveries/T-H.json', {'delivery_stage': 'review', 'updated_at': stamp(9), 'history': []})
+        self.assertEqual([], self.events_of('T-H'))
+
+    def test_a_record_without_history_and_without_a_task_gives_no_box(self):
+        self.put('deliveries/T-NONE.json', {'delivery_stage': 'review', 'updated_at': stamp(2)})
+        payload = self.payload()
+        self.assertEqual(([], []), (payload['boxes'], payload['events']))
 
     def test_a_history_that_is_not_a_list_leaves_the_other_tasks_projected(self):
         self.task('T-GOOD', [('investigating', 1)])
