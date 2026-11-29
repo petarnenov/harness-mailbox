@@ -6,7 +6,8 @@ const factoryStations = ['investigating', 'implementation', 'review', 'verificat
 const factoryKinds = ['enter', 'move', 'refuse', 'exit'];
 const factoryGates = ['g1', 'g2', 'report'];
 const factoryLastStatuses = ['working', 'idle', 'waiting', 'blocked'];
-const factorySpeeds = [0.5, 1, 2, 4];
+const factoryDefaultSpeed = 0.5;
+const factorySpeeds = [factoryDefaultSpeed, 1, 2, 4];
 const factoryStepSeconds = 1;
 const factoryLibraries = ['/vendor/pixi-8.23.0.min.js', '/vendor/pixi-unsafe-eval-8.23.0.min.js', '/vendor/gsap-3.15.1.min.js'];
 const factoryTexts = {
@@ -38,7 +39,7 @@ const factoryPalettes = {
   }
 };
 const factoryView = {
-  shown: false, opening: false, opened: false, userPaused: false, speed: 1, ticket: 0,
+  shown: false, opening: false, opened: false, userPaused: false, speed: factoryDefaultSpeed, ticket: 0,
   app: null, full: null, scope: { limited: false, taskIds: new Set(), key: 'open' }, replayId: '', plan: null, scene: null, layout: null, state: [], master: null,
   playedIds: new Set(), playedCount: 0, width: 0, height: 0, failure: ''
 };
@@ -266,7 +267,7 @@ function factoryPalette(theme) {
 
 function factorySpeedFrom(value) {
   const speed = Number(value);
-  return factorySpeeds.includes(speed) ? speed : 1;
+  return factorySpeeds.includes(speed) ? speed : factoryDefaultSpeed;
 }
 
 function factoryLaneSlots(frame, index) {

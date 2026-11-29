@@ -570,6 +570,18 @@ test('pause stops the timeline and play resumes it', async () => {
   assert.equal(statusText(page), 'Replay · Title of t1 · event 3 of 3');
 });
 
+test('the factory starts current state and replay at half speed', async () => {
+  const page = newFactory();
+  const current = await openFactory(page, fullPayload());
+  assert.equal(current.speed, 0.5);
+  assert.equal(current.master.timeScales.at(-1), 0.5);
+  assert.equal(current.scene.ambient[0].timeScales.at(-1), 0.5);
+  assert.equal(current.scene.work.t1.tween.timeScales.at(-1), 0.5);
+
+  const replay = await chooseReplay(page, 't1');
+  assert.equal(replay.master.timeScales.at(-1), 0.5);
+});
+
 test('speed sets the time scale', async () => {
   const page = newFactory();
   const current = await openFactory(page, fullPayload());
@@ -577,13 +589,13 @@ test('speed sets the time scale', async () => {
   const speed = page.element('factory-speed');
   const scaled = () => [current.master, ...current.scene.ambient, ...Object.values(current.scene.work).map(work => work.tween)];
 
-  for (const [value, expected] of [['2', 2], ['4', 4], ['0.5', 0.5], ['1', 1], ['3', 1], ['fast', 1], ['', 1]]) {
+  for (const [value, expected] of [['2', 2], ['4', 4], ['0.5', 0.5], ['1', 1], ['3', 0.5], ['fast', 0.5], ['', 0.5]]) {
     speed.value = value;
     speed.fire('change');
     assert.equal(current.speed, expected, 'value ' + JSON.stringify(value));
     assert.ok(scaled().every(tween => tween.timeScales.at(-1) === expected));
   }
-  assert.deepEqual([0.5, 1, 2, 4, 3, 'x'].map(value => page.call('factorySpeedFrom', value)), [0.5, 1, 2, 4, 1, 1]);
+  assert.deepEqual([0.5, 1, 2, 4, 3, 'x'].map(value => page.call('factorySpeedFrom', value)), [0.5, 1, 2, 4, 0.5, 0.5]);
 });
 
 // ---- scene and steps ----
@@ -1329,6 +1341,7 @@ test('speed stays enabled in both views', async () => {
 
   const replay = await chooseReplay(page, 't1');
   assert.equal(speed.disabled, false);
+  assert.equal(replay.master.timeScales.at(-1), 2);
   speed.value = '4';
   speed.fire('change');
   assert.equal(replay.speed, 4);
