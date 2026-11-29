@@ -282,17 +282,18 @@ function factoryLaneSlots(frame, index) {
   };
 }
 
-function factoryLayout(laneCount, width, height) {
+function factoryLayout(laneCount, width, viewportHeight) {
   const margin = factoryClamp(width * 0.02, 6, 16);
-  const top = Math.min(110, height * 0.2);
+  const top = 110;
   const lanes = Math.max(0, Math.floor(laneCount) || 0);
   const entranceWidth = factoryClamp(width * 0.08, 28, 64);
   const doorWidth = factoryClamp(width * 0.16, 44, 110);
   const beltStart = margin + entranceWidth;
   const beltEnd = width - margin - doorWidth;
   const slot = Math.max(1, (beltEnd - beltStart) / 6);
-  const pitch = lanes ? Math.min(300, (height - margin - top) / lanes) : 0;
-  const scale = factoryClamp(Math.min(slot / 70, lanes ? pitch / 110 : 1), 0.3, 2.2);
+  const scale = factoryClamp(slot / 70, 0.3, 2.2);
+  const pitch = Math.max(110, 105 * scale);
+  const height = Math.max(viewportHeight, Math.ceil(top + pitch * lanes + margin));
   const font = factoryClamp(6 * scale, 11, 14);
   const boxSize = 16 * scale;
   const queueStep = boxSize * 1.25;
@@ -304,7 +305,7 @@ function factoryLayout(laneCount, width, height) {
   const officeX = width - margin - officeWidth;
   return {
     width, height, scale, font, boxSize, margin, hold: 14 * scale,
-    compact: slot < 80 || (lanes > 0 && pitch < 80),
+    compact: slot < 80,
     queue: { columns: Math.max(1, Math.floor(slot / queueStep)), stepX: queueStep, stepY: queueStep },
     lanes: Array.from({ length: lanes }, (_, index) => factoryLaneSlots(frame, index)),
     entrance: { x: margin + entranceWidth / 2, y: middle },
@@ -456,14 +457,14 @@ function factoryBuildLane(root, lane, laneLayout, layout, palette) {
   const graphics = factoryGraphicsIn(root);
   factoryDrawBelt(graphics, laneLayout.belt, palette);
   laneLayout.stations.forEach(point => factoryDrawPad(graphics, point, 30 * layout.scale, palette));
-  const label = factoryLabelAt(root, lane.name + ' · ' + lane.project, laneLayout.belt.x1, laneLayout.label.y, layout.font, palette.text);
+  const label = factoryLabelAt(root, lane.project, laneLayout.belt.x1, laneLayout.label.y, layout.font, palette.text);
   label.anchor.set(0, 0.5);
   const robots = laneLayout.stations.map((point, role) => factoryStationRobot(root, point, layout, role, palette));
   const inspectors = {};
   ['g1', 'g2'].forEach(gate => {
     inspectors[gate] = factoryInspectorRobot(root, laneLayout.checkpoints[gate], layout, gate, palette);
   });
-  [...robots, ...Object.values(inspectors)].forEach(robot => factoryBindTooltip(robot, () => factoryRobotTooltip(lane)));
+  [label, ...robots, ...Object.values(inspectors)].forEach(display => factoryBindTooltip(display, () => factoryRobotTooltip(lane)));
   return { robots, inspectors };
 }
 
@@ -825,6 +826,12 @@ function factoryMeasureStage() {
   return { width: stage.clientWidth, height: stage.clientHeight };
 }
 
+function factoryScroll() {
+  factoryHideTooltip();
+  const scene = factoryView.scene;
+  if (scene) scene.root.y = -factoryElement('factory-stage').scrollTop;
+}
+
 function factoryApplyPlan(plan) {
   const view = factoryView;
   factoryDisposeScene(view.scene);
@@ -835,6 +842,8 @@ function factoryApplyPlan(plan) {
   const state = factoryStateAfter({ boxes: plan.boxes, steps: played }, played.length);
   factoryPlaceBoxes(scene, layout, plan, state);
   Object.assign(view, { plan, scene, layout, state, playedCount: played.length });
+  factoryElement('factory-content').style.height = layout.height + 'px';
+  factoryScroll();
   view.master = factoryQueueSteps(scene, layout, plan, state, fresh);
   factoryUpdateStatus();
   factoryApplyClock();
@@ -943,7 +952,7 @@ async function factoryCreateApp() {
   const size = factoryMeasureStage();
   const app = new PIXI.Application();
   await app.init({ width: size.width, height: size.height, background: factoryPalette(factoryTheme()).background, preference: 'webgl', antialias: true });
-  factoryElement('factory-stage').appendChild(app.canvas);
+  factoryElement('factory-content').appendChild(app.canvas);
   Object.assign(factoryView, size, { app });
 }
 
@@ -951,6 +960,7 @@ function factoryListen() {
   factoryElement('factory-pause').addEventListener('click', factoryTogglePause);
   factoryElement('factory-speed').addEventListener('change', factorySetSpeed);
   factoryElement('factory-replay').addEventListener('change', factoryChooseReplay);
+  factoryElement('factory-stage').addEventListener('scroll', factoryScroll);
   factoryElement('theme-toggle').addEventListener('click', factoryRedraw);
   window.addEventListener('resize', factoryResize);
 }

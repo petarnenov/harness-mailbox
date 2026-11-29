@@ -296,6 +296,21 @@ test('layout puts the office in the upper right corner', () => {
   }
 });
 
+test('additional lanes grow the floor at a constant lane pitch and graphic size', () => {
+  const page = newFactory();
+
+  for (const width of [320, 900, 1440]) {
+    const two = page.call('factoryLayout', 2, width, 650);
+    const many = page.call('factoryLayout', 12, width, 480);
+    const pitch = layout => layout.lanes[1].belt.y - layout.lanes[0].belt.y;
+    assert.equal(many.scale, two.scale, width + ' px scale');
+    assert.equal(many.lanes[0].belt.height, two.lanes[0].belt.height, width + ' px belt thickness');
+    assert.equal(many.lanes[0].belt.x2 - many.lanes[0].belt.x1, two.lanes[0].belt.x2 - two.lanes[0].belt.x1, width + ' px belt length');
+    assert.ok(Math.abs(pitch(many) - pitch(two)) < 0.001, width + ' px lane pitch');
+    assert.ok(many.height > 480 && many.lanes.at(-1).belt.y < many.height, width + ' px floor extends below viewport');
+  }
+});
+
 test('layout fits the given width and keeps every station inside it', () => {
   const page = newFactory();
 
@@ -309,7 +324,7 @@ test('layout fits the given width and keeps every station inside it', () => {
       layout.lanes.forEach((item, index) => {
         for (let slot = 0; slot < 12; slot += 1) {
           const point = page.call('factorySlotPoint', layout, index, 3, slot);
-          assert.ok(point.x >= 0 && point.x <= width && point.y <= 650, 'slot ' + slot);
+          assert.ok(point.x >= 0 && point.x <= width && point.y <= layout.height, 'slot ' + slot);
         }
       });
     }
@@ -379,6 +394,45 @@ test('resize redraws the scene to the new width', async () => {
 });
 
 // ---- tooltips, text and speed ----
+
+test('lane labels show only the project and reveal recorded session details on hover', async () => {
+  const page = newFactory();
+  const current = await openFactory(page, fullPayload());
+  const tooltip = page.element('factory-tooltip');
+  const labels = current.scene.root.children.filter(child => child.kind === 'text' && /alpha|beta/.test(child.text));
+
+  assert.deepEqual(labels.map(label => label.text), ['alpha', 'beta']);
+  assert.equal(labels[0].eventMode, 'static');
+  labels[0].emit('pointerover', { clientX: 10, clientY: 10 });
+  assert.equal(tooltip.hidden, false);
+  assert.equal(tooltip.textContent, 'Session: Ada\nProject: alpha\nLast status: working (2026-11-28T09:00:00Z)');
+  labels[0].emit('pointerout', {});
+  assert.equal(tooltip.hidden, true);
+  labels[1].emit('pointerover', { clientX: 10, clientY: 10 });
+  assert.equal(tooltip.textContent, 'Session: s2\nProject: beta\nLast status: not recorded');
+});
+
+test('scrolling the stage moves the existing scene and dismisses a stale tooltip', async () => {
+  const page = newFactory();
+  const lanes = Array.from({ length: 12 }, (_, index) => lane('session-' + index, 'project-' + index, null, null));
+  const current = await openFactory(page, payloadOf(lanes, [], []));
+  const stage = page.element('factory-stage');
+  const tooltip = page.element('factory-tooltip');
+  const scene = current.scene;
+  const timeline = current.master;
+  scene.lanes[0].robots[0].emit('pointerover', { clientX: 10, clientY: 10 });
+  assert.equal(tooltip.hidden, false);
+
+  stage.scrollTop = 110;
+  stage.fire('scroll');
+
+  assert.equal(scene.root.y, -110);
+  assert.ok(current.layout.height > stage.clientHeight);
+  assert.equal(page.element('factory-content').style.height, current.layout.height + 'px');
+  assert.equal(tooltip.hidden, true);
+  assert.equal(current.scene, scene);
+  assert.equal(current.master, timeline);
+});
 
 test('box tooltip names title, project and stage', async () => {
   const page = newFactory();
@@ -467,7 +521,7 @@ test('titles and names are passed as text only', async () => {
   assert.equal(page.element('factory-tooltip').textContent, MARKUP_TITLE + '\nProject: ' + MARKUP_PROJECT + '\nStage: investigating');
   current.scene.lanes[0].robots[0].emit('pointerover', { clientX: 1, clientY: 1 });
   assert.match(page.element('factory-tooltip').textContent, /^Session: <b onmouseover=alert\(3\)>Ada<\/b>\nProject: <i>alpha<\/i>/);
-  assert.ok(page.pixi.texts.some(text => text.text === MARKUP_NAME + ' · ' + MARKUP_PROJECT), 'the lane label reaches the Text double unchanged');
+  assert.ok(page.pixi.texts.some(text => text.text === MARKUP_PROJECT), 'the project reaches the Text double unchanged');
   assert.deepEqual(page.markupWrites, []);
 });
 
@@ -475,7 +529,7 @@ test('scene texts contain no brand name', async () => {
   const page = newFactory();
   const current = await openFactory(page, fullPayload());
   current.master.finish();
-  const laneTexts = current.plan.lanes.map(item => item.name + ' · ' + item.project);
+  const laneTexts = current.plan.lanes.map(item => item.project);
 
   const drawn = page.pixi.texts.map(text => text.text);
 
@@ -789,7 +843,7 @@ test('refresh adds a lane that is new in the payload', async () => {
   assert.deepEqual(Object.keys(current.scene.boxes), ['t1', 't2', 't3', 't4']);
   assert.equal(current.master.children().length, 5, 'only the events of the new lane are queued');
   assert.equal(current.layout.lanes.length, 2);
-  assert.ok(page.pixi.texts.some(text => text.text === 's2 · beta' && !text.destroyed));
+  assert.ok(page.pixi.texts.some(text => text.text === 'beta' && !text.destroyed));
 });
 
 test('failed fetch shows the fixed text and not the error', async t => {
@@ -907,7 +961,7 @@ test('the libraries load one after the other in the listed order and only once',
   assert.deepEqual(page.scripts.map(script => script.src), LIBRARY_SOURCES);
   assert.equal(page.requestTo('/api/factory').length, 1);
   assert.deepEqual(plain(page.pixi.applications[0].initOptions), { width: 900, height: 650, background: 0x101c28, preference: 'webgl', antialias: true });
-  assert.deepEqual(page.element('factory-stage').children, [page.pixi.applications[0].canvas]);
+  assert.deepEqual(page.element('factory-content').children, [page.pixi.applications[0].canvas]);
 
   page.eval('factorySetShown(true)');
   await flush();
@@ -1144,8 +1198,8 @@ test('a replay shows only the chosen task\'s lane and box', async () => {
   assert.deepEqual(sceneBoxIds(page), ['t3']);
   assert.equal(current.scene.lanes.length, 1);
   const labels = page.pixi.texts.filter(text => !text.destroyed).map(text => text.text);
-  assert.ok(labels.includes('s2 · beta'));
-  assert.ok(!labels.includes('Ada · alpha'));
+  assert.ok(labels.includes('beta'));
+  assert.ok(!labels.includes('alpha'));
 });
 
 test('choosing the current state again shows it without animation', async () => {

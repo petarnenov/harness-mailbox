@@ -182,6 +182,7 @@ class ElementDouble {
     this.listeners = {};
     this.clientWidth = 0;
     this.clientHeight = 0;
+    this.scrollTop = 0;
     this.offsetWidth = 0;
     this.offsetHeight = 0;
     this.removed = false;
