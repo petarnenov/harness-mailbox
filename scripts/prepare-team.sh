@@ -44,6 +44,7 @@ fi
 # Only ship package files. The source checkout can also contain caches or local configuration.
 ensure_dir copilot-mailbox/extensions/mailbox
 for file in team install-team.sh copilot-mailbox/start copilot-mailbox/team copilot-mailbox/team_control.py \
+    copilot-mailbox/codex_wake.py \
     copilot-mailbox/team_ui_data.py copilot-mailbox/install-windows-command.ps1 copilot-mailbox/plugin.json \
     copilot-mailbox/extensions/mailbox/*.mjs; do
     copy_file "$file" "$root/$file" update

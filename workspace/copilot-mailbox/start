@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -195,7 +196,7 @@ def pane_process(pane):
 
 
 def mark_agent_pane(root):
-    """Let the team stop find this agent's pane and processes; the exec keeps this pid."""
+    """Let the team stop find this agent's pane and its process tree."""
     inherited = os.environ.get("HARNESS_MAILBOX_AGENT_PID", "")
     if inherited.isdigit() and is_live_ancestor(int(inherited)):
         return
@@ -215,6 +216,16 @@ def mark_agent_pane(root):
 class ParticipantParser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2, "Invalid participant arguments. See --help.\n")
+
+
+def launch_wakeable_codex(plugin, command, root, route, cwd):
+    try:
+        launch = runpy.run_path(str(plugin / "codex_wake.py"))["launch"]
+    except (OSError, ValueError, ImportError, KeyError):
+        return
+    status = launch(command, root, route, cwd)
+    if status is not None:
+        raise SystemExit(status)
 
 
 def main(on_ready=None):
@@ -287,6 +298,8 @@ def main(on_ready=None):
         if on_ready is not None:
             on_ready()
         mark_agent_pane(root)
+        if args.harness == "codex":
+            launch_wakeable_codex(plugin, command, root, route, cwd)
         os.execvp(command[0], command)
     except OSError:
         parser.exit(1, {"copilot": "Copilot CLI", "codex": "Codex CLI", "claude": "Claude Code"}[args.harness]

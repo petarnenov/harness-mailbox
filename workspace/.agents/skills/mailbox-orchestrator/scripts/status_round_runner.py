@@ -12,7 +12,7 @@ also its state file (pid, endpoint, start time). At every 15-minute UTC boundary
 status_round.py for the slot and the `collect` step for the previous slot and records both results in
 status-rounds/<YYYYMMDDTHHMM00Z>.json. It stops by itself at the first boundary where no orchestrator holds its
 lock. A second `start` for the same endpoint starts nothing and changes nothing. `status` reads and creates nothing.
-A tick wakes no session; it only records.
+The tick also checks for pending work and records the outcome of any reminders.
 """
 import argparse
 import contextlib
@@ -60,6 +60,7 @@ OTHER_ENDPOINT_LINE = 'status_round_runner: a runner for another orchestrator en
 NO_ORCHESTRATOR_LINE = 'status_round_runner: no orchestrator is running in this mailbox'
 START_LINE = 'status_round_runner: the runner could not be started'
 STOP_LINE = 'status_round_runner: the runner did not stop'
+WAKE_LINE = 'status_round_runner: the work reminder could not be processed'
 NO_PREVIOUS_ROUND = 'no status request exists for the previous slot'
 UNREADABLE_TICK = 'the newest tick record could not be read'
 
@@ -174,6 +175,17 @@ def load_status_round():
     finally:
         sys.dont_write_bytecode = previous
     return module if all(hasattr(module, name) for name in SIBLING_NAMES) else None
+
+
+def load_wake_module(name):
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        return importlib.import_module(name)
+    except Exception:  # An optional installed sibling cannot interrupt status collection.
+        return None
+    finally:
+        sys.dont_write_bytecode = previous
 
 
 def require_siblings():
@@ -381,14 +393,33 @@ def publish_record(folder, name, record):
         temporary.unlink(missing_ok=True)
 
 
-def run_tick(root, endpoint, now, status_round):
-    """Request the slot of now, collect the previous slot and record both; True when a record was published."""
+def run_tick(root, endpoint, now, status_round, *, notify=None):
+    """Run the status and work reminder steps; True when this slot was recorded."""
     tick = make_tick(now, endpoint, status_round)
+    name = tick.slot_time.strftime(TICK_NAME_FORMAT)
     request = attempt(status_round, 'request', lambda: status_round.request_round(root, endpoint, now))
     previous = attempt(status_round, 'collect',
                        lambda: collect_previous(root, endpoint, tick.previous_slot, status_round))
     record = build_tick_record(tick, status_round, request, previous)
-    return publish_record(tick_directory(root), tick.slot_time.strftime(TICK_NAME_FORMAT), record)
+    folder = tick_directory(root)
+    if os.path.lexists(folder / name):
+        return False
+    add_wake_results(root, tick, status_round, record, notify)
+    return publish_record(folder, name, record)
+
+
+def add_wake_results(root, tick, status_round, record, notify):
+    wake = load_wake_module('work_wake')
+    pending = load_wake_module('pending_wake_work')
+    try:
+        if wake is None or pending is None:
+            raise RunnerError(WAKE_LINE)
+        rows = wake.run_round(root, tick, status_round, record['recorded_at'], publish_record,
+                              pending.pending_work, notify or wake.codex_notify)
+        if rows:
+            record['wake'] = rows
+    except (RunnerError,) + mailbox_failures(status_round):
+        record['errors'].append({'step': 'wake', 'reason': WAKE_LINE})
 
 
 # Runner loop
@@ -605,6 +636,13 @@ def command_status(root, args, status_round, services):
     names = tick_names(folder)
     current = status_round.floor_to_slot(services.clock())
     path, last_slot, record, problem = newest_tick(root, folder, names, status_round)
+    if record and 'wake' in record:
+        wake = load_wake_module('work_wake')
+        if wake is not None:
+            try:
+                wake.refresh_feedback(root, record)
+            except ANTICIPATED_FAILURES:
+                record['wake_feedback_problem'] = WAKE_LINE
     report = runner_fields(root, services)
     report.update({
         'current_slot': format_slot(current, status_round), 'last_slot': last_slot,
@@ -613,20 +651,61 @@ def command_status(root, args, status_round, services):
     return report
 
 
+def command_wake_control(root, args, status_round, services):
+    wake = load_wake_module('work_wake')
+    if wake is None:
+        raise RunnerError(WAKE_LINE)
+    try:
+        return wake.store_control(root, args.endpoint, args.state, format_timestamp(services.clock()))
+    except ANTICIPATED_FAILURES:
+        raise RunnerError(WAKE_LINE) from None
+
+
+def command_wake_ack(root, args, status_round, services):
+    wake = load_wake_module('work_wake')
+    if wake is None:
+        raise RunnerError(WAKE_LINE)
+    try:
+        return wake.acknowledge(root, args.route, args.endpoint, args.id, format_timestamp(services.clock()),
+                                publish_record)
+    except ANTICIPATED_FAILURES:
+        raise RunnerError(WAKE_LINE) from None
+
+
+def command_wake_check(root, args, status_round, services):
+    wake = load_wake_module('work_wake')
+    pending = load_wake_module('pending_wake_work')
+    if wake is None or pending is None:
+        raise RunnerError(WAKE_LINE)
+    try:
+        reminder = wake.read_reminder(root, args.route, args.endpoint, args.id)
+        slot = format_slot(status_round.floor_to_slot(services.clock()), status_round)
+        current = reminder.get('slot') == slot and wake.still_pending(
+            root, reminder, status_round, pending.pending_work, host='GitHub Copilot')
+        return {'pending': current}
+    except mailbox_failures(status_round):
+        raise RunnerError(WAKE_LINE) from None
+
+
 # Command line
 
 def build_parser():
     parser = QuietParser(add_help=False, allow_abbrev=False)
     parser.add_argument('--root', type=Path)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('start', 'stop', 'status', 'run'):
+    for name in ('start', 'stop', 'status', 'run', 'wake-control', 'wake-ack', 'wake-check'):
         command = commands.add_parser(name, add_help=False, allow_abbrev=False)
         command.add_argument('--root', type=Path, default=argparse.SUPPRESS)
-        if name in ('start', 'run'):
+        if name in ('start', 'run', 'wake-control', 'wake-ack', 'wake-check'):
             command.add_argument('--endpoint', required=True)
         if name == 'run':
             command.add_argument('--lock-fd', type=positive_integer, required=True)
             command.add_argument('--token', required=True)
+        if name == 'wake-control':
+            command.add_argument('--state', required=True, choices=('active', 'paused', 'stopped', 'status-only'))
+        if name in ('wake-ack', 'wake-check'):
+            command.add_argument('--route', required=True)
+            command.add_argument('--id', required=True)
     return parser
 
 
@@ -637,8 +716,9 @@ def positive_integer(text):
     return number
 
 
-COMMANDS = {'start': command_start, 'stop': command_stop, 'status': command_status, 'run': command_run}
-SIBLINGS_REQUIRED = ('start', 'status', 'run')
+COMMANDS = {'start': command_start, 'stop': command_stop, 'status': command_status, 'run': command_run,
+            'wake-control': command_wake_control, 'wake-ack': command_wake_ack, 'wake-check': command_wake_check}
+SIBLINGS_REQUIRED = ('start', 'status', 'run', 'wake-check')
 
 
 def resolve_root(args, status_round):

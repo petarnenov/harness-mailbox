@@ -81,7 +81,8 @@ async function relay(box, options = {}) {
   const notifications = [];
   const receiver = await createRelay({
     root: box.root, cwd: box.cwd, route: 'sample', sessionId: WORKER,
-    startedAt: Date.parse(TIME), send: async notification => notifications.push(notification), ...options,
+    startedAt: Date.parse(TIME), send: async notification => notifications.push(notification),
+    canNotify: async () => true, ...options,
   });
   return { receiver, notifications };
 }
@@ -648,3 +649,110 @@ test('a batch rechecks queued records after the preceding notification is delive
     });
   }
 });
+
+const REMINDER = '50000000-0000-4000-8000-000000000001';
+const ACTION = '50000000-0000-4000-8000-000000000002';
+const SLOT = '2026-01-01T00:00:00Z';
+
+async function wakeFixture(box, overrides = {}) {
+  const message = {
+    id: REMINDER, type: 'work_wake', executable: false, slot: SLOT,
+    orchestrator_endpoint: COORDINATOR, action_id: ACTION, route: 'orchestrator', endpoint: COORDINATOR,
+    record_id: REQUEST, record_path: `jira-sync/pending/${REQUEST}.json`, task_id: TASK,
+    issue_key: 'TEST-1', summary: UNTRUSTED, ...overrides,
+  };
+  const records = join(box.root, 'status-rounds', 'wake', message.route);
+  const source = join(box.root, 'jira-sync', 'pending');
+  await mkdir(records, { recursive: true });
+  await mkdir(source, { recursive: true });
+  await writeFile(join(source, REQUEST + '.json'), JSON.stringify({ id: REQUEST }));
+  await writeFile(join(records, message.id + '.json'), JSON.stringify(message));
+}
+
+test('a dedicated idle Copilot coordinator receives the exact pending source and records SDK acceptance once', async t => {
+  const box = await mailbox(t);
+  await wakeFixture(box);
+  let idle = false;
+  const options = {
+    route: 'orchestrator', sessionId: COORDINATOR, cwd: box.root,
+    clock: () => Date.parse(TIME), idle: () => idle,
+  };
+  const { receiver, notifications } = await relay(box, options);
+  await receiver.poll();
+  assert.equal(notifications.length, 0);
+  idle = true;
+  await receiver.poll();
+  await receiver.poll();
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].mode, 'enqueue');
+  assert.ok(notifications[0].prompt.includes(`jira-sync/pending/${REQUEST}.json`));
+  assert.ok(notifications[0].prompt.includes(TASK));
+  assert.ok(!notifications[0].prompt.includes(UNTRUSTED));
+  const receipt = join(box.root, 'status-rounds', 'wake-receipts', 'orchestrator', REMINDER + '.json');
+  assert.deepEqual(JSON.parse(await readFile(receipt, 'utf8')), { id: REMINDER, endpoint: COORDINATOR });
+  const restarted = await relay(box, options);
+  await restarted.receiver.poll();
+  assert.equal(restarted.notifications.length, 0);
+});
+
+test('the Copilot reminder listener ignores held, superseded, completed and mismatched actions', async t => {
+  for (const name of ['pause', 'recipient', 'slot', 'done']) {
+    await t.test(name, async sub => {
+      const box = await mailbox(sub);
+      const overrides = name === 'recipient' ? { endpoint: WORKER }
+        : name === 'slot' ? { slot: '2025-12-31T23:45:00Z' } : {};
+      await wakeFixture(box, overrides);
+      if (name === 'pause') {
+        const folder = join(box.root, 'status-rounds', 'controls');
+        await mkdir(folder);
+        await writeFile(join(folder, COORDINATOR + '.json'), JSON.stringify({
+          endpoint: COORDINATOR, state: 'paused',
+        }));
+      }
+      if (name === 'done') {
+        const folder = join(box.root, 'jira-sync', 'done');
+        await mkdir(folder);
+        await writeFile(join(folder, REQUEST + '.json'), '{}');
+      }
+      const { receiver, notifications } = await relay(box, {
+        route: 'orchestrator', sessionId: COORDINATOR, cwd: box.root,
+        clock: () => Date.parse(TIME), idle: () => true,
+      });
+      await receiver.poll();
+      assert.equal(notifications.length, 0);
+    });
+  }
+});
+
+test('a registration-only Copilot worker retains a round status request for its next mailbox check', async t => {
+  const box = await mailbox(t);
+  const message = registration({ type: 'status_request', slot: SLOT, executable: false });
+  const path = await box.publish('sample', message);
+  const { receiver, notifications } = await relay(box, { idle: () => true });
+  await receiver.poll();
+  assert.equal(notifications.length, 0);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), message);
+});
+
+test('the idle Copilot listener rechecks current authority after claiming the reminder and before SDK delivery',
+  async t => {
+    const box = await mailbox(t);
+    await wakeFixture(box);
+    let checked = 0;
+    const { receiver, notifications } = await relay(box, {
+      route: 'orchestrator', sessionId: COORDINATOR, cwd: box.root, idle: () => true,
+      clock: () => Date.parse(TIME), canNotify: async (root, message) => {
+        assert.equal(root, box.root);
+        assert.equal(message.id, REMINDER);
+        const prefix = join(root, 'status-rounds');
+        const claim = await readFile(join(prefix, 'wake-attempts', 'orchestrator', REMINDER + '.json'), 'utf8');
+        assert.equal(JSON.parse(claim).endpoint, COORDINATOR);
+        checked++;
+        return false;
+      },
+    });
+    await receiver.poll();
+    await receiver.poll();
+    assert.equal(checked, 1);
+    assert.equal(notifications.length, 0);
+  });

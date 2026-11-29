@@ -8,7 +8,14 @@ try {
     HARNESS_MAILBOX_CWD: cwd } = process.env;
   if (await realpath(process.cwd()) !== await realpath(cwd)) throw new Error();
   const participant = { root, route, cwd, sessionId: session.sessionId };
-  const relay = await createRelay({ ...participant, send: notification => session.send(notification) });
+  let idle = false;
+  session.on?.('session.idle', () => { idle = true; });
+  session.on?.('user.message', () => { idle = false; });
+  session.on?.('assistant.turn_start', () => { idle = false; });
+  const relay = await createRelay({ ...participant, idle: () => idle, send: async notification => {
+    idle = false;
+    return session.send(notification);
+  } });
   const offer = route === 'orchestrator' ? undefined : createOfferPublisher(participant);
   await relay.run({ beforePoll: offer, warn: message => console.error(message) });
 } catch {
