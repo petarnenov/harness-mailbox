@@ -112,7 +112,7 @@ Open **http://localhost:17171**. The service binds only to `127.0.0.1`, runs as 
 
 Setup and initial image builds/downloads need internet access; Docker checks do not pull images. Tests and syntax checks run with networking disabled and the component source mounted read-only. Coverage writes only to the separate `.coverage-output/` directory, which is excluded from Git and Docker build context. Runtime project records, `.env`, session records and local evidence are never part of published source.
 
-Refresh reads current files; no background watcher or Jira synchronization is installed. A failed refresh keeps the last snapshot and shows `Could not refresh: <reason>.` with a fixed reason: the server could not be reached, its response could not be read, the server's own error message, or the snapshot could not be displayed. `make down` stops the dashboard without changing mailbox data. Port conflicts are reported; unrelated services are not stopped.
+The dashboard refreshes the local mailbox snapshot every 30 seconds while the page is open. Use **Refresh data** to refresh immediately. A scheduled refresh skips its turn while a refresh is in progress or an issue detail dialog is open. A failed refresh keeps the last snapshot and shows `Could not refresh: <reason>.` with a fixed reason: the server could not be reached, its response could not be read, the server's own error message, or the snapshot could not be displayed. `make down` stops the dashboard without changing mailbox data. Port conflicts are reported; unrelated services are not stopped.
 
 Dark theme is the default on a fresh visit. The header theme toggle offers light mode and remembers an explicit choice locally; a blocking head script selects it before the stylesheet paints.
 

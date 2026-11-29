@@ -50,6 +50,7 @@ class StubPage {
     this.markupWrites = [];
     this.byId = new Map();
     this.storage = new Map();
+    this.intervals = [];
     this.fetchImplementation = () => new Promise(() => {});
     this.sink = new StubNode(this);
     const page = this;
@@ -73,7 +74,10 @@ class StubPage {
         setItem: (key, value) => page.storage.set(key, String(value)),
       },
       fetch: (...args) => page.fetchImplementation(...args),
-      setInterval: () => 0,
+      setInterval: (callback, delay) => {
+        this.intervals.push({ callback, delay });
+        return this.intervals.length;
+      },
       setTimeout: callback => { queueMicrotask(callback); return 0; },
       clearInterval() {},
       clearTimeout() {},
@@ -154,6 +158,110 @@ async function pageWithSnapshot(payload = dashboardPayload()) {
 }
 
 const issueNode = completeIssue => ({ id: 'issue:' + completeIssue.key, kind: 'issue', label: completeIssue.key, ready: completeIssue.verified });
+
+function run30SecondTimers(page) {
+  const intervals = page.intervals.filter(interval => interval.delay === 30_000);
+  assert.ok(intervals.length > 0, 'a 30-second interval is scheduled');
+  return Promise.all(intervals.map(({ callback }) => callback()));
+}
+
+test('the 30-second interval refreshes the snapshot in the active mode and preserves the project selection', async () => {
+  const page = await pageWithSnapshot();
+  page.element('project').value = 'alpha';
+  page.element('demo').checked = true;
+  const requests = [];
+  page.fetchImplementation = url => {
+    requests.push(url);
+    return Promise.resolve(jsonResponse({ ...dashboardPayload({ projects: [{ id: 'alpha', name: 'Updated Alpha' }] }), mode: 'demo' }));
+  };
+
+  await run30SecondTimers(page);
+
+  assert.equal(requests.length, 1);
+  const request = new URL(requests[0], 'http://dashboard.test');
+  assert.equal(request.pathname, '/api/dashboard');
+  assert.equal(request.searchParams.get('mode'), 'demo');
+  assert.equal(page.element('project').value, 'alpha');
+  assert.equal(page.element('project').options.find(option => option.value === 'alpha').textContent, 'Updated Alpha');
+});
+
+test('a refresh click starts immediately and a timer tick skips the pending request', async () => {
+  const page = await pageWithSnapshot();
+  let requests = 0;
+  let completeRequest;
+  page.fetchImplementation = () => {
+    requests += 1;
+    return new Promise(resolve => { completeRequest = resolve; });
+  };
+  const button = page.element('refresh');
+
+  const manualRefresh = button.listeners.get('click')();
+  assert.equal(requests, 1);
+  assert.equal(button.disabled, true);
+  await run30SecondTimers(page);
+  assert.equal(requests, 1);
+
+  completeRequest(jsonResponse(dashboardPayload()));
+  await manualRefresh;
+  assert.equal(button.disabled, false);
+
+  page.fetchImplementation = () => {
+    requests += 1;
+    return Promise.resolve(jsonResponse(dashboardPayload()));
+  };
+  await run30SecondTimers(page);
+  assert.equal(requests, 2);
+});
+
+test('a failed automatic refresh keeps the last snapshot and reports a fixed error', async () => {
+  const page = await pageWithSnapshot();
+  page.reject(new TypeError('Internal fetch detail'));
+
+  await run30SecondTimers(page);
+
+  assert.equal(page.errorIsShown, true);
+  assert.equal(page.errorLine, `Could not refresh: the dashboard server could not be reached. ${LAST_SNAPSHOT_NOTICE}`);
+  assert.equal(page.element('project').options.find(option => option.value === 'alpha').textContent, 'Alpha');
+  assert.equal(page.element('refresh').disabled, false);
+});
+
+test('automatic refresh waits until the issue detail dialog is closed', async () => {
+  const page = await pageWithSnapshot();
+  let requests = 0;
+  page.fetchImplementation = () => {
+    requests += 1;
+    return Promise.resolve(jsonResponse(dashboardPayload()));
+  };
+  const detail = page.element('issue-detail');
+  detail.open = true;
+
+  await run30SecondTimers(page);
+  assert.equal(requests, 0);
+
+  detail.open = false;
+  await run30SecondTimers(page);
+  assert.equal(requests, 1);
+});
+
+test('an automatic response leaves the current snapshot visible if issue detail opened while it was pending', async () => {
+  const page = await pageWithSnapshot();
+  let completeRequest;
+  page.fetchImplementation = () => new Promise(resolve => { completeRequest = resolve; });
+  const button = page.element('refresh');
+
+  const pendingRefresh = run30SecondTimers(page);
+  assert.equal(button.disabled, true);
+  page.element('issue-detail').open = true;
+  completeRequest(jsonResponse(dashboardPayload({ projects: [{ id: 'alpha', name: 'Updated Alpha' }] })));
+  await pendingRefresh;
+
+  assert.equal(page.element('project').options.find(option => option.value === 'alpha').textContent, 'Alpha');
+  assert.equal(page.element('issue-detail').open, true);
+  assert.equal(page.errorIsShown, false);
+  assert.equal(page.element('refresh-status').textContent, '');
+  assert.equal(page.element('refresh-label').textContent, 'Refresh data');
+  assert.equal(button.disabled, false);
+});
 
 test('a rejected fetch shows the fixed server-unreachable reason, not the browser text', async () => {
   const page = new StubPage();

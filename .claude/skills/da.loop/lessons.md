@@ -60,6 +60,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-11-28 | `factory-animation-stopped.md` | MEDIUM | da.loop@2026-11-23.1 | 7 runs (4 agents), max parallel 1 | 1 | 0 | spec BLOCK (B1, S1-S3) then PASS; code PASS (S1-S2 should-fix) then PASS; all fixed | 0 | 219850 subagent, main unavailable | see run log | 0 / 0 / 0 / 0 | 1 |
 | 2026-11-29 | `factory-scroll.md` | MEDIUM | da.loop@2026-11-23.1 | 4 calls, 3 agents, max parallel 2 | 1 | 0 | PASS after R1 should-fix | 0 | unavailable | 377s | 0 / 0 / 0 / 0 | 1 |
 | 2026-11-29 | `factory-speed.md` | MEDIUM | da.loop@2026-11-23.1 | 3 calls, 3 agents, max parallel 2 | 0 | 0 | PASS | 0 | unavailable | 393s | 0 / 0 / 0 / 0 | 0 |
+| 2026-11-29 | `dashboard-auto-refresh.md` | MEDIUM | da.loop@2026-11-23.1 | 6 calls, 3 agents, max parallel 3 | 2 | 0 | PASS after R1 should-fix | 0 | unavailable | 793s | 0 / 0 / 0 / 0 | 2 |
 
 ## Lessons
 
