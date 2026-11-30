@@ -11,7 +11,7 @@ const RAW_TRACEBACK = 'Traceback (most recent call last):\n  File "/srv/app/fact
 const RAW_MESSAGE = 'ENOENT: no such file ' + RAW_PATH + '\n' + RAW_TRACEBACK;
 const RAW_FRAGMENTS = [RAW_PATH, 'Traceback', 'ENOENT', 'factory_floor.py', 'SyntaxError'];
 const ROLE_LABELS = ['worker', 'writer + tests', 'reviewer', 'verifier'];
-const FIXED_SCENE_TEXTS = ['G1', 'G2', 'IN', 'OUT', 'OFFICE', '</>', '$', '$$$', '#@!', '!', 'X'];
+const FIXED_SCENE_TEXTS = ['G1', 'G2', 'IN', 'OUT', 'OFFICE', '$', '$$$', '#@!', '!', 'X'];
 const BRAND_NAMES = /pixi|gsap|greensock|webflow|dhl|fedex|usps|amazon|tesla|ups\b/i;
 const MARKUP_TITLE = '<img src=x onerror=alert(1)><script>alert(2)</script>';
 const MARKUP_NAME = '<b onmouseover=alert(3)>Ada</b>';
@@ -626,14 +626,22 @@ test('enter step brings the box with the product owner to its first station', as
 const ACTIVITY_STAGES = ['investigating', 'implementation', 'review', 'verification'];
 
 function assertActivityGlyph(glyph, stage) {
-  if (stage === 'implementation') {
-    assert.equal(glyph.text, '</>');
-    return;
-  }
   assert.ok(glyph.ops, stage + ' uses a drawn activity icon');
   const count = op => glyph.ops.filter(entry => entry.op === op).length;
   if (stage === 'investigating') {
     assert.ok(count('circle') && count('lineTo'), 'magnifying lens and handle');
+  } else if (stage === 'implementation') {
+    assert.equal(count('roundRect'), 1, 'editor window');
+    const paths = [];
+    for (const { op, args } of glyph.ops) {
+      if (op === 'moveTo') paths.push([args]);
+      if (op === 'lineTo') paths.at(-1).push(args);
+    }
+    assert.deepEqual(paths.map(path => path.length), [3, 2, 3]);
+    const [left, slash, right] = paths;
+    assert.ok(left[1][0] < Math.min(left[0][0], left[2][0]), 'left bracket points left');
+    assert.ok(right[1][0] > Math.max(right[0][0], right[2][0]), 'right bracket points right');
+    assert.ok((slash[1][0] - slash[0][0]) * (slash[1][1] - slash[0][1]) < 0, 'slash slopes upward');
   } else if (stage === 'review') {
     assert.ok(count('roundRect') && count('moveTo') >= 2, 'document with separate lines');
   } else {
@@ -688,7 +696,7 @@ test('move step rides the conveyor to the named station', async () => {
   timeline.finish();
   assert.deepEqual(pointOf(display), target);
   assert.equal(current.state.find(item => item.taskId === 't1').station, 1);
-  assert.equal(current.scene.work.t1.glyph.text, '</>');
+  assertActivityGlyph(current.scene.work.t1.glyph, 'implementation');
   assert.deepEqual(pointOf(current.scene.work.t1.glyph), pointOf(current.scene.lanes[0].robots[1]));
 });
 
@@ -1634,7 +1642,7 @@ test('current work continues across timestamp-only refreshes and follows new wor
   current.scene.lanes[0].robots[0].emit('pointerover', { clientX: 10, clientY: 10 });
   assert.equal(tooltip.textContent, updatedTooltip);
 
-  await refreshWith(page, oneBoxPayload({ status: 'waiting', at: '2026-11-28T11:01:00Z' }, PATH));
+  await refreshWith(page, oneBoxPayload({ status: 'idle', at: '2026-11-28T11:01:00Z' }, PATH));
   assert.deepEqual(workOf(page), []);
   assert.equal(current.scene.boxes.t1.visible, true);
 
@@ -1643,7 +1651,95 @@ test('current work continues across timestamp-only refreshes and follows new wor
   assertActivityGlyph(current.scene.work.t1.glyph, 'implementation');
 });
 
-test('a box on a lane that reports waiting, idle, blocked or nothing stands without the work animation', async t => {
+function assertStatusAnimation(work, status) {
+  assert.ok(work, status + ' has a visible animated symbol');
+  const { glyph, tween } = work;
+  assert.equal(glyph.children.length, 2);
+  const [moving, fixed] = glyph.children;
+  assert.equal(tween.target, moving);
+  assert.equal(tween.vars.repeat, -1);
+  assert.equal(tween.vars.yoyo, true);
+  if (status === 'waiting') {
+    assert.ok(moving.ops.some(entry => entry.op === 'roundRect'), 'letter has a paper outline');
+    assert.ok(fixed.ops.filter(entry => entry.op === 'lineTo').length >= 2, 'envelope has a folded front');
+    assert.equal(typeof tween.vars.y, 'number');
+    assert.notEqual(tween.vars.y, moving.y, 'letter emerges from the envelope');
+    assert.equal(tween.vars.x, undefined);
+  } else {
+    const shackle = moving.ops.find(entry => entry.op === 'roundRect');
+    const body = fixed.ops.find(entry => entry.op === 'roundRect');
+    assert.ok(shackle && body, 'closed shackle sits behind the lock body');
+    assert.ok(shackle.args[1] < body.args[1] && shackle.args[1] + shackle.args[3] > body.args[1]);
+    assert.ok(fixed.ops.some(entry => entry.op === 'circle'), 'lock has a keyhole');
+    assert.equal(typeof tween.vars.x, 'number');
+    assert.notEqual(tween.vars.x, moving.x, 'shackle jiggles');
+    assert.equal(tween.vars.y, undefined);
+  }
+}
+
+test('code, waiting and blocked symbols use the same themed fill and outline as station work icons', async t => {
+  for (const theme of ['light', 'dark']) {
+    await t.test(theme, async () => {
+      const page = newFactory();
+      page.document.documentElement.dataset.theme = theme;
+      const lanes = ['working', 'waiting', 'blocked'].map(status => lane(status, 'alpha', null, { ...WORKING, status }));
+      const boxes = [box('lens', 'working', 'investigating'), box('document', 'working', 'review'),
+        box('code', 'working', 'implementation'), box('envelope', 'waiting', 'review'), box('lock', 'blocked', 'investigating')];
+      const entries = boxes.map(item => [item.task_id + '/enter', item.task_id, 'enter', item.stage]);
+      const { scene, layout } = await openFactory(page, payloadOf(lanes, boxes, entries));
+      const paint = (part, op) => part.ops.filter(entry => entry.op === op).map(entry => entry.args[0]);
+      const fill = scene.palette.pad;
+      const outline = { width: 1.4 * Math.max(1, layout.scale), color: scene.palette.text };
+
+      for (const taskId of ['lens', 'document']) {
+        assert.deepEqual(paint(scene.work[taskId].glyph, 'fill'), [fill]);
+        assert.deepEqual(plain(paint(scene.work[taskId].glyph, 'stroke').at(-1)), outline);
+      }
+      const editor = scene.work.code.glyph;
+      assertActivityGlyph(editor, 'implementation');
+      assert.deepEqual(paint(editor, 'fill'), [fill]);
+      const strokes = paint(editor, 'stroke');
+      assert.ok(strokes.length >= 2, 'editor frame and code use visible ink');
+      for (const stroke of strokes) assert.deepEqual(plain(stroke), outline);
+      for (const taskId of ['envelope', 'lock']) {
+        const parts = scene.work[taskId].glyph.children;
+        assert.equal(parts.length, 2);
+        for (const part of parts) {
+          const strokes = paint(part, 'stroke');
+          assert.ok(strokes.length > 0);
+          for (const stroke of strokes) assert.deepEqual(plain(stroke), outline);
+        }
+        const fills = parts.map(part => paint(part, 'fill'));
+        assert.deepEqual(fills, taskId === 'envelope' ? [[fill], [fill]] : [[], [fill, scene.palette.text]]);
+      }
+    });
+  }
+});
+
+test('waiting survives an equivalent refresh and changes to blocked when the lane report changes', async () => {
+  const page = newFactory();
+  const payload = status => oneBoxPayload({ ...WORKING, status }, PATH);
+  const current = await openFactory(page, payload('waiting'));
+  const waiting = current.scene.work.t1;
+  assertStatusAnimation(waiting, 'waiting');
+
+  await refreshWith(page, oneBoxPayload({ status: 'waiting', at: '2026-11-28T11:02:00Z' }, PATH));
+  assert.equal(current.scene.work.t1, waiting);
+  assert.equal(waiting.tween.killed, false);
+
+  await refreshWith(page, payload('blocked'));
+  assert.ok(waiting.glyph.destroyed && waiting.tween.killed);
+  assert.ok(waiting.glyph.children.every(child => child.destroyed));
+  const blocked = current.scene.work.t1;
+  assertStatusAnimation(blocked, 'blocked');
+
+  await refreshWith(page, payload('working'));
+  assert.ok(blocked.glyph.destroyed && blocked.tween.killed);
+  assert.ok(blocked.glyph.children.every(child => child.destroyed));
+  assertActivityGlyph(current.scene.work.t1.glyph, 'implementation');
+});
+
+test('each box stays at its station and shows the reported lane status', async t => {
   for (const [name, lastStatus] of NOT_WORKING) {
     await t.test(name, async () => {
       const page = newFactory();
@@ -1651,24 +1747,34 @@ test('a box on a lane that reports waiting, idle, blocked or nothing stands with
       current.master.finish();
 
       assert.deepEqual(pointOf(current.scene.boxes.t1), slotPoint(page, 0, 1, 0));
-      assert.deepEqual(workOf(page), []);
+      if (name === 'waiting' || name === 'blocked') {
+        const cue = current.scene.work.t1;
+        assertStatusAnimation(cue, name);
+        const { x, y } = current.scene.boxes.t1;
+        assert.ok(cue.glyph.y < y);
+        assert.equal(cue.glyph.x, x);
+      } else {
+        assert.deepEqual(workOf(page), []);
+      }
     });
   }
 });
 
-test('a refresh in the current state that plays an enter, move or refuse step on a lane that does not report working starts no work animation', async t => {
+test('new enter, move and refuse events show the reported lane status after the box arrives', async t => {
   for (const [name, lastStatus] of [['working', WORKING], ...NOT_WORKING]) {
     await t.test(name, async () => {
       const page = newFactory();
       await openFactory(page, oneBoxPayload(lastStatus, []));
+      assert.deepEqual(workOf(page), [], 'no status symbol before the box arrives');
       await refreshWith(page, oneBoxPayload(lastStatus, PATH));
       const steps = view(page).master.children();
       assert.equal(steps.length, 3);
-      const expected = lastStatus && lastStatus.status === 'working' ? ['t1'] : [];
+      const expected = ['working', 'waiting', 'blocked'].includes(name) ? ['t1'] : [];
 
       for (const step of steps) {
         step.finish();
         assert.deepEqual(workOf(page), expected);
+        if (name === 'waiting' || name === 'blocked') assertStatusAnimation(view(page).scene.work.t1, name);
       }
     });
   }
@@ -1680,9 +1786,9 @@ test('a replay shows the work animation whatever the lane reports', async t => {
       const page = newFactory();
       const replay = await openReplay(page, oneBoxPayload(lastStatus, PATH), 't1');
 
-      for (const step of replay.master.children()) {
+      for (const [index, step] of replay.master.children().entries()) {
         step.finish();
-        assert.deepEqual(workOf(page), ['t1']);
+        assertActivityGlyph(replay.scene.work.t1.glyph, PATH[index][3]);
       }
     });
   }

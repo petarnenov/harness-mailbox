@@ -27,13 +27,13 @@ const factoryTexts = {
 const factoryPalettes = {
   light: {
     background: 0xf9fbfd, belt: 0x9aa8b6, beltEdge: 0x6b7b8c, pad: 0xdde6ee, text: 0x253e51, box: 0xd9a441, boxEdge: 0x7a5a16,
-    code: 0x1f6f43, robots: [0x5b8def, 0x4fb286, 0x9a7bd8, 0xe28a4f, 0x3aa3b8], inspector: 0xc94f4f, owner: 0x7a5ea8,
+    robots: [0x5b8def, 0x4fb286, 0x9a7bd8, 0xe28a4f, 0x3aa3b8], inspector: 0xc94f4f, owner: 0x7a5ea8,
     productOwner: 0xe0b13a, driver: 0x5b6b7c, edge: 0x243d52, eye: 0xffffff, accent: 0xf2c230, car: 0x4f7fd6, carWindow: 0xcfe3f7,
     door: 0xb7c4d1, office: 0xe9eef4, officeEdge: 0x8a9bad, money: 0x2f8f5b, dollar: 0x1f7a46, rage: 0xc23b2d
   },
   dark: {
     background: 0x101c28, belt: 0x4b6581, beltEdge: 0x7f9bb8, pad: 0x1b3045, text: 0xcee1f2, box: 0xe0a94a, boxEdge: 0x8a6a22,
-    code: 0x7ee2a8, robots: [0x75a4ff, 0x64c9a0, 0xb59bf0, 0xf0a066, 0x59c0d4], inspector: 0xe66b6b, owner: 0xa58ad6,
+    robots: [0x75a4ff, 0x64c9a0, 0xb59bf0, 0xf0a066, 0x59c0d4], inspector: 0xe66b6b, owner: 0xa58ad6,
     productOwner: 0xf0c75a, driver: 0x8fa2b6, edge: 0x0b1520, eye: 0xffffff, accent: 0xf2c230, car: 0x6c9bf0, carWindow: 0x1b3045,
     door: 0x3a4f66, office: 0x1b3045, officeEdge: 0x4b6581, money: 0x58c58a, dollar: 0x7ee2a8, rage: 0xff7a6b
   }
@@ -209,14 +209,14 @@ function factoryIsFirstLoad(floorPlan, payloadPlan) {
   return !floorPlan || floorPlan.mode !== payloadPlan.mode;
 }
 
-function factoryWorkLanes(plan, replayId) {
-  const working = lane => replayId !== '' || (lane.lastStatus !== null && lane.lastStatus.status === 'working');
-  return new Set(plan.lanes.flatMap((lane, index) => (working(lane) ? [index] : [])));
+function factoryLaneActivity(lane, replayId) {
+  if (replayId) return 'working';
+  const status = lane.lastStatus?.status;
+  return status && status !== 'idle' ? status : null;
 }
 
 function factorySceneKey(plan, replayId, stepCount) {
-  const working = factoryWorkLanes(plan, replayId);
-  const lanes = plan.lanes.map((lane, index) => [lane.sessionId, lane.project, working.has(index)]);
+  const lanes = plan.lanes.map(lane => [lane.sessionId, lane.project, factoryLaneActivity(lane, replayId)]);
   const boxes = plan.boxes.map(box => [box.taskId, box.laneId]);
   return JSON.stringify([lanes, boxes, plan.steps.slice(0, stepCount)]);
 }
@@ -552,7 +552,7 @@ function factoryCurrentStage(box) {
   return entry && entry.station !== null ? factoryStations[entry.station] : box.stage;
 }
 
-function factoryBuildScene(app, plan, layout, palette, workLanes) {
+function factoryBuildScene(app, plan, layout, palette, replayId) {
   const root = new PIXI.Container();
   app.stage.addChild(root);
   factoryDrawPanel(factoryGraphicsIn(root), { x: 0, y: 0, width: layout.width, height: layout.height }, palette.background, palette.background);
@@ -566,7 +566,7 @@ function factoryBuildScene(app, plan, layout, palette, workLanes) {
   const boxes = {};
   plan.boxes.forEach(box => { boxes[box.taskId] = factoryBuildBox(root, box, layout, palette); });
   const fidget = gsap.to(productOwner, { rotation: 0.14, duration: 0.15, repeat: -1, yoyo: true, ease: 'none' });
-  return { root, palette, lanes, productOwner, office, car, refuseMark, boxes, workLanes, work: {}, ambient: [fidget] };
+  return { root, palette, lanes, productOwner, office, car, refuseMark, boxes, activities: plan.lanes.map(lane => factoryLaneActivity(lane, replayId)), work: {}, ambient: [fidget] };
 }
 
 function factoryDisposeScene(scene) {
@@ -580,16 +580,17 @@ function factoryDisposeScene(scene) {
 
 function factoryWorkGlyph(scene, stage, post, scale) {
   const { root, palette } = scene;
-  if (stage === 'implementation') {
-    return factoryLabelAt(root, '</>', post.x, post.y, Math.max(11, 8 * scale), palette.code);
-  }
-
   const icon = factoryGraphicsIn(root);
   const unit = Math.max(1, scale);
   const ink = { width: 1.4 * unit, color: palette.text };
   if (stage === 'investigating') {
     icon.moveTo(unit, unit).lineTo(6 * unit, 6 * unit).stroke({ width: 3 * unit, color: palette.text });
     icon.circle(-2 * unit, -2 * unit, 4.5 * unit).fill(palette.pad).stroke(ink);
+  } else if (stage === 'implementation') {
+    icon.roundRect(-8 * unit, -6 * unit, 16 * unit, 12 * unit, 2 * unit).fill(palette.pad).stroke(ink);
+    icon.moveTo(-3 * unit, -2 * unit).lineTo(-5.5 * unit, 0).lineTo(-3 * unit, 2 * unit).stroke(ink);
+    icon.moveTo(unit, -3 * unit).lineTo(-unit, 3 * unit).stroke(ink);
+    icon.moveTo(3 * unit, -2 * unit).lineTo(5.5 * unit, 0).lineTo(3 * unit, 2 * unit).stroke(ink);
   } else {
     icon.roundRect(-5 * unit, -6 * unit, 10 * unit, 13 * unit, unit).fill(palette.pad).stroke(ink);
     if (stage === 'review') {
@@ -604,25 +605,52 @@ function factoryWorkGlyph(scene, stage, post, scale) {
   return factoryPlace(icon, post.x, post.y);
 }
 
-function factoryStartWork(scene, layout, taskId, place) {
-  factoryStopWork(scene, taskId);
-  const post = scene.lanes[place.laneIndex].robots[place.station];
-  const spot = factorySlotPoint(layout, place.laneIndex, place.station, place.slot);
-  const glyph = factoryWorkGlyph(scene, factoryStations[place.station], post, layout.scale);
-  const tween = gsap.to(glyph, { x: spot.x, y: spot.y, duration: 0.5, repeat: -1, yoyo: true, ease: 'none' });
-  scene.work[taskId] = { glyph, tween };
-  factoryApplyClockTo(tween);
+function factoryStatusLoop(scene, status, spot, scale) {
+  const unit = Math.max(1, scale);
+  const glyph = factoryContainerAt(scene.root, spot.x, spot.y - 15 * unit);
+  const movingPart = factoryGraphicsIn(glyph);
+  const front = factoryGraphicsIn(glyph);
+  const { pad, text } = scene.palette;
+  const outline = { width: 1.4 * unit, color: text };
+  let motion;
+  if (status === 'waiting') {
+    movingPart.roundRect(-5 * unit, -3 * unit, 10 * unit, 8 * unit, unit).fill(pad).stroke(outline);
+    movingPart.moveTo(-3 * unit, -unit).lineTo(3 * unit, -unit).stroke(outline);
+    front.roundRect(-7 * unit, -2 * unit, 14 * unit, 8 * unit, unit).fill(pad).stroke(outline);
+    front.moveTo(-7 * unit, -2 * unit).lineTo(0, 3 * unit).lineTo(7 * unit, -2 * unit).stroke(outline);
+    motion = { y: -5 * unit, duration: 0.8 };
+  } else {
+    movingPart.roundRect(-4 * unit, -7 * unit, 8 * unit, 11 * unit, 4 * unit).stroke(outline);
+    front.roundRect(-6 * unit, -unit, 12 * unit, 8 * unit, 2 * unit).fill(pad).stroke(outline);
+    front.circle(0, 2 * unit, 1.25 * unit).fill(text);
+    front.moveTo(0, 3 * unit).lineTo(0, 5 * unit).stroke(outline);
+    movingPart.x = -unit;
+    motion = { x: unit, duration: 0.14, repeatDelay: 0.12 };
+  }
+  return { glyph, tween: gsap.to(movingPart, { ...motion, repeat: -1, yoyo: true, ease: 'sine.inOut' }) };
 }
 
-function factoryStartLaneWork(scene, layout, taskId, place) {
-  if (scene.workLanes.has(place.laneIndex)) factoryStartWork(scene, layout, taskId, place);
+function factoryStartWork(scene, layout, taskId, place) {
+  factoryStopWork(scene, taskId);
+  const activity = scene.activities[place.laneIndex];
+  if (!activity) return;
+  const spot = factorySlotPoint(layout, place.laneIndex, place.station, place.slot);
+  if (activity === 'working') {
+    const post = scene.lanes[place.laneIndex].robots[place.station];
+    const glyph = factoryWorkGlyph(scene, factoryStations[place.station], post, layout.scale);
+    const tween = gsap.to(glyph, { x: spot.x, y: spot.y, duration: 0.5, repeat: -1, yoyo: true, ease: 'none' });
+    scene.work[taskId] = { glyph, tween };
+  } else {
+    scene.work[taskId] = factoryStatusLoop(scene, activity, spot, layout.scale);
+  }
+  factoryApplyClockTo(scene.work[taskId].tween);
 }
 
 function factoryStopWork(scene, taskId) {
   const work = scene.work[taskId];
   if (!work) return;
   work.tween.kill();
-  work.glyph.destroy();
+  work.glyph.destroy({ children: true });
   delete scene.work[taskId];
 }
 
@@ -673,7 +701,7 @@ function factoryEnterStep(job) {
   timeline.call(() => { box.visible = true; factoryPlace(box, entrance.x + layout.hold, entrance.y); }, null, 0);
   factoryRideTo(timeline, scene.productOwner, { x: target.x - layout.hold, y: target.y }, 0, 0.5);
   factoryRideTo(timeline, box, target, 0, 0.5);
-  timeline.call(() => factoryStartLaneWork(scene, layout, step.taskId, { laneIndex, station, slot }), null, 0.5);
+  timeline.call(() => factoryStartWork(scene, layout, step.taskId, { laneIndex, station, slot }), null, 0.5);
   factoryRideTo(timeline, scene.productOwner, entrance, 0.5, 0.5);
   return timeline;
 }
@@ -684,7 +712,7 @@ function factoryMoveStep(job) {
   const station = factoryStations.indexOf(step.stage);
   timeline.call(() => factoryStopWork(scene, step.taskId), null, 0);
   factoryRideTo(timeline, scene.boxes[step.taskId], factorySlotPoint(layout, laneIndex, station, slot), 0, 0.85);
-  timeline.call(() => factoryStartLaneWork(scene, layout, step.taskId, { laneIndex, station, slot }), null, 0.85);
+  timeline.call(() => factoryStartWork(scene, layout, step.taskId, { laneIndex, station, slot }), null, 0.85);
   return timeline;
 }
 
@@ -704,7 +732,7 @@ function factoryRefuseStep(job) {
   factoryRageOwner(timeline, scene, 0.35);
   factoryFlowDollars(timeline, scene, 'out', 0.4);
   factoryRideTo(timeline, box, factorySlotPoint(layout, laneIndex, fromStation, fromSlot), 0.55, 0.4);
-  timeline.call(() => factoryStartLaneWork(scene, layout, step.taskId, { laneIndex, station: fromStation, slot: fromSlot }), null, 0.95);
+  timeline.call(() => factoryStartWork(scene, layout, step.taskId, { laneIndex, station: fromStation, slot: fromSlot }), null, 0.95);
   return timeline;
 }
 
@@ -766,7 +794,7 @@ function factoryPlaceBoxes(scene, layout, plan, state) {
     const spot = factorySlotPoint(layout, laneIndex, box.station, box.slot);
     display.visible = true;
     factoryPlace(display, spot.x, spot.y);
-    factoryStartLaneWork(scene, layout, box.taskId, place);
+    factoryStartWork(scene, layout, box.taskId, place);
   });
 }
 
@@ -875,7 +903,7 @@ function factoryApplyPlan(plan) {
   if (view.master) view.master.kill();
   const { played, fresh } = factorySplitSteps(plan, view.playedIds);
   const layout = factoryLayout(plan.lanes.length, view.width, view.height);
-  const scene = factoryBuildScene(view.app, plan, layout, factoryPalette(factoryTheme()), factoryWorkLanes(plan, view.replayId));
+  const scene = factoryBuildScene(view.app, plan, layout, factoryPalette(factoryTheme()), view.replayId);
   const state = factoryStateAfter({ boxes: plan.boxes, steps: played }, played.length);
   factoryPlaceBoxes(scene, layout, plan, state);
   Object.assign(view, { plan, scene, layout, state, playedCount: played.length });
