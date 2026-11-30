@@ -567,11 +567,37 @@ function factoryDisposeScene(scene) {
 
 // ---- work loops ----
 
+function factoryWorkGlyph(scene, stage, post, scale) {
+  const { root, palette } = scene;
+  if (stage === 'implementation') {
+    return factoryLabelAt(root, '</>', post.x, post.y, Math.max(11, 8 * scale), palette.code);
+  }
+
+  const icon = factoryGraphicsIn(root);
+  const unit = Math.max(1, scale);
+  const ink = { width: 1.4 * unit, color: palette.text };
+  if (stage === 'investigating') {
+    icon.moveTo(unit, unit).lineTo(6 * unit, 6 * unit).stroke({ width: 3 * unit, color: palette.text });
+    icon.circle(-2 * unit, -2 * unit, 4.5 * unit).fill(palette.pad).stroke(ink);
+  } else {
+    icon.roundRect(-5 * unit, -6 * unit, 10 * unit, 13 * unit, unit).fill(palette.pad).stroke(ink);
+    if (stage === 'review') {
+      for (const row of [-3, 0, 3]) {
+        icon.moveTo(-3 * unit, row * unit).lineTo(3 * unit, row * unit).stroke(ink);
+      }
+    } else {
+      icon.roundRect(-3 * unit, -8 * unit, 6 * unit, 3 * unit, unit).fill(palette.text);
+      icon.moveTo(-3 * unit, unit).lineTo(-unit, 3 * unit).lineTo(3 * unit, -2 * unit).stroke(ink);
+    }
+  }
+  return factoryPlace(icon, post.x, post.y);
+}
+
 function factoryStartWork(scene, layout, taskId, place) {
   factoryStopWork(scene, taskId);
   const post = scene.lanes[place.laneIndex].robots[place.station];
   const spot = factorySlotPoint(layout, place.laneIndex, place.station, place.slot);
-  const glyph = factoryLabelAt(scene.root, '</>', post.x, post.y, Math.max(11, 8 * layout.scale), scene.palette.code);
+  const glyph = factoryWorkGlyph(scene, factoryStations[place.station], post, layout.scale);
   const tween = gsap.to(glyph, { x: spot.x, y: spot.y, duration: 0.5, repeat: -1, yoyo: true, ease: 'none' });
   scene.work[taskId] = { glyph, tween };
   factoryApplyClockTo(tween);

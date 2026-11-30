@@ -62,6 +62,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-11-29 | `factory-speed.md` | MEDIUM | da.loop@2026-11-23.1 | 3 calls, 3 agents, max parallel 2 | 0 | 0 | PASS | 0 | unavailable | 393s | 0 / 0 / 0 / 0 | 0 |
 | 2026-11-29 | `dashboard-auto-refresh.md` | MEDIUM | da.loop@2026-11-23.1 | 6 calls, 3 agents, max parallel 3 | 2 | 0 | PASS after R1 should-fix | 0 | unavailable | 793s | 0 / 0 / 0 / 0 | 2 |
 | 2026-11-29 | `status-wake.md` | HIGH | da.loop@2026-11-23.1 | 11 calls, 4 agents, max parallel 3 | 3 | 0 | G1 and G2 PASS after fixes | 0 | unavailable | 1491s | 0 / 0 / 3 / 0 | 2 |
+| 2026-11-30 | `factory-stage-activity.md` | MEDIUM | da.loop@2026-11-23.1 | 5 agents | 0 | 0 | PASS | 0 | unavailable | 1031s | 0 / 0 / 0 / 0 | 0 |
 
 ## Lessons
 

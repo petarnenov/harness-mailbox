@@ -623,21 +623,45 @@ test('enter step brings the box with the product owner to its first station', as
   assert.deepEqual([...current.playedIds], ['t1/e']);
 });
 
-test('a box at a station makes that station robot work on it', async () => {
+const ACTIVITY_STAGES = ['investigating', 'implementation', 'review', 'verification'];
+
+function assertActivityGlyph(glyph, stage) {
+  if (stage === 'implementation') {
+    assert.equal(glyph.text, '</>');
+    return;
+  }
+  assert.ok(glyph.ops, stage + ' uses a drawn activity icon');
+  const count = op => glyph.ops.filter(entry => entry.op === op).length;
+  if (stage === 'investigating') {
+    assert.ok(count('circle') && count('lineTo'), 'magnifying lens and handle');
+  } else if (stage === 'review') {
+    assert.ok(count('roundRect') && count('moveTo') >= 2, 'document with separate lines');
+  } else {
+    assert.ok(count('roundRect') && glyph.ops.some((entry, i, ops) =>
+      entry.op === 'lineTo' && ops[i + 1]?.op === 'lineTo'), 'checklist with a two-stroke check mark');
+  }
+}
+
+test('replay switches the moving activity glyph at each recorded station and removes its previous loop', async () => {
   const page = newFactory();
-  const current = await openReplay(page, fullPayload(), 't1');
-  playUntil(page, 't1/stage/investigating').finish();
+  const payload = oneBoxPayload(null, ACTIVITY_STAGES.map((stage, i) =>
+    ['t1/stage/' + stage, 't1', i === 0 ? 'enter' : 'move', stage]));
+  const current = await openReplay(page, payload, 't1');
+  let previous;
 
-  const work = current.scene.work.t1;
-  const post = current.scene.lanes[0].robots[0];
-  const spot = slotPoint(page, 0, 0, 0);
-
-  assert.equal(work.glyph.text, '</>');
-  assert.deepEqual(pointOf(work.glyph), pointOf(post));
-  assert.deepEqual([work.tween.target === work.glyph, work.tween.vars.x, work.tween.vars.y, work.tween.vars.repeat, work.tween.vars.yoyo], [true, spot.x, spot.y, -1, true]);
-
+  for (const [station, timeline] of current.master.children().entries()) {
+    timeline.finish();
+    const work = current.scene.work.t1;
+    const spot = slotPoint(page, 0, station, 0);
+    assertActivityGlyph(work.glyph, ACTIVITY_STAGES[station]);
+    assert.deepEqual(pointOf(work.glyph), pointOf(current.scene.lanes[0].robots[station]));
+    assert.deepEqual([work.tween.target === work.glyph, work.tween.vars.x, work.tween.vars.y,
+      work.tween.vars.repeat, work.tween.vars.yoyo], [true, spot.x, spot.y, -1, true]);
+    if (previous) assert.ok(previous.tween.killed && previous.glyph.destroyed);
+    previous = work;
+  }
   page.eval('factoryStopWork(factoryView.scene, "t1")');
-  assert.deepEqual([work.tween.killed, work.glyph.destroyed, current.scene.work.t1], [true, true, undefined]);
+  assert.deepEqual([previous.tween.killed, previous.glyph.destroyed, current.scene.work.t1], [true, true, undefined]);
   page.eval('factoryStopWork(factoryView.scene, "t1")');
 });
 
@@ -1523,15 +1547,18 @@ const PATH = [
   ['t1/refuse/x', 't1', 'refuse', 'implementation', 'g1']
 ];
 
-test('a box on a lane that reports working shows the work animation', async () => {
+test('current state animates each working box with its recorded station activity', async () => {
   const page = newFactory();
+  const boxes = ACTIVITY_STAGES.map(stage => box('task-' + stage, 's1', stage));
+  const entries = boxes.map(item => [item.task_id + '/enter', item.task_id, 'enter', item.stage]);
+  const current = await openFactory(page, payloadOf([lane('s1', 'alpha', 'Ada', WORKING)], boxes, entries));
 
-  const current = await openFactory(page, oneBoxPayload(WORKING, PATH.slice(0, 2)));
-
-  const post = current.scene.lanes[0].robots[1];
-  assert.deepEqual(workOf(page), ['t1']);
-  assert.equal(current.scene.work.t1.glyph.text, '</>');
-  assert.deepEqual(pointOf(current.scene.work.t1.glyph), pointOf(post));
+  for (const [station, item] of boxes.entries()) {
+    const { glyph, tween } = current.scene.work[item.task_id];
+    assertActivityGlyph(glyph, item.stage);
+    assert.deepEqual(pointOf(glyph), pointOf(current.scene.lanes[0].robots[station]));
+    assert.equal(tween.target, glyph);
+  }
 });
 
 test('a box on a lane that reports waiting, idle, blocked or nothing stands without the work animation', async t => {
