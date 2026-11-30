@@ -394,6 +394,116 @@ class StatusTests(FactoryCase):
                 path.unlink()
 
 
+class ResolvedBlockTests(FactoryCase):
+    TASK = 'T-REFRESH'
+    REPORT_ID = 'report-blocked'
+    HEAD = 'a' * 40
+    TARGET = 'b' * 40
+    STAGES = [('investigating', 1), ('implementation', 5)]
+
+    def setUp(self):
+        super().setUp()
+        self.task(self.TASK, self.STAGES)
+        self.report()
+        self.refresh_path = self.decision('refresh', self.refresh_record())
+
+    def report(self, name=REPORT_ID, **fields):
+        self.put(f'archive/orchestrator/{name}.json', {
+            'id': name, 'type': 'status_report', 'from_session_id': ALPHA,
+            'task_id': self.TASK, 'status': 'blocked', 'created_at': stamp(10), **fields,
+        })
+
+    def decision(self, name, record):
+        return self.put(f'decisions/{self.TASK}/{name}.json', record)
+
+    def decision_fields(self):
+        return {'task_id': self.TASK, 'project': 'proj-alpha', 'worker_session_id': ALPHA, 'head_sha': self.HEAD}
+
+    def refresh_record(self):
+        return {**self.decision_fields(), 'type': 'blocker_decision', 'decision': 'refresh_required',
+                'request_id': self.REPORT_ID, 'current_target_sha': self.TARGET, 'created_at': stamp(11)}
+
+    def approval(self):
+        return {**self.decision_fields(), 'type': 'g1_decision', 'decision': 'accepted',
+                'target_sha': self.TARGET, 'created_at': stamp(12)}
+
+    def assert_resolved_boxes(self, *expected):
+        boxes = {box['task_id']: box for box in self.payload()['boxes']}
+        self.assertIn(self.TASK, boxes)
+        self.assertEqual(set(expected), {task_id for task_id, box in boxes.items() if 'block_resolved' in box})
+        for task_id in expected:
+            self.assertIs(boxes[task_id]['block_resolved'], True)
+
+    def test_matching_g1_clears_only_the_reported_box_and_keeps_the_worker_report(self):
+        self.task('T-SIBLING', self.STAGES)
+        self.assert_resolved_boxes()
+        self.decision('approved', self.approval())
+
+        self.assert_resolved_boxes(self.TASK)
+        self.assertEqual({'status': 'blocked', 'at': stamp(10)}, self.lane(ALPHA)['last_status'])
+
+    def test_approval_without_the_refresh_link_leaves_the_box_blocked(self):
+        self.refresh_path.unlink()
+        self.decision('approved', self.approval())
+
+        self.assert_resolved_boxes()
+
+    def test_a_near_miss_in_the_refresh_leaves_the_box_blocked(self):
+        for field, value in (
+            ('request_id', 'other-report'), ('task_id', 'T-OTHER'), ('worker_session_id', BETA),
+            ('project', 'proj-beta'), ('current_target_sha', ''), ('head_sha', []),
+            ('decision', 'hold'), ('created_at', stamp(10)), ('created_at', 'invalid'),
+        ):
+            with self.subTest(field=field, value=value):
+                self.decision('refresh', {**self.refresh_record(), field: value})
+                self.decision('approved', self.approval())
+                self.assert_resolved_boxes()
+
+    def test_a_near_miss_in_the_approval_leaves_the_box_blocked(self):
+        for field, value in (
+            ('task_id', 'T-OTHER'), ('worker_session_id', BETA), ('project', 'proj-beta'),
+            ('target_sha', 'c' * 40), ('head_sha', 'd' * 40), ('type', 'g2_decision'),
+            ('decision', 'changes_requested'), ('decision', {}), ('created_at', stamp(11)), ('created_at', 'invalid'),
+        ):
+            with self.subTest(field=field, value=value):
+                self.decision('approved', {**self.approval(), field: value})
+                self.assert_resolved_boxes()
+
+    def test_conflicting_g1_at_or_after_the_acceptance_leaves_the_box_blocked(self):
+        self.decision('approved', self.approval())
+        self.assert_resolved_boxes(self.TASK)
+        for minute, expected in ((11, (self.TASK,)), (12, ()), (13, ())):
+            with self.subTest(minute=minute):
+                self.decision('refused', {**self.approval(), 'decision': 'rejected', 'created_at': stamp(minute)})
+                self.assert_resolved_boxes(*expected)
+
+    def test_new_blocked_report_cannot_be_cleared_by_the_previous_reports_approval(self):
+        self.decision('approved', self.approval())
+        self.report('new-blocker', created_at=stamp(13))
+
+        self.assert_resolved_boxes()
+        self.assertEqual({'status': 'blocked', 'at': stamp(13)}, self.lane(ALPHA)['last_status'])
+
+    def test_distinct_reports_at_the_latest_instant_make_the_blocker_ambiguous(self):
+        self.decision('approved', self.approval())
+        self.report('report-copy', id=self.REPORT_ID)
+        self.assert_resolved_boxes(self.TASK)
+
+        self.report('report-other', created_at='2026-11-20T11:10:00+02:00')
+        self.assert_resolved_boxes()
+
+        self.report('report-later', created_at=stamp(13))
+        self.decision('later-refresh', {**self.refresh_record(), 'request_id': 'report-later', 'created_at': stamp(14)})
+        self.decision('later-approved', {**self.approval(), 'created_at': stamp(15)})
+        self.assert_resolved_boxes(self.TASK)
+
+    def test_a_task_recorded_as_blocked_keeps_its_padlock(self):
+        self.task(self.TASK, self.STAGES, status='blocked')
+        self.decision('approved', self.approval())
+
+        self.assert_resolved_boxes()
+
+
 class GuardedReadTests(FactoryCase):
     def setUp(self):
         super().setUp()

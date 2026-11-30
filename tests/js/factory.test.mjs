@@ -1739,6 +1739,44 @@ test('waiting survives an equivalent refresh and changes to blocked when the lan
   assertActivityGlyph(current.scene.work.t1.glyph, 'implementation');
 });
 
+test('refresh clears only the approved box padlock at the same station', async () => {
+  const page = newFactory();
+  const lastStatus = { ...WORKING, status: 'blocked' };
+  const boxes = [box('t1', 's1', 'implementation'), box('t2', 's1', 'review')];
+  const payload = payloadOf([lane('s1', 'alpha', 'Ada', lastStatus)], boxes, [
+    ['t1/enter', 't1', 'enter', 'implementation'], ['t2/enter', 't2', 'enter', 'review']
+  ]);
+  const current = await openFactory(page, payload);
+  const padlock = current.scene.work.t1;
+  assertStatusAnimation(padlock, 'blocked');
+  assertStatusAnimation(current.scene.work.t2, 'blocked');
+  const spot = pointOf(current.scene.boxes.t1);
+
+  await refreshWith(page, { ...payload, boxes: [{ ...boxes[0], block_resolved: true }, boxes[1]] });
+
+  assert.deepEqual(workOf(page), ['t2']);
+  assert.ok(padlock.glyph.destroyed && padlock.tween.killed);
+  assertStatusAnimation(current.scene.work.t2, 'blocked');
+  assert.equal(current.scene.boxes.t1.visible, true);
+  assert.deepEqual(pointOf(current.scene.boxes.t1), spot);
+  current.scene.lanes[0].robots[0].emit('pointerover', { clientX: 10, clientY: 10 });
+  assert.equal(page.element('factory-tooltip').textContent, 'Session: Ada\nProject: alpha\nLast status: blocked (' + lastStatus.at + ')');
+});
+
+test('only a Boolean resolution clears the padlock and replay still animates work', async () => {
+  const page = newFactory();
+  const payload = oneBoxPayload({ ...WORKING, status: 'blocked' }, PATH);
+  payload.boxes[0].block_resolved = 'true';
+  const current = await openFactory(page, payload);
+  assertStatusAnimation(current.scene.work.t1, 'blocked');
+
+  payload.boxes[0].block_resolved = true;
+  await refreshWith(page, payload);
+  const replay = await chooseReplay(page, 't1');
+  replay.master.children()[0].finish();
+  assertActivityGlyph(replay.scene.work.t1.glyph, 'investigating');
+});
+
 test('each box stays at its station and shows the reported lane status', async t => {
   for (const [name, lastStatus] of NOT_WORKING) {
     await t.test(name, async () => {

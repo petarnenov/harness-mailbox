@@ -7,7 +7,7 @@ what those records state.
 from collections import Counter
 from datetime import timezone
 
-from context_graph import MESSAGE_BOXES, aware_time, first_text, identifier, nonempty_text, read_records, relative, text
+from context_graph import MESSAGE_BOXES, aware_time, commit_sha, first_text, identifier, nonempty_text, read_records, relative, text
 from delivery_process import CLOSED_TASK_STATUSES
 
 STATIONS = ('investigating', 'implementation', 'review', 'verification')
@@ -47,27 +47,76 @@ def lanes_from_sessions(session_records):
 
 
 def newest_status_reports(messages, session_ids):
-    """The newest status_report by valid created_at, per session id in session_ids."""
+    """Keep the first newest report per session and flag distinct reports tied at its time."""
     newest = {}
     for _source, message in messages:
         sender, moment = nonempty_text(message.get('from_session_id')), utc_moment(message.get('created_at'))
         if message.get('type') != 'status_report' or sender not in session_ids or moment is None:
             continue
-        if sender not in newest or moment > newest[sender][0]:
-            newest[sender] = (moment, message)
+        previous = newest.get(sender)
+        if previous is None or moment > previous[0]:
+            newest[sender] = (moment, message, False)
+        elif moment == previous[0] and message != previous[1]:
+            newest[sender] = (moment, previous[1], True)
     return newest
 
 
 def last_status(newest_report):
     if newest_report is None:
         return None
-    moment, report = newest_report
+    moment, report, _ = newest_report
     return {'status': report['status'], 'at': utc_text(moment)} if report.get('status') in STATUS_VALUES else None
 
 
-def with_last_statuses(lanes, messages):
-    newest = newest_status_reports(messages, {lane['session_id'] for lane in lanes})
+def with_last_statuses(lanes, newest):
     return [{**lane, 'last_status': last_status(newest.get(lane['session_id']))} for lane in lanes]
+
+
+def latest_decisions(records, after):
+    """Keep all decisions tied for latest so contradictory evidence remains visible to the caller."""
+    latest, latest_at = [], after
+    for record in records:
+        at = utc_moment(record.get('created_at'))
+        if at is None:
+            return [], after
+        if at <= after:
+            continue
+        if at > latest_at:
+            latest, latest_at = [], at
+        if at == latest_at:
+            latest.append(record)
+    return latest, latest_at
+
+
+def block_resolved(task, newest_report, decisions):
+    """Correlate a blocked report to its refresh decision and approval of the refreshed revisions."""
+    if newest_report is None or task.get('status') == 'blocked' or not nonempty_text(task.get('project')):
+        return False
+    reported_at, report, ambiguous = newest_report
+    report_id = identifier(report.get('id'))
+    if ambiguous or report.get('status') != 'blocked' or report.get('task_id') != task['id'] or not report_id:
+        return False
+
+    scoped = [record for _, record in decisions
+              if record.get('task_id') == task['id'] and record.get('project') == task['project']
+              and record.get('worker_session_id') == task['owner_session_id']]
+    refreshes, refreshed_at = latest_decisions((
+        record for record in scoped
+        if record.get('type') == 'blocker_decision' and record.get('request_id') == report_id
+    ), reported_at)
+    revisions = {(text(record.get('decision')), commit_sha(record.get('current_target_sha')), commit_sha(record.get('head_sha')))
+                 for record in refreshes}
+    if len(revisions) != 1:
+        return False
+    decision, target, head = revisions.pop()
+    if decision != 'refresh_required' or not target or not head:
+        return False
+
+    approvals, _ = latest_decisions((
+        record for record in scoped
+        if record.get('type') == 'g1_decision' and record.get('target_sha') == target and record.get('head_sha') == head
+    ), refreshed_at)
+    return bool(approvals) and all(record.get('decision') == 'accepted' for record in approvals)
 
 
 def history_entries(source, record, warnings):
@@ -188,18 +237,13 @@ def read_delivery(root, task_id, read_json, warnings):
     return None
 
 
-def keyed_events_of_task(root, task_id, read_json, warnings):
-    delivery = read_delivery(root, task_id, read_json, warnings)
-    if delivery is None:
-        return []
-    decisions = read_records(root, f'decisions/{task_id}', 0, read_json, warnings)
-    return task_events(task_id, delivery, decisions, warnings)
-
-
-def box_of(task):
+def box_of(task, newest_report, decisions):
     title = task.get('title')
-    return {'task_id': task['id'], 'title': title if isinstance(title, str) else task['id'], 'project': task.get('project'),
-            'session_id': task['owner_session_id'], 'stage': task.get('delivery_stage')}
+    box = {'task_id': task['id'], 'title': title if isinstance(title, str) else task['id'], 'project': task.get('project'),
+           'session_id': task['owner_session_id'], 'stage': task.get('delivery_stage')}
+    if block_resolved(task, newest_report, decisions):
+        box['block_resolved'] = True
+    return box
 
 
 def lane_tasks(tasks, lanes):
@@ -229,16 +273,23 @@ def build_factory(dashboard, root, read_json, mode):
     warnings = []
     sessions = read_records(root, 'sessions', 0, read_json, warnings)
     messages = [found for box in MESSAGE_BOXES for found in read_records(root, box, 1, read_json, warnings)]
-    lanes = with_last_statuses(lanes_from_sessions(sessions), messages)
+    lanes = lanes_from_sessions(sessions)
+    newest = newest_status_reports(messages, {lane['session_id'] for lane in lanes})
+    lanes = with_last_statuses(lanes, newest)
     boxes, keyed_events = [], []
     duplicated = duplicated_task_ids(dashboard['tasks'])
     for task in lane_tasks(dashboard['tasks'], lanes):
         if task['id'] in duplicated:
             warnings.append(f"{task['source']}: {DUPLICATE_TASK_IDENTITY}")
             continue
-        task_keyed = keyed_events_of_task(root, task['id'], read_json, warnings)
+        task_id = task['id']
+        delivery = read_delivery(root, task_id, read_json, warnings)
+        if delivery is None:
+            continue
+        decisions = read_records(root, f'decisions/{task_id}', 0, read_json, warnings)
+        task_keyed = task_events(task_id, delivery, decisions, warnings)
         if task_keyed and not closed_without_exit(task, task_keyed):
-            boxes.append(box_of(task))
+            boxes.append(box_of(task, newest.get(task['owner_session_id']), decisions))
             keyed_events += task_keyed
     events = [event for _key, event in sorted(keyed_events, key=lambda keyed: keyed[0])]
     return {'generated_at': dashboard['generated_at'], 'mode': mode, 'warnings': warnings, 'stations': list(STATIONS),

@@ -90,7 +90,7 @@ function factoryBox(item, laneIds) {
   const project = factoryText(item.project);
   const laneId = factoryText(item.session_id);
   if (!taskId || !title || !project || !laneIds.has(laneId)) return null;
-  return { taskId, title, project, laneId, stage: factoryText(item.stage) || '' };
+  return { taskId, title, project, laneId, stage: factoryText(item.stage) || '', blockResolved: item.block_resolved === true };
 }
 
 function factoryStep(item, taskIds) {
@@ -217,7 +217,7 @@ function factoryLaneActivity(lane, replayId) {
 
 function factorySceneKey(plan, replayId, stepCount) {
   const lanes = plan.lanes.map(lane => [lane.sessionId, lane.project, factoryLaneActivity(lane, replayId)]);
-  const boxes = plan.boxes.map(box => [box.taskId, box.laneId]);
+  const boxes = plan.boxes.map(box => [box.taskId, box.laneId, !replayId && box.blockResolved]);
   return JSON.stringify([lanes, boxes, plan.steps.slice(0, stepCount)]);
 }
 
@@ -565,8 +565,10 @@ function factoryBuildScene(app, plan, layout, palette, replayId) {
   refuseMark.alpha = 0;
   const boxes = {};
   plan.boxes.forEach(box => { boxes[box.taskId] = factoryBuildBox(root, box, layout, palette); });
+  const resolvedBlocks = new Set(plan.boxes.filter(box => box.blockResolved).map(box => box.taskId));
   const fidget = gsap.to(productOwner, { rotation: 0.14, duration: 0.15, repeat: -1, yoyo: true, ease: 'none' });
-  return { root, palette, lanes, productOwner, office, car, refuseMark, boxes, activities: plan.lanes.map(lane => factoryLaneActivity(lane, replayId)), work: {}, ambient: [fidget] };
+  return { root, palette, lanes, productOwner, office, car, refuseMark, boxes, resolvedBlocks,
+    activities: plan.lanes.map(lane => factoryLaneActivity(lane, replayId)), work: {}, ambient: [fidget] };
 }
 
 function factoryDisposeScene(scene) {
@@ -633,7 +635,7 @@ function factoryStatusLoop(scene, status, spot, scale) {
 function factoryStartWork(scene, layout, taskId, place) {
   factoryStopWork(scene, taskId);
   const activity = scene.activities[place.laneIndex];
-  if (!activity) return;
+  if (!activity || (activity === 'blocked' && scene.resolvedBlocks.has(taskId))) return;
   const spot = factorySlotPoint(layout, place.laneIndex, place.station, place.slot);
   if (activity === 'working') {
     const post = scene.lanes[place.laneIndex].robots[place.station];
