@@ -1272,6 +1272,62 @@ test('refresh during a replay keeps the played events and animates the rest', as
   assert.equal(page.element('factory-replay').value, 't1');
 });
 
+test('a refresh keeps the visible box and activity in a replay paused midway through its entrance', async () => {
+  const page = newFactory();
+  const payload = fullPayload();
+  const replay = await openReplay(page, payload, 't1');
+  const enter = replay.master.children()[0];
+  enter.recorded('call').filter(entry => entry.position <= 0.5).forEach(entry => entry.fn());
+  page.element('factory-pause').fire('click');
+  assert.equal(replay.scene.boxes.t1.visible, true);
+  assert.deepEqual(workOf(page), ['t1']);
+
+  const refreshed = { ...payload, generated_at: '2026-11-28T11:00:30Z' };
+  await refreshWith(page, refreshed);
+
+  assert.equal(view(page).scene.boxes.t1.visible, true, 'the entrance frame survives the refresh');
+  assert.deepEqual(workOf(page), ['t1']);
+  assert.equal(view(page).scene.work.t1.tween.paused, true);
+  assert.equal(view(page).playedCount, 0);
+
+  await refreshWith(page, without(refreshed, 't3'));
+  assert.equal(optionsOf(page).some(([id]) => id === 't3'), false);
+  assert.equal(view(page).scene.boxes.t1.visible, true);
+  assert.deepEqual(workOf(page), ['t1']);
+  assert.equal(view(page).scene.work.t1.tween.paused, true);
+});
+
+test('a new stage recorded during a paused entrance plays after that entrance resumes', async () => {
+  const page = newFactory();
+  const payload = oneBoxPayload(WORKING, PATH.slice(0, 1));
+  payload.boxes[0].stage = 'investigating';
+  const replay = await openReplay(page, payload, 't1');
+  const enter = replay.master.children()[0];
+  enter.recorded('call').filter(entry => entry.position <= 0.5).forEach(entry => entry.fn());
+  page.element('factory-pause').fire('click');
+  assert.equal(replay.scene.boxes.t1.visible, true);
+  const work = replay.scene.work.t1;
+
+  const updated = oneBoxPayload({ status: 'working', at: '2026-11-28T11:01:00Z' }, PATH.slice(0, 2));
+  updated.boxes[0].title = 'Updated task';
+  await refreshWith(page, updated);
+  await refreshWith(page, updated);
+
+  assert.equal(replay.scene.boxes.t1.visible, true);
+  assert.equal(replay.scene.work.t1 === work, true, 'the active station animation keeps its position');
+  assert.equal(work.tween.paused, true);
+  assert.deepEqual([replay.playedCount, replay.plan.steps.length], [0, 2]);
+
+  page.element('factory-pause').fire('click');
+  assert.equal(work.tween.paused, false);
+  replay.master.finish();
+  assert.equal(statusText(page), 'Replay · Updated task · event 2 of 2');
+  assert.deepEqual(pointOf(replay.scene.boxes.t1), slotPoint(page, 0, 1, 0));
+  assertActivityGlyph(replay.scene.work.t1.glyph, 'implementation');
+  replay.scene.boxes.t1.emit('pointerover', { clientX: 10, clientY: 10 });
+  assert.equal(page.element('factory-tooltip').textContent, 'Updated task\nProject: alpha\nStage: implementation');
+});
+
 test('a replayed task missing after a refresh returns to the current state', async () => {
   const page = newFactory();
   const replay = await openReplay(page, fullPayload(), 't1');
@@ -1559,6 +1615,32 @@ test('current state animates each working box with its recorded station activity
     assert.deepEqual(pointOf(glyph), pointOf(current.scene.lanes[0].robots[station]));
     assert.equal(tween.target, glyph);
   }
+});
+
+test('current work continues across timestamp-only refreshes and follows new worker reports', async () => {
+  const page = newFactory();
+  const payload = oneBoxPayload(WORKING, PATH);
+  const current = await openFactory(page, payload);
+  const work = current.scene.work.t1;
+  const tooltip = page.element('factory-tooltip');
+  current.scene.lanes[0].robots[0].emit('pointerover', { clientX: 10, clientY: 10 });
+  assert.equal(tooltip.hidden, false);
+
+  const at = '2026-11-28T11:00:30Z';
+  await refreshWith(page, { ...payload, generated_at: at, lanes: [lane('s1', 'alpha', 'Ada', { status: 'working', at })] });
+  assert.equal(work.tween.killed, false, 'the active work loop continues from its current position');
+  const updatedTooltip = 'Session: Ada\nProject: alpha\nLast status: working (' + at + ')';
+  assert.ok(tooltip.hidden || tooltip.textContent === updatedTooltip, 'an open tooltip cannot display a superseded report');
+  current.scene.lanes[0].robots[0].emit('pointerover', { clientX: 10, clientY: 10 });
+  assert.equal(tooltip.textContent, updatedTooltip);
+
+  await refreshWith(page, oneBoxPayload({ status: 'waiting', at: '2026-11-28T11:01:00Z' }, PATH));
+  assert.deepEqual(workOf(page), []);
+  assert.equal(current.scene.boxes.t1.visible, true);
+
+  await refreshWith(page, oneBoxPayload({ status: 'working', at: '2026-11-28T11:01:30Z' }, PATH));
+  assert.deepEqual(workOf(page), ['t1']);
+  assertActivityGlyph(current.scene.work.t1.glyph, 'implementation');
 });
 
 test('a box on a lane that reports waiting, idle, blocked or nothing stands without the work animation', async t => {

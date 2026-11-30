@@ -214,6 +214,13 @@ function factoryWorkLanes(plan, replayId) {
   return new Set(plan.lanes.flatMap((lane, index) => (working(lane) ? [index] : [])));
 }
 
+function factorySceneKey(plan, replayId, stepCount) {
+  const working = factoryWorkLanes(plan, replayId);
+  const lanes = plan.lanes.map((lane, index) => [lane.sessionId, lane.project, working.has(index)]);
+  const boxes = plan.boxes.map(box => [box.taskId, box.laneId]);
+  return JSON.stringify([lanes, boxes, plan.steps.slice(0, stepCount)]);
+}
+
 function factoryOnFloor(state) {
   return state.filter(box => box.station !== null).length;
 }
@@ -465,7 +472,8 @@ function factoryBuildLane(root, lane, laneLayout, layout, palette) {
   ['g1', 'g2'].forEach(gate => {
     inspectors[gate] = factoryInspectorRobot(root, laneLayout.checkpoints[gate], layout, gate, palette);
   });
-  [label, ...robots, ...Object.values(inspectors)].forEach(display => factoryBindTooltip(display, () => factoryRobotTooltip(lane)));
+  const tooltip = () => factoryRobotTooltip(factoryView.plan.lanes.find(item => item.sessionId === lane.sessionId));
+  [label, ...robots, ...Object.values(inspectors)].forEach(display => factoryBindTooltip(display, tooltip));
   return { robots, inspectors };
 }
 
@@ -532,7 +540,10 @@ function factoryBuildBox(root, box, layout, palette) {
   const holder = factoryContainerAt(root, layout.entrance.x, layout.entrance.y);
   factoryDrawBox(factoryGraphicsIn(holder), layout.boxSize, palette);
   holder.visible = false;
-  factoryBindTooltip(holder, () => factoryBoxTooltip(box, factoryCurrentStage(box)));
+  factoryBindTooltip(holder, () => {
+    const current = factoryFindBox(factoryView.plan.boxes, box.taskId);
+    return factoryBoxTooltip(current, factoryCurrentStage(current));
+  });
   return holder;
 }
 
@@ -727,8 +738,7 @@ function factoryStepTimeline(job) {
   return timeline;
 }
 
-function factoryQueueSteps(scene, layout, plan, state, steps) {
-  const master = gsap.timeline();
+function factoryQueueSteps(scene, layout, plan, state, steps, master = gsap.timeline()) {
   let current = state;
   steps.forEach(step => {
     const box = factoryFindBox(current, step.taskId);
@@ -882,6 +892,22 @@ async function factoryFetchPlan() {
   return factoryPlan(await response.json());
 }
 
+function factoryContinueScene(visible) {
+  const view = factoryView;
+  const previous = view.plan;
+  const count = previous.steps.length;
+  if (factorySceneKey(visible, view.replayId, count) !== factorySceneKey(previous, view.replayId, count)) return false;
+  if (visible.steps.length > count) {
+    if (!view.replayId || view.playedCount === count) return false;
+    const endState = factoryStateAfter(previous, count);
+    factoryQueueSteps(view.scene, view.layout, visible, endState, visible.steps.slice(count), view.master);
+  }
+  view.plan = visible;
+  factoryHideTooltip();
+  factoryUpdateStatus();
+  return true;
+}
+
 async function factoryRefreshData() {
   const ticket = ++factoryView.ticket;
   let plan;
@@ -892,10 +918,15 @@ async function factoryRefreshData() {
     return;
   }
   if (ticket !== factoryView.ticket) return;
+  const modeChanged = factoryIsFirstLoad(factoryView.full, plan);
+  const previousReplay = factoryView.replayId;
   factoryView.failure = '';
   factoryAdoptPayload(plan);
   factoryFillReplayOptions();
-  factoryDrawVisible();
+  const visible = factoryVisiblePlan(plan, factoryView.scope, factoryView.replayId);
+  if (modeChanged || previousReplay !== factoryView.replayId || !factoryContinueScene(visible)) {
+    factoryApplyPlan(visible);
+  }
 }
 
 function factoryShowCurrentState() {
