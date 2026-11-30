@@ -1,5 +1,6 @@
 """Publish and track non-executable reminders for existing mailbox work."""
 
+import fcntl
 import json
 import os
 import re
@@ -25,7 +26,11 @@ ACTIONS = {
     'orchestrator_request': 'Process the addressed coordinator request',
     'orchestrator_decision': 'Reconcile the accepted decision and its remaining action',
     'jira_sync': 'Reconcile the pending Jira operation',
+    'next_work': 'A released worker has eligible work in the active goal',
 }
+NEXT_FIELDS = ('goal_id', 'completed_task_id', 'worker_endpoint', 'work_kind')
+WORK_KINDS = {'verification': 'verification', 'baseline_g1': 'baseline assessment and G1 planning',
+              'implementation': 'G1-approved implementation'}
 JIRA_ACTIONS = {
     'start': 'Reconcile the queued Jira start',
     'pr': 'Reconcile the queued Jira peer-review transition',
@@ -91,7 +96,13 @@ def store_control(root, endpoint, state, timestamp):
             json.dump(record, stream)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, folder / (endpoint + '.json'))
+        # The coordinator holds this same mailbox-directory lock from selection through dispatch.
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            os.replace(temporary, folder / (endpoint + '.json'))
+        finally:
+            os.close(descriptor)
     finally:
         temporary.unlink(missing_ok=True)
     return record
@@ -160,8 +171,9 @@ def read_reminder(root, route, endpoint, ident):
             or (record.get('issue_key') is not None and not matches(ISSUE, record['issue_key']))
             or not isinstance(record.get('requires_fresh_dispatch'), bool)
             or not isinstance(record.get('kind'), str) or record['kind'] not in ACTIONS
+            or not valid_next_fields(record)
             or record['progress_id'] != progress_identity(record['action_id'], record['kind'], record['record_id'],
-                                                          record.get('requires_fresh_dispatch') is True)):
+                                                          record.get('requires_fresh_dispatch') is True, ident)):
         raise ValueError('No matching reminder')
     return record
 
@@ -182,16 +194,28 @@ def action_identity(action, namespace):
     return str(uuid.uuid5(namespace, json.dumps([action['route'], action['endpoint'], action['action_key']])))
 
 
+def valid_next_fields(action):
+    if action.get('kind') != 'next_work':
+        return True
+    return (action.get('route') == 'orchestrator'
+            and all(matches(receive.UUID, action.get(field))
+                    for field in ('goal_id', 'completed_task_id', 'worker_endpoint', 'task_id'))
+            and isinstance(action.get('work_kind'), str) and action['work_kind'] in WORK_KINDS)
+
+
 def safe_action(action):
     return (isinstance(action, dict) and matches(ROUTE, action.get('route')) and
             matches(ENDPOINT, action.get('endpoint')) and
             isinstance(action.get('kind'), str) and action['kind'] in ACTIONS and
             matches(receive.UUID, action.get('record_id')) and matches(RECORD_PATH, action.get('record_path')) and
             action['record_path'].endswith('/' + action['record_id'] + '.json') and
-            isinstance(action.get('action_key'), str))
+            isinstance(action.get('action_key'), str) and valid_next_fields(action))
 
 
-def progress_identity(action_id, kind, record_id, fresh_dispatch):
+def progress_identity(action_id, kind, record_id, fresh_dispatch, reminder_id):
+    # Starting the review in one slot does not prove the gated assignment was published.
+    if kind == 'next_work':
+        return reminder_id
     return str(uuid.uuid5(uuid.UUID(action_id), f'{kind}:{record_id}:{fresh_dispatch}'))
 
 
@@ -200,7 +224,7 @@ def build_reminder(action, tick, namespace, timestamp):
     ident = str(uuid.uuid5(namespace, f'work-wake:{tick.slot}:{action_id}'))
     kind = action['kind']
     fresh_dispatch = action.get('requires_fresh_dispatch') is True
-    phase = progress_identity(action_id, kind, action['record_id'], fresh_dispatch)
+    phase = progress_identity(action_id, kind, action['record_id'], fresh_dispatch, ident)
     summary = ACTIONS[kind]
     step = action.get('step')
     if isinstance(step, str):
@@ -217,6 +241,7 @@ def build_reminder(action, tick, namespace, timestamp):
         'task_id': action['task_id'] if matches(receive.UUID, action.get('task_id')) else None,
         'issue_key': action['issue_key'] if matches(ISSUE, action.get('issue_key')) else None,
         'summary': summary,
+        **({key: action[key] for key in NEXT_FIELDS} if kind == 'next_work' else {}),
     }
 
 
@@ -229,6 +254,10 @@ def notification_text(reminder):
                  if reminder['kind'] == 'validated_assignment' else '')
     if reminder.get('requires_fresh_dispatch') is True:
         validated = ' The prior claim needs a fresh gated dispatch through the orchestrator before execution.'
+    if reminder['kind'] == 'next_work':
+        validated = (f" Accepted task {reminder['completed_task_id']} released endpoint {reminder['worker_endpoint']}. "
+                     f"Recheck {WORK_KINDS[reminder['work_kind']]} through next_work.py dispatch "
+                     f"--endpoint {reminder['endpoint']} --completion {reminder['completed_task_id']}.")
     return (
         f"Mailbox reminder {reminder['id']}: {reminder['summary']}{scope}. "
         f"Read {reminder['record_path']} ({reminder['record_id']}) under HARNESS_MAILBOX_ROOT. "
@@ -240,9 +269,11 @@ def notification_text(reminder):
 
 
 def result_row(reminder):
-    return {key: reminder.get(key) for key in ('id', 'action_id', 'progress_id', 'route', 'endpoint',
-                                                'kind', 'summary', 'record_id', 'record_path', 'task_id',
-                                                'issue_key', 'requires_fresh_dispatch')}
+    keys = ('id', 'action_id', 'progress_id', 'route', 'endpoint', 'kind', 'summary', 'record_id',
+            'record_path', 'task_id', 'issue_key', 'requires_fresh_dispatch')
+    if reminder.get('kind') == 'next_work':
+        keys += NEXT_FIELDS
+    return {key: reminder.get(key) for key in keys}
 
 
 def outcome(notification='not_attempted', wake='not_attempted', reason=None):
@@ -308,14 +339,18 @@ def still_pending(root, reminder, status_round, select, *, host=None):
         safe_action(action) and action_identity(action, status_round.NAMESPACE) == reminder.get('action_id')
         and action['record_id'] == reminder.get('record_id') and action['record_path'] == reminder.get('record_path')
         and action['kind'] == reminder.get('kind') and (action.get('requires_fresh_dispatch') is True) == fresh
+        and (action['kind'] != 'next_work' or
+             all(action.get(key) == reminder.get(key) for key in (*NEXT_FIELDS, 'task_id', 'issue_key')))
         and (host is None or action.get('host') == host)
         for action in select(root, reminder['orchestrator_endpoint'], status_round)
     )
 
 
-def run_round(root, tick, status_round, timestamp, publish, select, notify=codex_notify):
+def run_round(root, tick, status_round, timestamp, publish, select, notify=codex_notify, *, actions=None):
     rows, seen = [], set()
-    for action in select(root, tick.endpoint, status_round):
+    if actions is None:
+        actions = select(root, tick.endpoint, status_round)
+    for action in actions:
         if not safe_action(action):
             continue
         reminder = build_reminder(action, tick, status_round.NAMESPACE, timestamp)

@@ -299,15 +299,29 @@ In `status_round_runner.py status`, read `last_tick.wake` when present. A row na
 
 Use `status_round_runner.py wake-control --endpoint <UUID> --state active|paused|stopped|status-only` to record an explicit instruction. The coordinator's hold suspends reminders for its goal. A worker's hold applies to that worker. Restarting the status runner preserves those controls. After a reminder actually begins processing, its addressed recipient can record progress with `wake-ack --route <project-or-orchestrator> --endpoint <UUID> --id <reminder UUID>`. The gate and Jira procedures continue in the addressed participant's session. [Host delivery and fallbacks](workspace/.agents/skills/mailbox-orchestrator/references/host-adapters.md#scheduled-work-reminders)
 
-For an existing mailbox, run `make setup MAILBOX_ROOT="$mailbox"` from this checkout to refresh the launcher and install the two missing wake modules. Setup preserves existing mailbox skill files. Compare the installed runner at `$mailbox/.agents/skills/mailbox-orchestrator/scripts/status_round_runner.py` with this checkout. If the installed runner has local edits, merge the shipped changes with those edits. For an uncustomized copy, stop the old runner and replace its script with the shipped version:
+### Continue the active goal after accepting completion
+
+At intake, the coordinator records its endpoint, a goal UUID and the ordered issue or task scope. The coordinator passes its reviewed completion decision to `next_work.py accept`, which records acceptance, checks the released worker and dispatches eligible work in the same turn. The next 15-minute tick runs the same inspection. An existing implementation assignment requires an accepted G1 for the same worker, plan and branch. A scoped issue without a prepared task can produce a bounded investigation/G1 or verification assignment. In runner status, `last_tick.next_work` contains the reason, eligible opportunities and blocked candidates. A next-work reminder identifies the accepted completion, released endpoint, candidate and phase. Inspect its `notification` and `wake` fields separately. A later tick can retry while the opportunity is outstanding, including after a wake acknowledgment. The coordinator dispatches through the dependency gate and the worker validates the published message. The commands and phase restrictions are in the [next-work protocol](workspace/.agents/skills/mailbox-orchestrator/references/next-work.md).
+
+### Update an existing mailbox
+
+Run these commands from the updated dashboard checkout with `mailbox` set to the absolute mailbox directory and `orchestrator` set to the registered coordinator endpoint. Stop the old runner before replacing its imported modules. For an installation predating the runner, skip the stop command.
 
 ```sh
 scripts=.agents/skills/mailbox-orchestrator/scripts
 python3 "$mailbox/$scripts/status_round_runner.py" --root "$mailbox" stop
-cp "workspace/$scripts/status_round_runner.py" "$mailbox/$scripts/status_round_runner.py"
+make setup MAILBOX_ROOT="$mailbox"
 ```
 
-Merge the reminder and control instructions from `workspace/AGENTS.md`, the orchestrator `SKILL.md` and `references/host-adapters.md` into the corresponding installed files. Restart native Codex participants to establish their private delivery channels and restart running Copilot participants to load the updated listener. Start the updated runner with the active, registered orchestrator endpoint.
+Setup refreshes the runner, collection and receive modules, context and allocation helpers and the dispatch client from the same checkout. It saves each differing managed Python file in a new private directory under `.team-runtime-backups/` before replacing that file. Repeating setup with identical programs creates no further backup. Local instructions, templates and custom skill documents are preserved. If setup was interrupted, repeat it before starting the runner. The changed dependency gate invalidates pre-upgrade receipt fingerprints. Reconcile outstanding envelopes through the existing stale-dispatch procedure before issuing fresh work.
+
+For an existing customized orchestrator skill, add a link to the installed `references/next-work.md` and follow it when accepting or changing a goal, accepting a completion report and resuming after interruption. Include its receiving procedure in the local worker instructions. For installations predating wake controls, also merge the wake-control instructions from the workspace template. Restart running participants to load the updated host listener and instructions. After registering the current coordinator and recording the active goal, start its runner and inspect its status.
+
+```sh
+python3 "$mailbox/$scripts/status_round_runner.py" --root "$mailbox" start --endpoint "$orchestrator"
+python3 "$mailbox/$scripts/status_round_runner.py" --root "$mailbox" status
+```
+
 
 ```sh
 make setup

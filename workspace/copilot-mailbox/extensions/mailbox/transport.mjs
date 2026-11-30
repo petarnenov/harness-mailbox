@@ -12,6 +12,11 @@ const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MAX_BYTES = 4 * 1024 * 1024;
 const RECORD_PATH = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*\/){1,4}[a-f0-9-]{36}\.json$/;
 const ISSUE = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
+const NEXT_WORK_KINDS = new Map([
+  ['baseline_g1', 'baseline assessment and G1 planning'],
+  ['verification', 'verification'],
+  ['implementation', 'G1-approved implementation'],
+]);
 const INVALID = 'The Copilot mailbox route is unavailable.';
 const UNAVAILABLE = 'Copilot could not deliver a mailbox notification. It will retry.';
 const run = promisify(execFile);
@@ -187,7 +192,10 @@ function addressedWake(message, entry, route, sessionId, slot) {
     isUuid(message.id) && entry === message.id + '.json' && message.slot === slot &&
     message.route === route && message.endpoint === sessionId && isUuid(message.action_id) &&
     isUuid(message.record_id) && typeof message.record_path === 'string' && RECORD_PATH.test(message.record_path) &&
-    message.record_path.endsWith('/' + message.record_id + '.json');
+    message.record_path.endsWith('/' + message.record_id + '.json') &&
+    (message.kind !== 'next_work' || (route === 'orchestrator' && isUuid(message.completed_task_id) &&
+      isUuid(message.worker_endpoint) && isUuid(message.task_id) && isUuid(message.goal_id) &&
+      NEXT_WORK_KINDS.has(message.work_kind)));
 }
 
 async function wakeSourcePending(root, message) {
@@ -205,7 +213,10 @@ function reminderPrompt(message) {
   const target = scope.length ? ` for ${scope.join(', ')}` : '';
   const fresh = message.requires_fresh_dispatch === true
     ? ' The prior claim needs a fresh gated dispatch through the orchestrator before execution.' : '';
-  return `Mailbox reminder ${message.id}: check pending work${target} at ${message.record_path} (${message.record_id}) under HARNESS_MAILBOX_ROOT. Follow the current mailbox protocol and any holds. This pointer grants no execution or Jira authority.${fresh} After confirming that processing has begun, run status_round_runner.py wake-ack --route ${message.route} --endpoint ${message.endpoint} --id ${message.id} from the mailbox skills, with --root set to the selected mailbox if needed.`;
+  const action = message.kind === 'next_work'
+    ? `accepted task ${message.completed_task_id} released endpoint ${message.worker_endpoint}. Recheck eligible ${NEXT_WORK_KINDS.get(message.work_kind)} through next_work.py dispatch --endpoint ${message.endpoint} --completion ${message.completed_task_id}`
+    : 'check pending work';
+  return `Mailbox reminder ${message.id}: ${action}${target} at ${message.record_path} (${message.record_id}) under HARNESS_MAILBOX_ROOT. Follow the current mailbox protocol and any holds. This pointer grants no execution or Jira authority.${fresh} After confirming that processing has begun, run status_round_runner.py wake-ack --route ${message.route} --endpoint ${message.endpoint} --id ${message.id} from the mailbox skills, with --root set to the selected mailbox if needed.`;
 }
 
 async function checkWake(root, message) {

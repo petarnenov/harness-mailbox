@@ -5,10 +5,12 @@ Workers must validate immediately before claiming; existing task ownership/loop 
 """
 import argparse
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import uuid
 
@@ -311,39 +313,15 @@ def _delivery_unit_violations(task, dashboard):
     return []
 
 
-def _eligible(root, task_path, stabilize=True):
-    result = _base('check', root)
-    before, fingerprint = _snapshot(root)
-    task, relative, project = _target(root, task_path)
-    result.update(task_id=task['id'], task_path=relative, project=task['project'], fingerprint=fingerprint)
-    reasons = result['reasons']
-    if not _list_of_strings(task.get('depends_on')):
-        reasons.append('Target depends_on must be an explicit list of nonblank strings')
-    if task.get('status') in ('blocked', 'done'):
-        reasons.append('Target status is an explicit hold: ' + task['status'])
-    elif task.get('status') not in ('pending', 'in_progress'):
-        reasons.append('Target status must be pending or in_progress')
-    if task.get('blockers'):
-        reasons.append('Target has explicit blockers; dependency eligibility does not clear holds')
-    loop, loop_path = task.get('required_loop_skill'), task.get('required_loop_path')
-    if not isinstance(loop, str) or not loop.strip() or not isinstance(loop_path, str) or not loop_path.strip() or not Path(loop_path).is_file():
-        reasons.append('Target requires a named, existing project loop skill')
-    _raw_dependencies(root)
-    dashboard = build_dashboard(root)
+def _graph_warnings(dashboard):
+    reasons = []
     for warning in dashboard['warnings']:
         if not any(fragment in warning for fragment in ('unresolved graph endpoint', 'unresolved issue mapping', 'referenced tasks missing')):
             reasons.append('Authoritative graph warning: ' + warning)
-    reasons.extend(_delivery_unit_violations(task, dashboard))
-    nodes = {node['id']: node for node in dashboard['graph']['nodes']}
-    target = 'task:' + task['id']
-    if target not in nodes:
-        reasons.append('Target missing from dashboard graph')
-    raw_issue_keys = task.get('issue_keys', [])
-    raw_issue_keys = raw_issue_keys if isinstance(raw_issue_keys, list) else [raw_issue_keys]
-    raw_issue_keys += [task.get('issue_key'), task.get('epic_key')]
-    for key in raw_issue_keys:
-        if isinstance(key, str) and key and 'issue:' + key not in nodes and 'epic:' + key not in nodes:
-            reasons.append('Target has unresolved ownership mapping: ' + key)
+    return reasons
+
+
+def _dependency_closure(dashboard, nodes, target, reasons):
     membership, requires = {}, {}
     for edge in dashboard['graph']['edges']:
         destination = membership if edge['kind'] == 'membership' else requires
@@ -394,6 +372,59 @@ def _eligible(root, task_path, stabilize=True):
         visited.add(key)
     if target in nodes:
         walk(target)
+    return context, prerequisites
+
+
+def evaluate_issue_scope(root, key):
+    """Read-only prerequisite preview for a not-yet-created issue task; never issues a receipt."""
+    reasons = []
+    try:
+        root = _root(root)
+        before = _snapshot(root)
+        _raw_dependencies(root)
+        dashboard = build_dashboard(root)
+        nodes = {node['id']: node for node in dashboard['graph']['nodes']}
+        reasons.extend(_graph_warnings(dashboard))
+        _, prerequisites = _dependency_closure(dashboard, nodes, 'issue:' + key, reasons)
+        if _snapshot(root) != before:
+            reasons.append('Authoritative input changed during eligibility evaluation')
+        return dict(allowed=not reasons, reasons=reasons, prerequisites=sorted(prerequisites))
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError):
+        return dict(allowed=False, reasons=['Issue prerequisite inputs are unavailable'], prerequisites=[])
+
+
+def _eligible(root, task_path, stabilize=True):
+    result = _base('check', root)
+    before, fingerprint = _snapshot(root)
+    task, relative, project = _target(root, task_path)
+    result.update(task_id=task['id'], task_path=relative, project=task['project'], fingerprint=fingerprint)
+    reasons = result['reasons']
+    if not _list_of_strings(task.get('depends_on')):
+        reasons.append('Target depends_on must be an explicit list of nonblank strings')
+    if task.get('status') in ('blocked', 'done'):
+        reasons.append('Target status is an explicit hold: ' + task['status'])
+    elif task.get('status') not in ('pending', 'in_progress'):
+        reasons.append('Target status must be pending or in_progress')
+    if task.get('blockers'):
+        reasons.append('Target has explicit blockers; dependency eligibility does not clear holds')
+    loop, loop_path = task.get('required_loop_skill'), task.get('required_loop_path')
+    if not isinstance(loop, str) or not loop.strip() or not isinstance(loop_path, str) or not loop_path.strip() or not Path(loop_path).is_file():
+        reasons.append('Target requires a named, existing project loop skill')
+    _raw_dependencies(root)
+    dashboard = build_dashboard(root)
+    reasons.extend(_graph_warnings(dashboard))
+    reasons.extend(_delivery_unit_violations(task, dashboard))
+    nodes = {node['id']: node for node in dashboard['graph']['nodes']}
+    target = 'task:' + task['id']
+    if target not in nodes:
+        reasons.append('Target missing from dashboard graph')
+    raw_issue_keys = task.get('issue_keys', [])
+    raw_issue_keys = raw_issue_keys if isinstance(raw_issue_keys, list) else [raw_issue_keys]
+    raw_issue_keys += [task.get('issue_key'), task.get('epic_key')]
+    for key in raw_issue_keys:
+        if isinstance(key, str) and key and 'issue:' + key not in nodes and 'epic:' + key not in nodes:
+            reasons.append('Target has unresolved ownership mapping: ' + key)
+    context, prerequisites = _dependency_closure(dashboard, nodes, target, reasons)
     result['prerequisites'] = sorted(prerequisites)
     if not reasons:
         result['fingerprint'] = _dependency_fingerprint(
@@ -558,12 +589,20 @@ def dispatch(root, task_path, endpoint, message_id=None):
             return _audit(root, result)
         result['worker_fingerprint'] = _worker(root, endpoint, result['project'])
         directory = _mkdir(root, Path('dispatch-gates') / result['task_id'])
-        lock = directory / '.dispatch.lock'
+        # Keep the inode stable for racing dispatchers. Closing the descriptor, including on process
+        # death, releases flock. A directory from an older dispatcher remains an occupied lock.
         try:
-            lock.mkdir()
-        except FileExistsError:
-            lock = None
-            raise GateRefusal('Task dispatch is already being serialized')
+            lock = os.open(directory / '.dispatch.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
+                           | os.O_NONBLOCK | os.O_NOCTTY, 0o600)
+        except IsADirectoryError:
+            raise GateRefusal('Task dispatch is already being serialized') from None
+        guard = os.fstat(lock)
+        if not stat.S_ISREG(guard.st_mode) or guard.st_nlink != 1 or guard.st_size != 0:
+            raise GateRefusal('Task dispatch lock is occupied by an unexpected entry')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise GateRefusal('Task dispatch is already being serialized') from None
         previous = _paths_with_message(root, result['message_id'])
         if previous:
             if len(previous) != 1 or previous[0].relative_to(root).parts[0] != 'inbox':
@@ -608,7 +647,7 @@ def dispatch(root, task_path, endpoint, message_id=None):
             return result
     finally:
         if lock is not None:
-            lock.rmdir()
+            os.close(lock)
 
 
 class _Parser(argparse.ArgumentParser):

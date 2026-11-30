@@ -174,7 +174,9 @@ def load_status_round():
         return None
     finally:
         sys.dont_write_bytecode = previous
-    return module if all(hasattr(module, name) for name in SIBLING_NAMES) else None
+    if not all(hasattr(module, name) for name in SIBLING_NAMES):
+        return None
+    return module if callable(getattr(module.receive, 'attach_context', None)) else None
 
 
 def load_wake_module(name):
@@ -414,8 +416,11 @@ def add_wake_results(root, tick, status_round, record, notify):
     try:
         if wake is None or pending is None:
             raise RunnerError(WAKE_LINE)
+        report = pending.next_work_status(root, tick.endpoint, status_round)
+        record['next_work'] = report
+        actions = pending.pending_work(root, tick.endpoint, status_round, next_status=report)
         rows = wake.run_round(root, tick, status_round, record['recorded_at'], publish_record,
-                              pending.pending_work, notify or wake.codex_notify)
+                              pending.pending_work, notify or wake.codex_notify, actions=actions)
         if rows:
             record['wake'] = rows
     except (RunnerError,) + mailbox_failures(status_round):

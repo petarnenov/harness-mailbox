@@ -743,13 +743,35 @@ class PendingWork:
                                       item, task_id, issue, jira_event=event)
 
 
-def pending_work(root, orchestrator_endpoint, status_round):
+def next_work_status(root, endpoint, status_round):
+    """Inspect the same authorized goal and release evidence used at completion acceptance."""
+    try:
+        with status_round.receive.no_bytecode_written():
+            from next_work import inspect_next
+            return inspect_next(root, endpoint)
+    except Exception:  # Existing status and inbox recovery also run on partial installations.
+        return dict(reason='scheduler_unavailable', opportunities=[], blocked=[])
+
+
+def capacity_actions(work, registration, report):
+    for candidate in report['opportunities']:
+        identity = ':'.join(('next_work', candidate['goal_id'], candidate['completed_task_id'],
+                             candidate['worker_endpoint'], candidate['task_id'], candidate['work_kind']))
+        yield dict(candidate, route='orchestrator', endpoint=work.endpoint, kind='next_work',
+                   action_key=identity, host=registration.get('host'), session_id=registration.get('session_id'),
+                   working_directory=registration.get('working_directory'))
+
+
+def pending_work(root, orchestrator_endpoint, status_round, *, next_status=None):
     """Return reminders only for existing actions bound to the active coordinator or a registered worker."""
     work = PendingWork(root, orchestrator_endpoint, status_round)
     coordinator = work.registration('orchestrator', orchestrator_endpoint)
     if not coordinator or held(coordinator):
         return []
     result = [*work.jira_work(), *work.coordinator_decisions(), *work.coordinator_inbox(work.decisions)]
+    if next_status is None:
+        next_status = next_work_status(root, orchestrator_endpoint, status_round)
+    result.extend(capacity_actions(work, coordinator, next_status))
     for (route, endpoint), registration in sorted(work.registrations.items()):
         if route != 'orchestrator' and registration and not held(registration):
             result.extend(work.worker_work(route, endpoint))

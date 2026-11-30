@@ -67,6 +67,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-11-30 | `factory-wait.md` | MEDIUM | da.loop@2026-11-23.1 | 3 agents | 0 | 0 | 0 | 0 | unavailable | 398s | 0 / 0 / 0 / 0 | 0 |
 | 2026-11-30 | `factory-style.md` | MEDIUM | da.loop@2026-11-23.1 | 3 agents | 0 | 0 | 0 | 1 | unavailable | 393s | 0 / 0 / 0 / 0 | 0 |
 | 2026-11-30 | `factory-code.md` | MEDIUM | da.loop@2026-11-23.1 | 3 agents | 0 | 0 | 0 | 0 | unavailable | 222s | 0 / 0 / 0 / 0 | 0 |
+| 2026-11-30 | `next-work.md` | HIGH | da.loop@2026-11-23.1 | 6 roles, max parallel 4 incl root | 2 | 0 | 7 resolved | 0 | unavailable | 2034s to G2 | 0 / 0 / 0 / 0 | 2 |
 
 ## Lessons
 

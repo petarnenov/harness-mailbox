@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -88,6 +89,26 @@ class DispatchGateTests(unittest.TestCase):
         self.assertEqual(before, (self.root / self.task_path).read_bytes())
         self.assertEqual([], self.inbox())
         self.assertEqual([], self.audit())
+
+    def test_prospective_issue_preview_honors_inherited_work_and_never_creates_receipts(self):
+        self.epic([{'key': 'A', 'projects': ['p'], 'parent_key': 'S'},
+                   {'key': 'S', 'depends_on': ['B']}, {'key': 'B', 'local_status': 'pending'}])
+        before = sorted(self.root.rglob('*'))
+        result = dispatch_gate.evaluate_issue_scope(self.root, 'A')
+        self.assertEqual((result['allowed'], result['prerequisites']), (False, ['issue:B']))
+        self.assertFalse(dispatch_gate.evaluate_issue_scope(self.root, 'MISSING')['allowed'])
+        self.assertEqual(sorted(self.root.rglob('*')), before)
+
+    def test_prospective_issue_preview_fails_closed_on_unreadable_or_changing_dependency_inputs(self):
+        with patch.object(dispatch_gate, '_snapshot', side_effect=['before', 'after']):
+            result = dispatch_gate.evaluate_issue_scope(self.root, 'A')
+        self.assertFalse(result['allowed'])
+        self.assertIn('Authoritative input changed during eligibility evaluation', result['reasons'])
+        self.put('epics/E/dependencies.json', ['private synthetic text'])
+        result = dispatch_gate.evaluate_issue_scope(self.root, 'A')
+        self.assertFalse(result['allowed'])
+        self.assertNotIn('private synthetic text', json.dumps(result))
+        self.assertEqual(self.audit(), [])
 
     def test_unready_direct_dependency_denies_with_audit_and_no_message(self):
         dep = self.task()
@@ -535,6 +556,36 @@ class DispatchGateTests(unittest.TestCase):
         retry = self.send(message_id=message_id)
         self.assertTrue(retry['allowed'], retry)
         self.assertTrue(self.validate(retry)['allowed'])
+
+    def test_crash_after_receipt_publication_releases_guard_and_allows_exactly_one_retry(self):
+        message_id = str(uuid.uuid4())
+        abort_before_envelope = """
+import os
+from pathlib import Path
+import signal
+import sys
+import dispatch_gate
+
+publish = dispatch_gate._publish
+def crash_after_receipt(root, path, value):
+    publish(root, path, value)
+    if value.get('operation') == 'dispatch' and value.get('allowed') is True:
+        os.kill(os.getpid(), signal.SIGKILL)
+dispatch_gate._publish = crash_after_receipt
+dispatch_gate.dispatch(Path(sys.argv[1]), sys.argv[2], sys.argv[3], message_id=sys.argv[4])
+"""
+        child = subprocess.run([sys.executable, '-B', '-c', abort_before_envelope, str(self.root),
+                                self.task_path, self.endpoint, message_id],
+                               cwd=Path(dispatch_gate.__file__).resolve().parent, capture_output=True, timeout=30)
+        self.assertEqual((child.returncode, child.stderr), (-signal.SIGKILL, b''))
+        self.assertEqual(self.inbox(), [])
+        [orphan] = self.audit()
+        self.assertEqual(self.read(orphan.relative_to(self.root))['message_id'], message_id)
+        retry = self.send(message_id=message_id)
+        self.assertTrue(retry['allowed'], retry)
+        self.assertTrue(self.validate(retry)['allowed'])
+        self.assertTrue(self.send(message_id=message_id)['idempotent'])
+        self.assertEqual([message.name for message in self.inbox()], [message_id + '.json'])
 
     def test_competing_dispatch_lock_is_preserved_and_denies(self):
         lock = self.root / 'dispatch-gates' / self.target / '.dispatch.lock'

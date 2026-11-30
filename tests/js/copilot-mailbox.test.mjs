@@ -756,3 +756,25 @@ test('the idle Copilot listener rechecks current authority after claiming the re
     assert.equal(checked, 1);
     assert.equal(notifications.length, 0);
   });
+
+test('an idle coordinator gets the released endpoint and scoped next action in its reminder', async t => {
+  for (const [workKind, expected] of [['baseline_g1', 'G1 planning'], ['verification', 'verification'], ['implementation', 'implementation']]) {
+    await t.test(workKind, async sub => {
+      const box = await mailbox(sub);
+      await wakeFixture(box, { kind: 'next_work', completed_task_id: REPLY, worker_endpoint: WORKER,
+        task_id: TASK, goal_id: ACTION, work_kind: workKind, record_path: `decisions/${REPLY}/${REQUEST}.json` });
+      const folder = join(box.root, 'decisions', REPLY);
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, REQUEST + '.json'), JSON.stringify({ id: REQUEST }));
+      const { receiver, notifications } = await relay(box, {
+        route: 'orchestrator', sessionId: COORDINATOR, cwd: box.root,
+        clock: () => Date.parse(TIME), idle: () => true,
+      });
+      await receiver.poll();
+      assert.equal(notifications.length, 1);
+      const prompt = notifications[0].prompt;
+      for (const detail of [REPLY, TASK, WORKER, expected, 'next_work.py dispatch']) assert.ok(prompt.includes(detail));
+      assert.ok(!prompt.includes(UNTRUSTED));
+    });
+  }
+});

@@ -41,6 +41,8 @@ htmlcov/
 /jira-sync/
 /reports/
 /status-rounds/
+/next-work/
+/.team-runtime-backups/
 /.status-round-runner.lock
 
 # The workspace template holds no gate records

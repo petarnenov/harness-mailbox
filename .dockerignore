@@ -40,6 +40,8 @@ deliveries
 jira-sync
 reports
 status-rounds
+next-work
+.team-runtime-backups
 .status-round-runner.lock
 
 .coverage-output

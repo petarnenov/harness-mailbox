@@ -80,6 +80,8 @@ A missing `integration_sync`, a missing SHA or any mismatch means the report is 
 
 ## Deliver and receive
 
+At goal intake or amendment, persist its ordered scope. Immediately after accepting completion, reconcile the freed endpoint and perform the eligible dispatch in the same turn. The periodic reminder resumes that same decision after interruption. Follow the [next-work protocol](references/next-work.md) for the commands, ownership checks, phase bounds and worker validation.
+
 Files are the durable record and the only transport every host shares. Session-messaging tools are the preferred notification transport only after reachability is established.
 
 1. For execution assignments/resumes, use `scripts/dispatch_task.py dispatch` as described in [dependency-gate.md](references/dependency-gate.md). Continue only when its result is allowed and the exact bound inbox message exists. For non-execution coordination, publish a UUID message through the existing atomic file protocol; it cannot authorize work. Include task ID, exact task-file path, scope and reply destination `orchestrator` where applicable.

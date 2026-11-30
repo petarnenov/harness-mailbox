@@ -51,10 +51,33 @@ for file in team install-team.sh copilot-mailbox/start copilot-mailbox/team copi
 done
 
 copy_file "$app/README.md" "$root/README.md" preserve
+runtime=.agents/skills/mailbox-orchestrator/scripts
+backup_dir=
 for file in AGENTS.md CLAUDE.md templates/*.json .github/agents/*.agent.md \
     .agents/skills/mailbox-*/SKILL.md .agents/skills/mailbox-*/references/*.md .agents/skills/mailbox-*/scripts/*.py; do
     ensure_dir "$(dirname "$file")"
-    copy_file "$file" "$root/$file" preserve
+    case "$file" in
+        "$runtime"/status_round*.py|"$runtime"/receive.py|"$runtime"/pending_wake_work.py|\
+        "$runtime"/work_wake.py|"$runtime"/next_work*.py|"$runtime"/context_pack.py|\
+        "$runtime"/mailbox_layout.py|"$runtime"/dispatch_task.py|"$runtime"/new_task.py|"$runtime"/issue_snapshots.py)
+            # The runner, its imported siblings and the dispatch client must come from one checkout.
+            if present "$root/$file"; then
+                [ -f "$root/$file" ] && [ ! -L "$root/$file" ] ||
+                    fail 'A managed mailbox runtime file is not a regular file.'
+                if ! cmp -s "$file" "$root/$file"; then
+                    if [ -z "$backup_dir" ]; then
+                        ensure_dir .team-runtime-backups
+                        backup_dir=$(mktemp -d "$root/.team-runtime-backups/upgrade.XXXXXX" 2>/dev/null) ||
+                            fail 'Cannot create a private mailbox runtime backup directory.'
+                    fi
+                    cp -p "$root/$file" "$backup_dir/${file##*/}" 2>/dev/null ||
+                        fail 'Cannot back up an existing mailbox runtime file.'
+                fi
+            fi
+            copy_file "$file" "$root/$file" update
+            ;;
+        *) copy_file "$file" "$root/$file" preserve ;;
+    esac
 done
 for host in .claude .github; do
     ensure_dir "$host/skills"
