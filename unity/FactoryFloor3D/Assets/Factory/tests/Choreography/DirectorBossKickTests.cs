@@ -1,4 +1,5 @@
 using Factory.Choreography;
+using Factory.Floor;
 using Factory.Robots;
 using NUnit.Framework;
 using UnityEngine;
@@ -65,8 +66,37 @@ namespace Factory.Tests.Choreography
             harness.Adopt(Payload("false"));
 
             Assert.AreEqual(FactoryCast.SeatedKey, Boss.PoseKey);
-            Assert.AreEqual(0f, Vector3.Distance(harness.Floor.Lanes[0].Office.Desk.Position, Boss.Root.position), 1e-4f);
-            Assert.IsNotNull(harness.Floor.Lanes[0].Office.Armchair);
+            Assert.AreEqual(0f, Vector3.Distance(harness.Floor.Office.Desk.Position, Boss.Root.position), 1e-4f);
+            Assert.IsNotNull(harness.Floor.Office.Armchair);
+        }
+
+        [Test]
+        public void WithSeveralLanesTheOneBossUsesTheOneOffice()
+        {
+            harness = new DirectorHarness();
+            harness.Bridge.SetSpeed("4");
+            string lanes = TestData.LaneJson("s1", "alpha", "Ada", TestData.StatusJson("working"), "[]", "false")
+                + "," + TestData.LaneJson("s2", "beta", "Bob", TestData.StatusJson("working"), "['i-2']", "true");
+            string events = TestData.EventJson("e1", "t1", "enter", "investigating") + "," + TestData.EventJson("e2", "t1", "move", "implementation");
+            harness.Adopt(TestData.PayloadJson(lanes, TestData.BoxJson("t1", "s2"), events));
+            OfficeAnchors office = harness.Floor.Office;
+            RobotActor secondLaneWorker = harness.Scene.Cast.Lanes[1].Lead(1);
+
+            Assert.AreEqual(2, harness.Floor.Lanes.Count);
+            Assert.AreEqual(0f, Vector3.Distance(office.Desk.Position, Boss.Home), 1e-4f, "the boss sits in the one office");
+            Assert.AreEqual(office.MoneyBox, harness.Scene.MoneyBox, "the money box is the one office's");
+
+            RobotMotor bossMotor = Boss.Root.GetComponent<RobotMotor>();
+            float closestToEntrance = float.MaxValue;
+            bool kicked = FramesUntil(() =>
+            {
+                bossMotor.Tick(FrameSeconds);
+                closestToEntrance = Mathf.Min(closestToEntrance, Vector3.Distance(Boss.Root.position, office.Entrance.Position));
+                return secondLaneWorker.PoseKey == BossPatrol.KickedKey;
+            }, 60f);
+
+            Assert.IsTrue(kicked, "the worker of the second lane is kicked");
+            Assert.Less(closestToEntrance, 0.3f, "the tour leaves through the one office's door");
         }
 
         [Test]

@@ -143,19 +143,47 @@ namespace Factory.Tests.Floor
                 Assert.AreEqual(FloorMetrics.RoadX, lane.Car.Parked.Position.x, 1e-4f);
                 Assert.Less(lane.Car.DriveFrom.Position.z, lane.Car.Parked.Position.z);
                 Assert.Greater(lane.Car.DriveTo.Position.z, lane.Car.Parked.Position.z);
-
-                Assert.AreEqual("Office", lane.Office.Booth.name);
-                Assert.Less(lane.Office.Entrance.Position.z, lane.Office.Desk.Position.z, "the entrance is outside the booth door, the desk inside");
-                Assert.Less(lane.Office.Desk.Position.x, 0f, "the office is west of the belt start");
-                Assert.Greater(lane.Office.MoneyBox.y, 0.5f);
             }
+
+            OfficeAnchors office = fixture.Floor.Office;
+            Assert.AreEqual("Office", office.Booth.name);
+            Assert.Less(office.Entrance.Position.z, office.Desk.Position.z, "the entrance is outside the booth door, the desk inside");
+            Assert.Less(office.Desk.Position.x, 0f, "the office is west of the belt start");
+            Assert.Greater(office.MoneyBox.y, 0.5f);
+        }
+
+        static int CountNamed(Transform root, string name)
+        {
+            return root.GetComponentsInChildren<Transform>(true).Count(child => child.name == name);
+        }
+
+        [Test]
+        public void TheFloorHasExactlyOneOfficeWhateverTheLaneCount()
+        {
+            fixture = new FloorFixture(3);
+
+            Assert.AreEqual(1, CountNamed(fixture.Root, "Office"), "one office booth");
+            Assert.AreEqual(1, CountNamed(fixture.Root, "MoneyBox"), "one money box");
+            Assert.AreEqual(1, fixture.Root.GetComponentsInChildren<TextMesh>(true).Count(mesh => mesh.text == "OFFICE"), "one OFFICE sign");
+            Transform booth = fixture.Floor.Office.Booth;
+            Assert.AreSame(fixture.Floor.Lanes[0].Root, booth.parent, "the office stands beside the first lane");
+            Assert.AreEqual(new Vector3(-5.5f, 0f, 1f), booth.localPosition);
+        }
+
+        [Test]
+        public void AFloorWithoutLanesHasNoOffice()
+        {
+            fixture = new FloorFixture(0);
+
+            Assert.IsNull(fixture.Floor.Office);
+            Assert.AreEqual(0, CountNamed(fixture.Root, "Office"));
         }
 
         [Test]
         public void TheOfficeHasABigArmchairBehindTheDeskAndAWayOutAroundIt()
         {
             fixture = new FloorFixture(1);
-            OfficeAnchors office = fixture.Floor.Lanes[0].Office;
+            OfficeAnchors office = fixture.Floor.Office;
 
             Transform chair = office.Armchair;
             Assert.AreEqual("Armchair", chair.name);

@@ -146,7 +146,7 @@ namespace Factory.Choreography
 
         Vector3[] OfficePath()
         {
-            return scene.Floor.Lanes[0].Office.DeskToEntrance;
+            return scene.Floor.Office.DeskToEntrance;
         }
 
         /// <summary>From the lane's belt-start crossing along the north aisle to the kick spot behind its worker.</summary>

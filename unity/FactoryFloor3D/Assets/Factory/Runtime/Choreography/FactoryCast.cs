@@ -107,9 +107,9 @@ namespace Factory.Choreography
             {
                 cast.Lanes.Add(BuildLane(index, CastRoles.LaneLabel(lanes[index]), floor, parent));
             }
-            if (floor.Lanes.Count > 0)
+            if (floor.Office != null)
             {
-                FloorAnchor desk = floor.Lanes[0].Office.Desk;
+                FloorAnchor desk = floor.Office.Desk;
                 cast.OfficeOwner = RobotActor.Create(RobotRole.OfficeOwner, parent, desk.Position, desk.YawDegrees, OfficeDetail);
                 cast.OfficeOwner.SetRestPose(FactoryCast.SeatedKey, RobotPoses.Sit);
             }

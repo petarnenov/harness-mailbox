@@ -101,7 +101,6 @@ namespace Factory.Floor
         public PortalAnchors InGate { get; internal set; }
         public PortalAnchors OutDoor { get; internal set; }
         public CarAnchors Car { get; internal set; }
-        public OfficeAnchors Office { get; internal set; }
 
         public Vector3 GetSlotPosition(int slot)
         {

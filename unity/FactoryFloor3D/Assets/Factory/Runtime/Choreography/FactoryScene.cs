@@ -54,7 +54,7 @@ namespace Factory.Choreography
         public Transform CastRoot => castRoot.transform;
 
         /// <summary>The money box the shared office owner guards.</summary>
-        public Vector3 MoneyBox => Floor.Lanes[0].Office.MoneyBox;
+        public Vector3 MoneyBox => Floor.Office.MoneyBox;
 
         public event Action<FactoryStep> StepFinished;
 

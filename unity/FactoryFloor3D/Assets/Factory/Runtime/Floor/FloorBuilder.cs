@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Factory.Floor
 {
-    /// <summary>Builds the 3D factory floor: one conveyor lane per layout lane plus the shared environment.</summary>
+    /// <summary>Builds the 3D factory floor: one conveyor lane per layout lane plus the shared environment and office.</summary>
     public static class FloorBuilder
     {
         const int MaxLabelLength = 24;
@@ -31,11 +31,14 @@ namespace Factory.Floor
 
             Bounds local = EnvironmentBuilder.LocalBounds(layout.Lanes.Count);
             EnvironmentBuilder.Build(container.transform, materials, local);
+            LaneContext firstLane = null;
             for (int index = 0; index < layout.Lanes.Count; index++)
             {
                 var lane = new LaneContext(CreateLaneRoot(container.transform, index), space, materials, index);
                 result.AddLane(BuildLane(lane, layout.Lanes[index]));
+                firstLane = firstLane ?? lane;
             }
+            result.Office = BuildOffice(firstLane);
             result.Bounds = ToWorldBounds(root, local);
             result.WorkBounds = ToWorldBounds(root, EnvironmentBuilder.LocalWorkBounds(layout.Lanes.Count));
             return result;
@@ -62,11 +65,16 @@ namespace Factory.Floor
                 InGate = GateBuilder.BuildInGate(lane),
                 OutDoor = GateBuilder.BuildOutDoor(lane),
                 Car = CarBuilder.Build(lane),
-                Office = OfficeBuilder.Build(lane),
                 LabelText = BuildLabel(lane, spec)
             };
             BeltBuilder.BuildAisleLines(lane);
             return anchors;
+        }
+
+        /// <summary>The floor has one office, beside the first lane; a floor without lanes has none.</summary>
+        static OfficeAnchors BuildOffice(LaneContext firstLane)
+        {
+            return firstLane == null ? null : OfficeBuilder.Build(firstLane);
         }
 
         static Vector3[] SlotPositions(LaneContext lane)

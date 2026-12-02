@@ -27,6 +27,8 @@ namespace Factory.Floor
         /// <summary>World bounds of belts, aisles and stations only: no road, car or walls. The camera frames this.</summary>
         public Bounds WorkBounds { get; internal set; }
         public IReadOnlyList<LaneAnchors> Lanes => lanes;
+        /// <summary>The one office of the floor, beside the first lane; null when the floor has no lanes.</summary>
+        public OfficeAnchors Office { get; internal set; }
 
         internal void AddLane(LaneAnchors lane)
         {
