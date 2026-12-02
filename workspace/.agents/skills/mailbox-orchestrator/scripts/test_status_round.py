@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+from datetime import timedelta
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -977,7 +978,7 @@ class SupersedeTest(StatusRoundTestCase):
         self.request()
         before = snapshot(self.root)
         report = self.collect()
-        self.assertEqual(set(report), {'slot', 'workers', 'missing', 'decisions_needed', 'incomplete', 'context'})
+        self.assertEqual(set(report), {'slot', 'workers', 'missing', 'decisions_needed', 'incomplete', 'unresponsive', 'context'})
         self.assertEqual(report['missing'], [{'project': 'proj', 'session_id': 'sess-a',
                                               'request': self.request_id()}])
         self.assertEqual(snapshot(self.root), before)
@@ -1066,7 +1067,7 @@ class CollectContextTest(StatusRoundTestCase):
     def test_every_existing_key_is_kept_and_only_context_and_context_node_are_added(self):
         self.block_worker(1)
         report = self.collect()
-        self.assertEqual({'slot', 'workers', 'missing', 'decisions_needed', 'incomplete', 'context'}, set(report))
+        self.assertEqual({'slot', 'workers', 'missing', 'decisions_needed', 'incomplete', 'unresponsive', 'context'}, set(report))
         (decision,) = report['decisions_needed']
         self.assertEqual({'project', 'session_id', 'reply', 'task_id', 'context', 'question', 'options', 'decided',
                           'decision_path', 'context_node'}, set(decision))
@@ -1442,6 +1443,259 @@ class NoBytecodeTest(StatusRoundTestCase):
                     seen = (sys.modules['receive'].SEEN_DONT_WRITE_BYTECODE,
                             sys.modules['mailbox_layout'].SEEN_DONT_WRITE_BYTECODE)
                     self.assertEqual((True, True, starting), (*seen, sys.dont_write_bytecode))
+
+
+class UnresponsiveWorkersTest(StatusRoundTestCase):
+    def slot_back(self, steps):
+        moment = status_round.parse_aware(SLOT) - timedelta(minutes=15 * steps)
+        return moment.strftime(status_round.SLOT_FORMAT)
+
+    def tick(self, steps, name=None, missing=True, collect=None, **fields):
+        slot = self.slot_back(steps)
+        if collect is None:
+            entries = [{'project': 'proj', 'session_id': 'sess-a', 'request': 'r'}] if missing else []
+            collect = {'slot': slot, 'missing': entries}
+        record = {'type': 'status_round_tick', 'collect': collect}
+        record.update(fields)
+        return self.write(f'status-rounds/{name or slot.replace(":", "-")}.json', record)
+
+    def ticks(self, count):
+        for steps in range(1, count + 1):
+            self.tick(steps)
+
+    def task(self, task_id=TASK, **fields):
+        return self.write(f'tasks/proj/{task_id}.json', {'id': task_id, 'status': 'in_progress', **fields})
+
+    def lock(self, task_id=TASK, owner='sess-a'):
+        return self.write(f'tasks/proj/{task_id}.lock/owner.json', {'owner_session_id': owner})
+
+    def unresponsive(self):
+        return self.collect()['unresponsive']
+
+    def entry(self, rounds, task_ids=(TASK,)):
+        return [{'project': 'proj', 'session_id': 'sess-a', 'missed_rounds': rounds, 'task_ids': list(task_ids)}]
+
+    def test_three_missed_rounds_are_not_flagged(self):
+        self.ticks(2)
+        self.task(owner='sess-a')
+        self.assertEqual([], self.unresponsive())
+
+    def test_four_missed_rounds_are_flagged_with_the_owned_task(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_the_count_is_capped_at_ninety_six(self):
+        self.ticks(100)
+        self.task(owner='sess-a')
+        self.assertEqual(self.entry(96), self.unresponsive())
+
+    def test_a_gap_in_the_ticks_ends_the_count(self):
+        self.ticks(2)
+        self.tick(4)
+        self.tick(5)
+        self.task(owner='sess-a')
+        self.assertEqual([], self.unresponsive())
+
+    def test_a_gap_keeps_only_the_rounds_before_it(self):
+        self.ticks(3)
+        self.tick(5)
+        self.task(owner='sess-a')
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_each_unusable_older_tick_ends_the_count(self):
+        cases = {
+            'null collect': lambda: self.write(f'status-rounds/x.json', {
+                'type': 'status_round_tick', 'collect': None, 'slot': self.slot_back(2)}),
+            'collect without a missing list': lambda: self.tick(2, collect={'slot': self.slot_back(2)}),
+            'worker answered': lambda: self.tick(2, missing=False),
+            'unreadable tick': lambda: self.write_raw('status-rounds/bad.json', '{not json'),
+        }
+        for label, make in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as parent:
+                self.reset_mailbox(Path(parent))
+                self.tick(1)
+                self.tick(3)
+                self.tick(4)
+                make()
+                self.task(owner='sess-a')
+                self.assertEqual([], self.unresponsive())
+
+    def test_a_duplicate_collect_slot_ends_the_count(self):
+        self.ticks(3)
+        self.tick(2, name='duplicate')
+        self.task(owner='sess-a')
+        self.assertEqual([], self.unresponsive())
+
+    def test_ticks_are_indexed_by_collect_slot_not_by_file_name(self):
+        for steps in range(1, 4):
+            self.tick(steps, name=f'renamed-{steps}')
+        self.task(owner='sess-a')
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_a_tick_of_another_type_is_not_indexed(self):
+        for steps in (1, 3, 4):
+            self.tick(steps)
+        self.tick(2, type='note')
+        self.task(owner='sess-a')
+        self.assertEqual([], self.unresponsive())
+
+    def test_a_worker_that_answered_the_current_slot_has_no_missed_rounds(self):
+        self.ticks(5)
+        self.reply()
+        self.task(owner='sess-a')
+        self.assertEqual([], self.unresponsive())
+
+    def test_a_lockless_task_is_owned_by_owner_session_id_or_owner(self):
+        for field in ('owner_session_id', 'owner'):
+            with self.subTest(field), tempfile.TemporaryDirectory() as parent:
+                self.reset_mailbox(Path(parent))
+                self.ticks(3)
+                self.task(**{field: 'sess-a'})
+                self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_a_lock_owned_task_is_owned_through_owner_json(self):
+        self.ticks(3)
+        self.task()
+        self.lock()
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_the_lock_owner_wins_over_the_task_owner(self):
+        self.ticks(3)
+        self.task(owner='sess-a', owner_session_id='sess-a')
+        self.lock(owner='someone-else')
+        self.assertEqual([], self.unresponsive())
+
+    def test_the_lock_owner_wins_in_favour_of_the_worker(self):
+        self.ticks(3)
+        self.task(owner='someone-else')
+        self.lock(owner='sess-a')
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_terminal_tasks_are_ignored(self):
+        self.ticks(3)
+        for status in status_round.TERMINAL_STATUSES:
+            self.task(owner='sess-a', status=status)
+            with self.subTest(status):
+                self.assertEqual([], self.unresponsive())
+
+    def test_a_status_that_only_differs_in_case_from_a_terminal_one_is_not_terminal(self):
+        self.ticks(3)
+        self.task(owner='sess-a', status='Done')
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_a_lockless_task_with_a_foreign_owner_session_id_is_owned_through_owner(self):
+        self.ticks(3)
+        self.task(owner_session_id='someone-else', owner='sess-a')
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_non_string_owner_values_are_ignored(self):
+        self.ticks(3)
+        for value in (None, 7, ['sess-a'], {'id': 'sess-a'}):
+            self.task(owner_session_id=value, owner=value)
+            with self.subTest(value=value):
+                self.assertEqual([], self.unresponsive())
+
+    def test_an_owner_is_matched_by_agent_id(self):
+        self.ticks(3)
+        self.register('proj--a', 'proj', 'sess-a', agent_id='agent-a')
+        self.task(owner='agent-a')
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_a_task_of_another_owner_is_not_listed(self):
+        self.ticks(3)
+        self.task(owner='sess-z')
+        self.assertEqual([], self.unresponsive())
+
+    def test_task_ids_are_sorted(self):
+        self.ticks(3)
+        self.task(OTHER_TASK, owner='sess-a')
+        self.task(TASK, owner='sess-a')
+        self.assertEqual(self.entry(4, (TASK, OTHER_TASK)), self.unresponsive())
+
+    def test_a_worker_with_many_missed_rounds_and_no_tasks_has_no_entry(self):
+        self.ticks(10)
+        self.assertEqual([], self.unresponsive())
+
+    def test_unreadable_records_never_fail_collect_and_skip_only_their_own_task(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        self.write_raw(f'tasks/proj/{OTHER_TASK}.json', '{not json')
+        self.write_raw('tasks/proj/list.json', '[]')
+        self.write_raw('sessions/broken.json', '{not json')
+        self.register('proj--x', 'proj', 'sess-x', role='orchestrator')
+        self.register('proj--n', 'proj', None, agent_id=None)
+        self.write_raw('status-rounds/garbage.json', '[]')
+        self.assertEqual(self.entry(4), self.unresponsive())
+
+    def test_a_symlinked_lock_gives_no_owner_and_collect_succeeds(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        self.write('elsewhere/owner.json', {'owner_session_id': 'sess-a'})
+        (self.root / f'tasks/proj/{TASK}.lock').symlink_to(self.root / 'elsewhere')
+        self.assertEqual([], self.unresponsive())
+
+    def test_a_lock_that_is_a_file_gives_no_owner(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        self.write_raw(f'tasks/proj/{TASK}.lock', 'x')
+        self.assertEqual([], self.unresponsive())
+
+    def test_an_unreadable_lock_owner_gives_no_owner(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        self.write_raw(f'tasks/proj/{TASK}.lock/owner.json', '{not json')
+        self.assertEqual([], self.unresponsive())
+
+    def test_a_symlinked_task_folder_is_ignored(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        (self.root / 'tasks/proj').rename(self.root / 'real-tasks')
+        (self.root / 'tasks/proj').symlink_to(self.root / 'real-tasks')
+        self.assertEqual([], self.unresponsive())
+
+    def test_an_unlistable_folder_is_treated_as_empty(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        with mock.patch.object(Path, 'iterdir', side_effect=PermissionError):
+            self.assertEqual([], status_round.safe_files(self.root / 'tasks/proj'))
+
+    def test_an_unreadable_json_file_is_none(self):
+        path = self.write('x.json', {})
+        with mock.patch.object(receive, 'read_json', side_effect=OSError):
+            self.assertIsNone(status_round.safe_json(path))
+
+    def test_existing_collect_fields_stay_and_collect_writes_nothing(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        before = snapshot(self.root)
+        report = self.collect()
+        self.assertEqual(before, snapshot(self.root))
+        request = self.request_id()
+        self.assertEqual(
+            {'slot': SLOT, 'workers': [{'project': 'proj', 'session_id': 'sess-a', 'request': request,
+                                        'reply': None, 'status': None}],
+             'missing': [{'project': 'proj', 'session_id': 'sess-a', 'request': request}],
+             'decisions_needed': [], 'incomplete': [], 'unresponsive': self.entry(4)},
+            {key: value for key, value in report.items() if key != 'context'})
+        self.assertIn('context', report)
+
+    def test_request_is_unchanged_by_the_ticks_and_tasks(self):
+        self.ticks(3)
+        self.task(owner='sess-a')
+        result = self.request()
+        self.assertEqual({'slot', 'published', 'existing', 'skipped', 'superseded', 'supersede_conflicts'},
+                         set(result))
+
+    def write_raw(self, relative, text):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def reset_mailbox(self, _parent):
+        shutil.rmtree(self.root / 'status-rounds', ignore_errors=True)
+        shutil.rmtree(self.root / 'tasks', ignore_errors=True)
 
 
 if __name__ == '__main__':

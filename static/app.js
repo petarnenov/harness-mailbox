@@ -549,11 +549,24 @@ function taskTime(t) {
   const lines=t.issue_keys.map(issueTime).filter(Boolean);
   return (lines.length?lines:['No linked issue · original estimate and worked time unavailable']).map(line=>el('p',line,'task-time'));
 }
+const orphanRiskRoundsCap=96;
+function orphanRiskText(risk) {
+  if(risk?.reason==='orphaned')return 'Orphaned · needs explicit takeover';
+  if(risk?.reason==='owner_unresponsive'&&Number.isInteger(risk.missed_rounds)&&risk.missed_rounds>=0){
+    const rounds=risk.missed_rounds>=orphanRiskRoundsCap?orphanRiskRoundsCap+'+':String(risk.missed_rounds);
+    return `Orphan risk · owner missed ${rounds} status rounds`;
+  }
+  return null;
+}
+function orphanRiskBadge(t) {
+  const text=orphanRiskText(t.orphan_risk);
+  return text===null?[]:[el('span',text,'status orphan-risk')];
+}
 function taskCard(t) {
   const card=el('article',undefined,'task');card.dataset.status=t.status;
   const mapping=taskAssociation(t);
   card.append(el('p','Local task · '+t.id.slice(0,8),'local-identity'),el('strong',taskDisplayTitle(t)),status(t.status),el('p',`${t.project} · ${(t.teams||[]).join(', ')||'Unassigned'} · ${mapping}`));
-  card.append(...taskTime(t));
+  card.append(...orphanRiskBadge(t),...taskTime(t));
   if(t.unresolved_issue_keys.length)card.append(el('p','Unresolved keys: '+t.unresolved_issue_keys.join(', ')));
   card.append(el('p',`${t.evidenced?'Completion evidence recorded':'Completion evidence pending'} · task only; issue verification is separate`),el('p',t.id),el('p',`Updated: ${t.updated_at||'Timestamp unavailable'} · ${t.source}`));
   const original=el('details');original.append(el('summary','Original task record'),el('p','Full local task ID: '+t.id),el('p','Full recorded title: '+t.title),el('p',mapping));card.append(original);

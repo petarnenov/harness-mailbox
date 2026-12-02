@@ -19,6 +19,12 @@ reports as decisions for the orchestrator; a blocked report without a task, cont
 as incomplete. The orchestrator answers a decision with decisions/<task_id>/<report-id>.json and a
 non-executable reply; resuming work still goes through dispatch_task.py.
 
+`collect` also lists under `unresponsive` one entry {project, session_id, missed_rounds, task_ids} for every
+collected worker that missed at least 4 consecutive status rounds and owns an unfinished task. Rounds are counted
+from the slot being collected back through the status-rounds/ tick records, indexed by their collect.slot, up to a
+cap of 96; an unreadable, ambiguous or absent record ends the count. A task is owned through its lock's owner.json
+or, without a lock, through its record's owner_session_id or owner (a lockless task). Unreadable task, lock or
+tick records never make collect fail. The orchestrator decides what to do with an unresponsive worker.
 The cadence comes from status_round_runner.py, which runs `request` and `collect` for every 15-minute slot
 and records the results; `request` stays safe to run by hand, a rerun within a slot touches nothing.
 """
@@ -35,6 +41,10 @@ from pathlib import Path
 
 NAMESPACE = uuid.UUID('6f1d2a54-8c3e-5b7a-9d41-2e0c7a5b9f13')
 SLOT_MINUTES = 15
+UNRESPONSIVE_THRESHOLD = 4
+MISSED_ROUNDS_CAP = 96
+TICK_DIRECTORY = 'status-rounds'
+TERMINAL_STATUSES = ('done', 'completed', 'cancelled', 'canceled', 'stopped', 'closed', 'retired', 'verified_done')
 SLOT_FORMAT = '%Y-%m-%dT%H:%M:00Z'
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 PROJECT_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
@@ -462,7 +472,114 @@ def collect_round(root, orchestrator_endpoint, slot):
             decision, incomplete = blocked_report(root, worker, *found)
             report['decisions_needed'].extend([decision] if decision else [])
             report['incomplete'].extend([incomplete] if incomplete else [])
+    report['unresponsive'] = unresponsive_workers(root, workers, slot, report['missing'])
     return report
+
+
+def safe_json(path):
+    """The JSON record at path, or None when it cannot be read; never raises."""
+    try:
+        return receive.read_json(path)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def safe_files(folder):
+    """The sorted *.json files of a real folder, or an empty list when it cannot be listed."""
+    try:
+        if folder.is_symlink() or not folder.is_dir():
+            return []
+        return sorted(path for path in folder.iterdir() if path.suffix == '.json')
+    except (OSError, RuntimeError):
+        return []
+
+
+def tick_index(root):
+    """The collect record of every tick by collect.slot; a slot held by several ticks maps to None."""
+    index = {}
+    for path in safe_files(root / TICK_DIRECTORY):
+        tick = safe_json(path)
+        collect = tick.get('collect') if isinstance(tick, dict) else None
+        if not isinstance(collect, dict) or tick.get('type') != 'status_round_tick':
+            continue
+        slot = collect.get('slot')
+        if isinstance(slot, str):
+            index[slot] = None if slot in index else collect
+    return index
+
+
+def missed(collect, worker):
+    """True when the collect record lists the worker as missing; None when the record is unusable."""
+    entries = collect.get('missing') if isinstance(collect, dict) else None
+    if not isinstance(entries, list):
+        return None
+    return any(isinstance(entry, dict) and (entry.get('project'), entry.get('session_id')) == worker
+               for entry in entries)
+
+
+def missed_rounds(index, worker, slot, current_missing):
+    """Consecutive missed slots of the worker, starting with the slot being collected, capped."""
+    if not any((entry['project'], entry['session_id']) == worker for entry in current_missing):
+        return 0
+    count, moment = 1, parse_aware(slot)
+    while count < MISSED_ROUNDS_CAP:
+        moment -= timedelta(minutes=SLOT_MINUTES)
+        if not missed(index.get(moment.strftime(SLOT_FORMAT)), worker):
+            break
+        count += 1
+    return count
+
+
+def registered_ids(root):
+    """The registration IDs of every worker as {(project, endpoint): {ids}}."""
+    identities = {}
+    for path in safe_files(root / 'sessions'):
+        record = safe_json(path)
+        if not isinstance(record, dict) or record.get('role') != 'worker':
+            continue
+        project, endpoint = record.get('project'), worker_endpoint(record)
+        if not isinstance(project, str) or not isinstance(endpoint, str):
+            continue
+        ids = {value for value in (record.get('session_id'), record.get('agent_id')) if isinstance(value, str)}
+        identities.setdefault((project, endpoint), set()).update(ids)
+    return identities
+
+
+def task_owners(task_path, record):
+    """The owner IDs of a task: its lock's owner_session_id, or both record fields when it has no lock."""
+    lock = task_path.with_suffix('.lock')
+    if os.path.lexists(lock):
+        if lock.is_symlink() or not lock.is_dir():
+            return []
+        owner = safe_json(lock / 'owner.json')
+        return [owner.get('owner_session_id')] if isinstance(owner, dict) else []
+    return [record.get('owner_session_id'), record.get('owner')]
+
+
+def owned_task_ids(root, project, ids):
+    """The sorted IDs of the unfinished tasks of the project that one of ids owns."""
+    owned = []
+    for path in safe_files(root / 'tasks' / project):
+        record = safe_json(path)
+        if not isinstance(record, dict) or record.get('status') in TERMINAL_STATUSES:
+            continue
+        if any(isinstance(owner, str) and owner in ids for owner in task_owners(path, record)):
+            owned.append(path.stem)
+    return sorted(owned)
+
+
+def unresponsive_workers(root, workers, slot, current_missing):
+    """One entry per worker that missed at least UNRESPONSIVE_THRESHOLD rounds and owns unfinished tasks."""
+    index, identities, entries = tick_index(root), registered_ids(root), []
+    for worker in workers:
+        rounds = missed_rounds(index, worker, slot, current_missing)
+        if rounds < UNRESPONSIVE_THRESHOLD:
+            continue
+        task_ids = owned_task_ids(root, worker[0], identities.get(worker, set()))
+        if task_ids:
+            entries.append({'project': worker[0], 'session_id': worker[1], 'missed_rounds': rounds,
+                            'task_ids': task_ids})
+    return entries
 
 
 def with_context(root, report):

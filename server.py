@@ -5,7 +5,7 @@ import os
 import re
 import sys
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -294,6 +294,166 @@ def metrics(issues, complete, model):
             'actual_machine_hours': rounded_hours_total(actuals) if actuals else None, 'measured_issues': len(actuals)}
 
 
+TERMINAL_OWNED_STATUSES = frozenset({'done', 'completed', 'cancelled', 'canceled', 'stopped', 'closed', 'retired', 'verified_done'})
+MISSED_ROUNDS_THRESHOLD = 4
+MISSED_ROUNDS_CAP = 96
+SLOT_FORMAT = '%Y-%m-%dT%H:%M:00Z'
+SLOT_LENGTH = timedelta(minutes=15)
+FRESH_TICK_WINDOW = timedelta(minutes=30)
+TICK_FILE_LIMIT = MISSED_ROUNDS_CAP + 1
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def floor_to_slot(moment):
+    return moment.replace(minute=moment.minute - moment.minute % 15, second=0, microsecond=0)
+
+
+def parse_slot(text):
+    """The UTC moment of a 15-minute aligned slot string, or None."""
+    if not isinstance(text, str):
+        return None
+    try:
+        moment = datetime.strptime(text, SLOT_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return moment if moment == floor_to_slot(moment) else None
+
+
+def is_bare_file_stem(value):
+    return isinstance(value, str) and value not in ('', '.', '..') and not set(value) & {'/', '\\', '\0'}
+
+
+def missing_workers(collect):
+    """The (project, session_id) pairs a tick's collect lists as missing, or None when it is unreadable."""
+    missing = collect.get('missing') if isinstance(collect, dict) else None
+    if not isinstance(missing, list):
+        return None
+    return {(entry['project'], entry['session_id']) for entry in missing if is_missing_entry(entry)}
+
+
+def is_missing_entry(entry):
+    return isinstance(entry, dict) and isinstance(entry.get('project'), str) and isinstance(entry.get('session_id'), str)
+
+
+def count_missed_rounds(ticks, worker):
+    """Consecutive slots, newest collected first, in which the worker is missing (rule M), capped."""
+    if not ticks:
+        return 0
+    slot, missed = max(ticks), 0
+    while missed < MISSED_ROUNDS_CAP:
+        holders = ticks.get(slot)
+        if holders is None or len(holders) != 1 or holders[0] is None or worker not in holders[0]:
+            break
+        missed += 1
+        slot -= SLOT_LENGTH
+    return missed
+
+
+class OrphanRiskReader:
+    """Reads, lazily and once, the records that decide a task's orphan_risk."""
+
+    def __init__(self, root, warnings):
+        self.root, self.warnings = root, warnings
+        self._workers = None
+        self._ticks = None
+
+    def risk(self, task):
+        task_id = task['id']
+        if not is_bare_file_stem(task_id):
+            return None
+        if self.has_orphan_record(task_id):
+            return {'reason': 'orphaned'}
+        if task['status'] in TERMINAL_OWNED_STATUSES:
+            return None
+        missed = self.owner_missed_rounds(task)
+        if missed >= MISSED_ROUNDS_THRESHOLD and self.ticks_are_fresh():
+            return {'reason': 'owner_unresponsive', 'missed_rounds': missed}
+        return None
+
+    def has_orphan_record(self, task_id):
+        path = self.root / 'orphans' / f'{task_id}.json'
+        return os.path.lexists(path) and isinstance(read_json(self.root, path, self.warnings), dict)
+
+    def owner_ids(self, task):
+        lock = self.root / Path(task['source']).with_suffix('.lock')
+        if os.path.lexists(lock):
+            return self.lock_owner_ids(lock)
+        return [value for value in (task.get('owner_session_id'), task.get('owner')) if isinstance(value, str) and value]
+
+    def lock_owner_ids(self, lock):
+        if lock.is_symlink():
+            self.warnings.append(f'{record_label(self.root, lock)}: symlink/outside data root')
+            return []
+        owner_file = lock / 'owner.json'
+        if not os.path.lexists(owner_file):
+            return []
+        owner = read_json(self.root, owner_file, self.warnings)
+        session_id = owner.get('owner_session_id') if isinstance(owner, dict) else None
+        return [session_id] if isinstance(session_id, str) and session_id else []
+
+    def owner_missed_rounds(self, task):
+        owner_ids = set(self.owner_ids(task))
+        if not owner_ids:
+            return 0
+        return max((count_missed_rounds(self.tick_index(), worker) for worker, ids in self.worker_registrations()
+                    if owner_ids & ids), default=0)
+
+    def ticks_are_fresh(self):
+        ticks = self.tick_index()
+        return bool(ticks) and max(ticks) >= floor_to_slot(utc_now()) - FRESH_TICK_WINDOW
+
+    def worker_registrations(self):
+        """(project, endpoint) and the registration IDs of every current worker registration."""
+        if self._workers is None:
+            self._workers = [self.worker_registration(record) for record in self.json_records('sessions', None)]
+            self._workers = [worker for worker in self._workers if worker]
+        return self._workers
+
+    @staticmethod
+    def worker_registration(record):
+        if not isinstance(record, dict) or record.get('role') != 'worker' or not isinstance(record.get('project'), str):
+            return None
+        ids = {value for value in (record.get('session_id'), record.get('agent_id')) if isinstance(value, str) and value}
+        endpoint = record.get('session_id') or record.get('agent_id')
+        return ((record['project'], endpoint), ids) if ids and isinstance(endpoint, str) else None
+
+    def tick_index(self):
+        """Tick collects by slot, read newest file first; an unreadable collect is kept as None."""
+        if self._ticks is None:
+            self._ticks = {}
+            for path, record in self.json_paths_and_records('status-rounds', TICK_FILE_LIMIT):
+                self.index_tick(path, record)
+        return self._ticks
+
+    def index_tick(self, path, record):
+        collect = record.get('collect') if isinstance(record, dict) and record.get('type') == 'status_round_tick' else None
+        slot = parse_slot(collect.get('slot')) if isinstance(collect, dict) else None
+        if slot is not None:
+            missing = missing_workers(collect)
+            if missing is None or not all(is_missing_entry(entry) for entry in collect['missing']):
+                self.warnings.append(f'{record_label(self.root, path)}: invalid missing entries')
+            self._ticks.setdefault(slot, []).append(missing)
+
+    def json_records(self, folder_name, newest_limit):
+        return (record for _, record in self.json_paths_and_records(folder_name, newest_limit))
+
+    def json_paths_and_records(self, folder_name, newest_limit):
+        """(path, record) of root/<folder_name>/*.json: name order, or newest name first when newest_limit is set."""
+        folder = self.root / folder_name
+        if not os.path.lexists(folder):
+            return
+        try:
+            paths = sorted((path for path in folder.iterdir() if path.suffix == '.json'), reverse=newest_limit is not None)
+        except OSError:
+            self.warnings.append(f'{record_label(self.root, folder)}: unreadable directory')
+            return
+        for path in paths[:newest_limit]:
+            yield path, read_json(self.root, path, self.warnings)
+
+
 def build_dashboard(root, model=None, mode='live'):
     root = Path(root)
     model = model or {'low': 0.5, 'likely': 1.5, 'high': 4.0, 'review_multiplier': 1.25}
@@ -553,6 +713,9 @@ def build_dashboard(root, model=None, mode='live'):
     totals = metrics(issue_list, complete, model)
     if has_overflowed_totals(totals, epics, projects.values()):
         delivery_warnings.append(OVERFLOW_WARNING)
+    orphan_risks = OrphanRiskReader(root, warnings)
+    for task in tasks:
+        task['orphan_risk'] = orphan_risks.risk(task)
     return {'generated_at': datetime.now(timezone.utc).isoformat(), 'mode': mode, 'warnings': warnings,
             'delivery_warnings': delivery_warnings,
             'projects': sorted(projects.values(), key=lambda p: p['name']), 'epics': epics, 'issues': issue_list,

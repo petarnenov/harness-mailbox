@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
@@ -568,6 +569,18 @@ class HandlerTests(Fixture):
             status, body, _ = self.get('/api/dashboard')
         self.assertEqual(200, status)
         self.assertIn(f'epics/E/issues.json: Non-finite JSON number: {literal}', json.loads(body)['warnings'])
+
+    def test_dashboard_answers_200_when_a_status_round_tick_has_invalid_missing_entries(self):
+        self.put('sessions/s-1.json', {'session_id': 's-1', 'project': 'p', 'role': 'worker'})
+        self.put('tasks/p/T1.json', {'id': 'T1', 'status': 'in_progress', 'owner_session_id': 's-1'})
+        self.put('status-rounds/bad-tick.json', {'type': 'status_round_tick', 'collect': {
+            'slot': '2026-12-01T12:00:00Z', 'missing': [{'project': ['p'], 'session_id': 's-1'}]}})
+        with patch.dict(os.environ, {'MAILBOX_ROOT': str(self.root)}):
+            status, body, _ = self.get('/api/dashboard')
+        data = json.loads(body)
+        self.assertEqual(200, status)
+        self.assertIn('status-rounds/bad-tick.json: invalid missing entries', data['warnings'])
+        self.assertIsNone(data['tasks'][0]['orphan_risk'])
 
     def test_api_validation_and_modes(self):
         self.epic('E', [], True, [])
@@ -1178,6 +1191,406 @@ class FactoryCompositionTests(unittest.TestCase):
         probe = 'import sys, server, dispatch_gate; sys.exit(1 if "factory_floor" in sys.modules else 0)'
         result = subprocess.run([sys.executable, '-B', '-c', probe], cwd=checkout, capture_output=True, text=True)
         self.assertEqual((0, ''), (result.returncode, result.stderr))
+
+
+class OrphanRiskTests(Fixture):
+    NOW = datetime(2026, 12, 1, 12, 7, 33, tzinfo=timezone.utc)
+    CURRENT = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        super().setUp()
+        clock = patch.object(server, 'utc_now', return_value=self.NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.tick_count = 0
+
+    @staticmethod
+    def slot(steps_back):
+        moment = OrphanRiskTests.CURRENT - timedelta(minutes=15 * steps_back)
+        return moment.strftime('%Y-%m-%dT%H:%M:00Z')
+
+    def worker(self, session_id='s-1', agent_id='a-1', project='p', role='worker'):
+        self.put(f'sessions/{session_id}.json', {'session_id': session_id, 'agent_id': agent_id, 'project': project, 'role': role})
+
+    def task(self, task_id='T1', project='p', status='in_progress', **extra):
+        self.put(f'tasks/{project}/{task_id}.json', {'id': task_id, 'status': status, **extra})
+
+    def lock(self, owner, task_id='T1', project='p'):
+        self.put(f'tasks/{project}/{task_id}.lock/owner.json', {'owner_session_id': owner})
+
+    def tick(self, slot, missing=(('p', 's-1'),), name=None):
+        self.tick_count += 1
+        collect = {'slot': slot, 'missing': [{'project': p, 'session_id': s} for p, s in missing]}
+        self.put(f'status-rounds/{name or f"{slot}-{self.tick_count:03d}"}.json', {'type': 'status_round_tick', 'collect': collect})
+
+    def missed_ticks(self, count, first_back=0, **kwargs):
+        for step in range(first_back, first_back + count):
+            self.tick(self.slot(step), **kwargs)
+
+    def risks(self):
+        data = server.build_dashboard(self.root, MODEL)
+        return {t['id']: t['orphan_risk'] for t in data['tasks']}, data['warnings']
+
+    def risk(self, task_id='T1'):
+        return self.risks()[0][task_id]
+
+    def owned_unresponsive_task(self, **task_extra):
+        self.worker()
+        self.task(owner_session_id='s-1', **task_extra)
+
+    def assert_no_raw_error_text(self, warnings):
+        for warning in warnings:
+            self.assertNotIn('Traceback', warning)
+            self.assertNotIn('Errno', warning)
+
+    def test_readable_orphan_object_flags_the_task_as_orphaned(self):
+        self.task()
+        self.put('orphans/T1.json', {'task_id': 'T1'})
+        self.assertEqual({'reason': 'orphaned'}, self.risk())
+
+    def test_orphaned_wins_over_a_terminal_status(self):
+        self.task(status='done')
+        self.put('orphans/T1.json', {'task_id': 'T1'})
+        self.assertEqual({'reason': 'orphaned'}, self.risk())
+
+    def test_unreadable_orphan_record_warns_with_label_and_fixed_reason_and_sets_no_flag(self):
+        self.task()
+        (self.root / 'orphans').mkdir()
+        (self.root / 'orphans' / 'T1.json').write_text('{broken')
+        risks, warnings = self.risks()
+        self.assertIsNone(risks['T1'])
+        self.assertIn('orphans/T1.json: invalid JSON', warnings)
+        self.assert_no_raw_error_text(warnings)
+
+    def test_symlinked_orphan_record_is_rejected_by_the_guarded_read(self):
+        self.task()
+        (self.root / 'orphans').mkdir()
+        outside = self.put('outside.json', {'task_id': 'T1'})
+        (self.root / 'orphans' / 'T1.json').symlink_to(outside)
+        risks, warnings = self.risks()
+        self.assertIsNone(risks['T1'])
+        self.assertIn('orphans/T1.json: symlink/outside data root', warnings)
+
+    def test_non_object_orphan_record_sets_no_flag(self):
+        self.task()
+        self.put('orphans/T1.json', ['T1'])
+        self.assertIsNone(self.risk())
+
+    def test_missing_orphan_record_sets_no_flag(self):
+        self.task()
+        self.assertIsNone(self.risk())
+
+    def test_rule_m_three_missed_rounds_is_not_flagged(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(3)
+        self.assertIsNone(self.risk())
+
+    def test_rule_m_four_missed_rounds_is_flagged_with_the_count(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(4)
+        self.assertEqual({'reason': 'owner_unresponsive', 'missed_rounds': 4}, self.risk())
+
+    def test_rule_m_count_is_capped_at_96_and_reads_at_most_97_tick_files(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(100)
+        self.assertEqual({'reason': 'owner_unresponsive', 'missed_rounds': 96}, self.risk())
+
+    def test_only_the_newest_97_tick_files_are_read(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(97)
+        self.missed_ticks(3, first_back=97)
+        reads = []
+        original = server.read_json
+        with patch.object(server, 'read_json', side_effect=lambda root, path, warnings: reads.append(path.parent.name) or original(root, path, warnings)):
+            self.risk()
+        self.assertEqual(97, reads.count('status-rounds'))
+
+    def test_tick_files_are_read_newest_file_name_first(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(97)
+        self.tick(self.slot(0), name='0000-oldest-name')
+        self.assertEqual(96, self.risk()['missed_rounds'])
+
+    def test_gap_slot_ends_the_count(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(2)
+        self.missed_ticks(5, first_back=3)
+        self.assertIsNone(self.risk())
+
+    def test_slot_held_by_two_tick_records_ends_the_count(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(4)
+        self.tick(self.slot(2))
+        self.assertIsNone(self.risk())
+
+    def test_null_collect_tick_leaves_a_gap_that_ends_the_count(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(2)
+        self.put('status-rounds/null-collect.json', {'type': 'status_round_tick', 'collect': None})
+        self.missed_ticks(4, first_back=3)
+        self.assertIsNone(self.risk())
+
+    def test_collect_without_a_missing_list_ends_the_count(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(2)
+        self.put('status-rounds/no-list.json', {'type': 'status_round_tick', 'collect': {'slot': self.slot(2), 'missing': None}})
+        self.missed_ticks(4, first_back=3)
+        self.assertIsNone(self.risk())
+
+    def bad_tick(self, missing):
+        self.put('status-rounds/bad-tick.json', {'type': 'status_round_tick', 'collect': {'slot': self.slot(0), 'missing': missing}})
+
+    def test_invalid_missing_entries_next_to_a_valid_entry_warn_and_the_count_continues(self):
+        invalid_entries = {'list project': {'project': ['p'], 'session_id': 's-1'},
+                           'list session_id': {'project': 'p', 'session_id': ['s-1']},
+                           'non-object entry': 'p/s-1'}
+        for label, entry in invalid_entries.items():
+            with self.subTest(entry=label):
+                self.root_reset()
+                self.owned_unresponsive_task()
+                self.missed_ticks(5, first_back=1)
+                self.bad_tick([{'project': 'p', 'session_id': 's-1'}, entry])
+                risks, warnings = self.risks()
+                self.assertEqual({'reason': 'owner_unresponsive', 'missed_rounds': 6}, risks['T1'])
+                self.assertIn('status-rounds/bad-tick.json: invalid missing entries', warnings)
+                self.assert_no_raw_error_text(warnings)
+
+    def test_missing_that_is_not_a_list_warns_and_ends_the_count_at_that_slot(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(5, first_back=1)
+        self.bad_tick('p/s-1')
+        risks, warnings = self.risks()
+        self.assertIsNone(risks['T1'])
+        self.assertIn('status-rounds/bad-tick.json: invalid missing entries', warnings)
+        self.assert_no_raw_error_text(warnings)
+
+    def test_misaligned_slot_is_not_indexed(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(3)
+        self.tick('2026-12-01T11:07:00Z')
+        self.assertIsNone(self.risk())
+
+    def test_non_tick_and_non_object_status_round_files_are_ignored(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(4)
+        self.put('status-rounds/other.json', {'type': 'something_else', 'collect': {'slot': self.slot(0), 'missing': []}})
+        self.put('status-rounds/list.json', [1])
+        (self.root / 'status-rounds' / 'notes.txt').write_text('x')
+        self.assertEqual(4, self.risk()['missed_rounds'])
+
+    def test_worker_with_no_missing_entry_in_the_newest_slot_has_zero_missed_rounds(self):
+        self.owned_unresponsive_task()
+        self.tick(self.slot(0), missing=())
+        self.missed_ticks(4, first_back=1)
+        self.assertIsNone(self.risk())
+
+    def test_stale_newest_slot_beyond_thirty_minutes_is_not_flagged(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(4, first_back=3)
+        self.assertIsNone(self.risk())
+
+    def test_newest_slot_exactly_thirty_minutes_old_is_flagged(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(4, first_back=2)
+        self.assertEqual({'reason': 'owner_unresponsive', 'missed_rounds': 4}, self.risk())
+
+    def test_no_tick_records_means_no_flag(self):
+        self.owned_unresponsive_task()
+        self.assertIsNone(self.risk())
+
+    def test_unreadable_status_round_directory_warns_with_fixed_reason(self):
+        self.owned_unresponsive_task()
+        (self.root / 'status-rounds').write_text('not a directory')
+        risks, warnings = self.risks()
+        self.assertIsNone(risks['T1'])
+        self.assertIn('status-rounds: unreadable directory', warnings)
+        self.assert_no_raw_error_text(warnings)
+
+    def test_unreadable_tick_record_warns_and_never_fails_the_dashboard(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(4)
+        (self.root / 'status-rounds' / '9999-broken.json').write_text('{')
+        risks, warnings = self.risks()
+        self.assertEqual(4, risks['T1']['missed_rounds'])
+        self.assertIn('status-rounds/9999-broken.json: invalid JSON', warnings)
+
+    def test_lock_owner_is_the_owner(self):
+        self.worker()
+        self.task()
+        self.lock('s-1')
+        self.missed_ticks(4)
+        self.assertEqual(4, self.risk()['missed_rounds'])
+
+    def test_lockless_owner_session_id_is_the_owner(self):
+        self.worker()
+        self.task(owner_session_id='s-1')
+        self.missed_ticks(4)
+        self.assertEqual(4, self.risk()['missed_rounds'])
+
+    def test_lockless_owner_is_the_owner(self):
+        self.worker()
+        self.task(owner='s-1')
+        self.missed_ticks(4)
+        self.assertEqual(4, self.risk()['missed_rounds'])
+
+    def test_lock_owner_wins_over_the_task_record_owner(self):
+        self.worker()
+        self.worker(session_id='s-2', agent_id='a-2')
+        self.task(owner_session_id='s-1')
+        self.lock('s-2')
+        self.missed_ticks(4)
+        self.assertIsNone(self.risk())
+
+    def test_lock_owner_wins_even_when_the_task_record_owner_is_the_unresponsive_worker(self):
+        self.worker()
+        self.task(owner_session_id='s-2')
+        self.lock('s-1')
+        self.missed_ticks(4)
+        self.assertEqual(4, self.risk()['missed_rounds'])
+
+    def test_lock_without_owner_file_has_no_owner(self):
+        self.worker()
+        self.task(owner_session_id='s-1')
+        (self.root / 'tasks' / 'p' / 'T1.lock').mkdir()
+        self.missed_ticks(4)
+        self.assertIsNone(self.risk())
+
+    def test_unreadable_owner_file_warns_with_fixed_reason_and_sets_no_flag(self):
+        self.worker()
+        self.task(owner_session_id='s-1')
+        (self.root / 'tasks' / 'p' / 'T1.lock').mkdir()
+        (self.root / 'tasks' / 'p' / 'T1.lock' / 'owner.json').write_text('{')
+        self.missed_ticks(4)
+        risks, warnings = self.risks()
+        self.assertIsNone(risks['T1'])
+        self.assertIn('tasks/p/T1.lock/owner.json: invalid JSON', warnings)
+        self.assert_no_raw_error_text(warnings)
+
+    def test_owner_file_without_a_session_id_has_no_owner(self):
+        self.worker()
+        self.task(owner_session_id='s-1')
+        self.put('tasks/p/T1.lock/owner.json', {'owner_session_id': 5})
+        self.missed_ticks(4)
+        self.assertIsNone(self.risk())
+
+    def test_symlinked_lock_warns_and_sets_no_flag(self):
+        self.worker()
+        self.task(owner_session_id='s-1')
+        real = self.root / 'real-lock'
+        real.mkdir()
+        (real / 'owner.json').write_text(json.dumps({'owner_session_id': 's-1'}))
+        (self.root / 'tasks' / 'p' / 'T1.lock').symlink_to(real, target_is_directory=True)
+        self.missed_ticks(4)
+        risks, warnings = self.risks()
+        self.assertIsNone(risks['T1'])
+        self.assertIn('tasks/p/T1.lock: symlink/outside data root', warnings)
+        self.assert_no_raw_error_text(warnings)
+
+    def test_registration_is_matched_by_session_id(self):
+        self.worker(session_id='s-1', agent_id='a-1')
+        self.task(owner_session_id='s-1')
+        self.missed_ticks(4)
+        self.assertEqual(4, self.risk()['missed_rounds'])
+
+    def test_registration_is_matched_by_agent_id(self):
+        self.worker(session_id='s-1', agent_id='a-1')
+        self.task(owner='a-1')
+        self.missed_ticks(4)
+        self.assertEqual(4, self.risk()['missed_rounds'])
+
+    def test_registration_with_agent_id_only_uses_the_agent_id_as_endpoint(self):
+        self.put('sessions/a.json', {'agent_id': 'a-9', 'project': 'p', 'role': 'worker'})
+        self.task(owner='a-9')
+        self.missed_ticks(4, missing=(('p', 'a-9'),))
+        self.assertEqual(4, self.risk()['missed_rounds'])
+
+    def test_owner_without_a_current_worker_registration_is_not_flagged(self):
+        self.task(owner_session_id='s-unknown')
+        self.missed_ticks(4)
+        self.assertIsNone(self.risk())
+
+    def test_task_without_an_owner_is_not_flagged(self):
+        self.worker()
+        self.task()
+        self.missed_ticks(4)
+        self.assertIsNone(self.risk())
+
+    def test_non_worker_and_malformed_registrations_never_match(self):
+        self.worker(role='orchestrator')
+        self.put('sessions/list.json', ['x'])
+        self.put('sessions/no-project.json', {'session_id': 's-2', 'role': 'worker'})
+        self.put('sessions/no-ids.json', {'project': 'p', 'role': 'worker'})
+        self.task(owner_session_id='s-1')
+        self.missed_ticks(4)
+        self.assertIsNone(self.risk())
+
+    def test_a_missing_entry_for_another_project_does_not_count(self):
+        self.owned_unresponsive_task()
+        self.missed_ticks(4, missing=(('other', 's-1'),))
+        self.assertIsNone(self.risk())
+
+    def test_terminal_task_without_orphan_record_is_not_flagged(self):
+        for status in sorted(server.TERMINAL_OWNED_STATUSES):
+            with self.subTest(status=status):
+                self.root_reset()
+                self.owned_unresponsive_task(status=status)
+                self.missed_ticks(4)
+                self.assertIsNone(self.risk())
+
+    def root_reset(self):
+        for child in sorted(self.root.rglob('*'), reverse=True):
+            child.rmdir() if child.is_dir() and not child.is_symlink() else child.unlink()
+        for name in ('projects', 'epics', 'tasks'):
+            (self.root / name).mkdir(exist_ok=True)
+        self.tick_count = 0
+
+    def test_task_id_that_is_not_a_bare_file_stem_gets_null(self):
+        self.worker()
+        self.put('tasks/p/file.json', {'id': 'a/b', 'status': 'in_progress', 'owner_session_id': 's-1'})
+        self.put('tasks/p/dots.json', {'id': '..', 'status': 'in_progress', 'owner_session_id': 's-1'})
+        self.missed_ticks(4)
+        risks, _ = self.risks()
+        self.assertEqual({'a/b': None, '..': None}, risks)
+
+    def test_every_task_carries_an_orphan_risk_key(self):
+        self.task('T1')
+        self.task('T2', project='q')
+        data = server.build_dashboard(self.root, MODEL)
+        self.assertEqual([None, None], [t['orphan_risk'] for t in data['tasks']])
+
+    def test_existing_task_fields_are_unchanged(self):
+        self.task(title='Title', owner='o', owner_session_id='s-1', depends_on=['T0'])
+        task = server.build_dashboard(self.root, MODEL)['tasks'][0]
+        self.assertEqual(('T1', 'p', 'Title', 'in_progress', 'tasks/p/T1.json', ['T0'], 'o', 's-1'),
+                         tuple(task[k] for k in ('id', 'project', 'title', 'status', 'source', 'depends_on', 'owner', 'owner_session_id')))
+
+    def test_building_the_dashboard_leaves_the_mailbox_tree_byte_identical(self):
+        self.owned_unresponsive_task()
+        self.lock('s-1')
+        self.put('orphans/T1.json', {'task_id': 'T1'})
+        self.missed_ticks(5)
+        (self.root / 'orphans' / 'bad.json').write_text('{')
+        snapshot = lambda: {str(p.relative_to(self.root)): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                            for p in sorted(self.root.rglob('*'))}
+        before = snapshot()
+        server.build_dashboard(self.root, MODEL)
+        self.assertEqual(before, snapshot())
+
+
+
+class SlotHelperTests(unittest.TestCase):
+    def test_floor_to_slot_rounds_down_to_the_quarter_hour(self):
+        moment = datetime(2026, 12, 1, 12, 44, 59, 999, tzinfo=timezone.utc)
+        self.assertEqual(datetime(2026, 12, 1, 12, 30, tzinfo=timezone.utc), server.floor_to_slot(moment))
+
+    def test_parse_slot_accepts_only_aligned_utc_slot_strings(self):
+        self.assertEqual(datetime(2026, 12, 1, 12, 15, tzinfo=timezone.utc), server.parse_slot('2026-12-01T12:15:00Z'))
+        for bad in ('2026-12-01T12:07:00Z', '2026-12-01T12:15:30Z', '2026-12-01 12:15:00', 'nonsense', None, 5):
+            with self.subTest(value=bad):
+                self.assertIsNone(server.parse_slot(bad))
+
+    def test_utc_now_returns_an_aware_utc_moment(self):
+        self.assertEqual(timezone.utc, server.utc_now().tzinfo)
 
 
 if __name__ == '__main__':
