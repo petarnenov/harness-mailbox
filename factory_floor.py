@@ -13,7 +13,8 @@ from delivery_process import CLOSED_TASK_STATUSES
 STATIONS = ('investigating', 'implementation', 'review', 'verification')
 STATUS_VALUES = ('working', 'idle', 'waiting', 'blocked')
 REFUSAL_VERDICTS = ('changes_requested', 'returned', 'rejected', 'blocked', 'evidence_accepted_criteria_failed')
-WORKER_INCIDENT_DETECTORS = ('worker_unresponsive', 'worker_blocked')
+UNRESPONSIVE_DETECTOR = 'worker_unresponsive'
+WORKER_INCIDENT_DETECTORS = (UNRESPONSIVE_DETECTOR, 'worker_blocked')
 HISTORY_SOURCE, DECISION_SOURCE = 0, 1
 MALFORMED_EVENT = 'malformed factory event'
 DUPLICATE_TASK_IDENTITY = 'duplicate task identity'
@@ -49,10 +50,14 @@ def lanes_from_sessions(session_records):
 
 def with_open_incidents(lanes, open_incidents):
     """Each lane lists the open worker incidents whose subject is its project/session_id."""
-    def incident_ids(lane):
+    def lane_incidents(lane):
         subject = f"{lane['project']}/{lane['session_id']}"
-        return [incident['id'] for incident in open_incidents if incident['detector'] in WORKER_INCIDENT_DETECTORS and incident['subject'] == subject]
-    return [{**lane, 'incidents': incident_ids(lane)} for lane in lanes]
+        return [incident for incident in open_incidents if incident['detector'] in WORKER_INCIDENT_DETECTORS and incident['subject'] == subject]
+    def with_incidents(lane):
+        incidents = lane_incidents(lane)
+        return {**lane, 'incidents': [incident['id'] for incident in incidents],
+                'unresponsive': any(incident['detector'] == UNRESPONSIVE_DETECTOR for incident in incidents)}
+    return [with_incidents(lane) for lane in lanes]
 
 
 def newest_status_reports(messages, session_ids):

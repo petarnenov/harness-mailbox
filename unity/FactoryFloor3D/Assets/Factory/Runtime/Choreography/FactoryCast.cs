@@ -56,6 +56,9 @@ namespace Factory.Choreography
     /// <summary>Every robot of the floor: one cast per lane and the shared office owner.</summary>
     internal sealed class FactoryCast
     {
+        /// <summary>Pose key of the office owner resting in its armchair.</summary>
+        public const string SeatedKey = "seated";
+
         public List<LaneCast> Lanes { get; } = new List<LaneCast>();
         public RobotActor OfficeOwner { get; set; }
 
@@ -108,6 +111,7 @@ namespace Factory.Choreography
             {
                 FloorAnchor desk = floor.Lanes[0].Office.Desk;
                 cast.OfficeOwner = RobotActor.Create(RobotRole.OfficeOwner, parent, desk.Position, desk.YawDegrees, OfficeDetail);
+                cast.OfficeOwner.SetRestPose(FactoryCast.SeatedKey, RobotPoses.Sit);
             }
             return cast;
         }

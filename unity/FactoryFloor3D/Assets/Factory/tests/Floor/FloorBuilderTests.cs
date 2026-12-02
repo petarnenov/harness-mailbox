@@ -152,6 +152,28 @@ namespace Factory.Tests.Floor
         }
 
         [Test]
+        public void TheOfficeHasABigArmchairBehindTheDeskAndAWayOutAroundIt()
+        {
+            fixture = new FloorFixture(1);
+            OfficeAnchors office = fixture.Floor.Lanes[0].Office;
+
+            Transform chair = office.Armchair;
+            Assert.AreEqual("Armchair", chair.name);
+            foreach (string part in new[] { "SeatCushion", "Backrest", "HeadCushion", "Armrest", "ChairBase" })
+            {
+                Assert.IsNotNull(chair.Find(part), part);
+            }
+            Assert.Less(chair.position.z, office.Desk.Position.z, "the armchair is behind the owner's feet");
+            Assert.AreEqual(office.Desk.Position.x, chair.position.x, 1e-4f);
+            Transform seat = chair.Find("SeatCushion");
+            Assert.AreEqual(0.44f, seat.position.y + seat.lossyScale.y * 0.5f, 0.02f, "the seat top is at hip height of a seated robot");
+
+            Vector3[] path = office.DeskToEntrance;
+            Assert.AreEqual(office.Entrance.Position, path[path.Length - 1]);
+            Assert.Less(path[2].z, chair.Find("Backrest").position.z, "the walkway passes behind the backrest");
+        }
+
+        [Test]
         public void SignsNameTheGatesTheDoorAndTheOffice()
         {
             fixture = new FloorFixture(1);

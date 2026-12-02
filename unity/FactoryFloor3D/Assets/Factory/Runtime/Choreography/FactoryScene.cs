@@ -36,6 +36,7 @@ namespace Factory.Choreography
             Player = new StepPlayer(this);
             Player.Started += step => Status.Refresh(Player.State, step.TaskId);
             Player.Finished += HandleStepFinished;
+            Boss = Cast.OfficeOwner != null ? new BossPatrol(this, Cast.OfficeOwner) : null;
         }
 
         public FactoryPlan Plan { get; set; }
@@ -44,6 +45,8 @@ namespace Factory.Choreography
         public FactoryCast Cast { get; }
         public StatusPresenter Status { get; }
         public StepPlayer Player { get; }
+        /// <summary>The office owner's kick tours; null when the floor has no lanes.</summary>
+        public BossPatrol Boss { get; }
         public Timeline Ambient { get; } = new Timeline(0f);
         public RefuseMarker Marker { get; }
         public MoneyBurst RedMoney { get; }

@@ -153,6 +153,18 @@ namespace Factory.Tests.Data
             Assert.AreEqual("report", plan.Steps[1].Gate);
         }
 
+        [TestCase("true", true)]
+        [TestCase("false", false)]
+        [TestCase(null, false)]
+        [TestCase("'yes'", false)]
+        [TestCase("1", false)]
+        public void ALaneIsUnresponsiveOnlyWhenTheFieldIsBooleanTrue(string field, bool expected)
+        {
+            FactoryPlan plan = TestData.Plan(TestData.PayloadJson(TestData.LaneJson("s1", unresponsive: field), string.Empty, string.Empty));
+
+            Assert.AreEqual(expected, plan.Lanes[0].Unresponsive);
+        }
+
         [Test]
         public void ParsersRejectNonObjects()
         {

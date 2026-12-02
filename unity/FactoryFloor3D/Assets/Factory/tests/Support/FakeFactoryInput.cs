@@ -9,6 +9,7 @@ namespace Factory.Tests
         public bool HasMouse = true;
         public Vector2 Mouse;
         public bool RightHeld;
+        public bool LeftHeld;
         public float Scroll;
 
         public bool TryGetMouse(out Vector2 position)
@@ -20,6 +21,11 @@ namespace Factory.Tests
         public bool RightButtonHeld()
         {
             return RightHeld;
+        }
+
+        public bool LeftButtonHeld()
+        {
+            return LeftHeld;
         }
 
         public float ScrollY()

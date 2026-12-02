@@ -50,12 +50,14 @@ namespace Factory.Tests.Choreography
             Assert.AreEqual(expected, CameraMath.ClampPitch(degrees));
         }
 
-        [TestCase(-120f, -70f)]
+        [TestCase(-120f, -120f)]
         [TestCase(12f, 12f)]
-        [TestCase(120f, 70f)]
-        public void YawIsClamped(float degrees, float expected)
+        [TestCase(190f, -170f)]
+        [TestCase(-200f, 160f)]
+        [TestCase(540f, -180f)]
+        public void YawWrapsAroundInsteadOfStopping(float degrees, float expected)
         {
-            Assert.AreEqual(expected, CameraMath.ClampYaw(degrees));
+            Assert.AreEqual(expected, CameraMath.WrapYaw(degrees), 1e-4f);
         }
 
         [Test]
@@ -172,6 +174,34 @@ namespace Factory.Tests.Choreography
             Vector2 place = TooltipLayout.Place(new Vector2(5f, 5f), new Vector2(900f, 900f), new Vector2(800f, 600f));
 
             Assert.AreEqual(Vector2.zero, place);
+        }
+
+        [Test]
+        public void ZoomTowardsKeepsTheAnchorAndScalesTheTargetOffset()
+        {
+            Vector3 anchor = new Vector3(4f, 0f, 2f);
+
+            Vector3 zoomed = CameraMath.ZoomTowards(new Vector3(0f, 0f, 0f), anchor, 0.5f);
+
+            Assert.AreEqual(new Vector3(2f, 0f, 1f), zoomed);
+            Assert.AreEqual(anchor, CameraMath.ZoomTowards(anchor, anchor, 0.5f));
+        }
+
+        [Test]
+        public void ZoomTowardsWithAnUnchangedDistanceKeepsTheTarget()
+        {
+            Vector3 target = new Vector3(-3f, 0f, 7f);
+
+            Assert.AreEqual(target, CameraMath.ZoomTowards(target, new Vector3(5f, 0f, 5f), 1f));
+        }
+
+        [Test]
+        public void ClampToFootprintLimitsTheGroundAxesAndKeepsTheHeight()
+        {
+            Bounds floor = new Bounds(new Vector3(0f, 2f, 0f), new Vector3(10f, 4f, 6f));
+
+            Assert.AreEqual(new Vector3(5f, 9f, -3f), CameraMath.ClampToFootprint(new Vector3(20f, 9f, -20f), floor));
+            Assert.AreEqual(new Vector3(1f, 0f, 2f), CameraMath.ClampToFootprint(new Vector3(1f, 0f, 2f), floor));
         }
     }
 }

@@ -58,7 +58,7 @@ class LaneTests(FactoryCase):
         lanes = self.payload()['lanes']
         self.assertEqual([(ALPHA, 'proj-alpha'), (BETA, 'proj-beta')], [(lane['session_id'], lane['project']) for lane in lanes])
         self.assertEqual({'session_id': ALPHA, 'project': 'proj-alpha', 'session_name': 'alpha-worker', 'registered_status': 'active',
-                          'last_seen_at': stamp(200), 'last_status': None, 'incidents': []}, lanes[0])
+                          'last_seen_at': stamp(200), 'last_status': None, 'incidents': [], 'unresponsive': False}, lanes[0])
 
     def test_orchestrator_records_and_records_without_session_id_or_project_give_no_lane(self):
         records = {'no-id': {'role': 'worker', 'project': 'proj-alpha'},
@@ -89,7 +89,7 @@ class LaneTests(FactoryCase):
         self.put('sessions/odd.json', {'session_id': 'sess-odd', 'project': 'proj-alpha', 'role': 'worker', 'session_name': 5,
                                        'status': ['active'], 'last_seen_at': 1.5})
         self.assertEqual({'session_id': 'sess-odd', 'project': 'proj-alpha', 'session_name': None, 'registered_status': None,
-                          'last_seen_at': None, 'last_status': None, 'incidents': []}, self.lane('sess-odd'))
+                          'last_seen_at': None, 'last_status': None, 'incidents': [], 'unresponsive': False}, self.lane('sess-odd'))
 
     def test_stations_are_the_four_delivery_stages_in_order(self):
         self.assertEqual(['investigating', 'implementation', 'review', 'verification'], self.payload()['stations'])
@@ -172,8 +172,42 @@ class LaneIncidentTests(FactoryCase):
     def test_with_open_incidents_keeps_the_lane_fields_and_does_not_change_its_input(self):
         lanes = [{'session_id': 's', 'project': 'p', 'last_status': None}]
         result = with_open_incidents(lanes, [open_incident('i-1', 'worker_unresponsive', 'p/s')])
-        self.assertEqual([{'session_id': 's', 'project': 'p', 'last_status': None, 'incidents': ['i-1']}], result)
+        self.assertEqual([{'session_id': 's', 'project': 'p', 'last_status': None, 'incidents': ['i-1'],
+                          'unresponsive': True}], result)
         self.assertEqual([{'session_id': 's', 'project': 'p', 'last_status': None}], lanes)
+
+    def lane_flags(self, open_incidents):
+        return {lane['session_id']: lane['unresponsive'] for lane in self.payload_with(open_incidents)['lanes']}
+
+    def test_an_open_worker_unresponsive_incident_marks_only_its_lane_unresponsive_and_stays_listed(self):
+        incidents = [open_incident('i-1', 'worker_unresponsive', self.ALPHA_SUBJECT)]
+        self.assertEqual({ALPHA: True, BETA: False}, self.lane_flags(incidents))
+        self.assertEqual({ALPHA: ['i-1'], BETA: []}, self.lane_incidents(incidents))
+
+    def test_a_worker_blocked_incident_alone_does_not_mark_the_lane_unresponsive(self):
+        incidents = [open_incident('i-1', 'worker_blocked', self.ALPHA_SUBJECT)]
+        self.assertEqual({ALPHA: False, BETA: False}, self.lane_flags(incidents))
+        self.assertEqual({ALPHA: ['i-1'], BETA: []}, self.lane_incidents(incidents))
+
+    def test_unresponsive_and_blocked_incidents_together_mark_the_lane_unresponsive(self):
+        incidents = [open_incident('i-1', 'worker_blocked', self.ALPHA_SUBJECT), open_incident('i-2', 'worker_unresponsive', self.ALPHA_SUBJECT)]
+        self.assertEqual({ALPHA: True, BETA: False}, self.lane_flags(incidents))
+        self.assertEqual({ALPHA: ['i-1', 'i-2'], BETA: []}, self.lane_incidents(incidents))
+
+    def test_unresponsive_incidents_with_a_near_miss_subject_do_not_mark_the_lane(self):
+        subjects = [f'proj-alpha/{ALPHA} ', f'proj-beta/{ALPHA}', f'proj-alpha/{ALPHA}x', ALPHA, f'{ALPHA}/proj-alpha', f'PROJ-ALPHA/{ALPHA}']
+        for subject in subjects:
+            with self.subTest(subject):
+                self.assertEqual({ALPHA: False, BETA: False}, self.lane_flags([open_incident('i-1', 'worker_unresponsive', subject)]))
+
+    def test_unresponsive_is_a_boolean_on_every_lane_without_incidents(self):
+        for flags in (self.lane_flags([]), {lane['session_id']: lane['unresponsive'] for lane in self.payload()['lanes']}):
+            self.assertEqual({ALPHA: False, BETA: False}, flags)
+            self.assertTrue(all(type(flag) is bool for flag in flags.values()))
+
+    def test_unresponsive_is_a_json_boolean_on_a_flagged_lane(self):
+        lane = self.payload_with([open_incident('i-1', 'worker_unresponsive', self.ALPHA_SUBJECT)])['lanes'][0]
+        self.assertIn('"unresponsive": true', json.dumps(lane))
 
     def test_incidents_do_not_change_boxes_or_events(self):
         self.full_mailbox()

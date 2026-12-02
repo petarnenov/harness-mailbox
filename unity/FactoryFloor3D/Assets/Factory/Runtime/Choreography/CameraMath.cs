@@ -10,7 +10,6 @@ namespace Factory.Choreography
         public const float MinDistance = 4f;
         public const float MinPitch = 18f;
         public const float MaxPitch = 75f;
-        public const float MaxYaw = 70f;
         public const float MinZoom = 0.1f;
         public const float MaxZoom = 1.4f;
         public const float IdleDelaySeconds = 6f;
@@ -52,9 +51,10 @@ namespace Factory.Choreography
             return Mathf.Clamp(degrees, MinPitch, MaxPitch);
         }
 
-        public static float ClampYaw(float degrees)
+        /// <summary>Any yaw folded into [-180, 180): the camera orbits the floor all the way round.</summary>
+        public static float WrapYaw(float degrees)
         {
-            return Mathf.Clamp(degrees, -MaxYaw, MaxYaw);
+            return Mathf.Repeat(degrees + 180f, 360f) - 180f;
         }
 
         /// <summary>The zoom ratio (distance / framed distance) after a scroll; positive scroll zooms in.</summary>
@@ -62,6 +62,24 @@ namespace Factory.Choreography
         {
             float step = Mathf.Clamp(scroll, -ScrollLimit, ScrollLimit) * ScrollStep;
             return Mathf.Clamp(zoom * (1f - step), MinZoom, MaxZoom);
+        }
+
+        /// <summary>
+        /// The orbit target after the camera distance is scaled by distanceRatio about a ground anchor: scaling the
+        /// camera about a point on a view ray keeps that point at the same place on screen.
+        /// </summary>
+        public static Vector3 ZoomTowards(Vector3 target, Vector3 anchor, float distanceRatio)
+        {
+            return anchor + (target - anchor) * distanceRatio;
+        }
+
+        /// <summary>The point moved onto the ground footprint of the bounds, so zooming never orbits empty space.</summary>
+        public static Vector3 ClampToFootprint(Vector3 point, Bounds bounds)
+        {
+            return new Vector3(
+                Mathf.Clamp(point.x, bounds.min.x, bounds.max.x),
+                point.y,
+                Mathf.Clamp(point.z, bounds.min.z, bounds.max.z));
         }
 
         /// <summary>Relative distance change of the slow idle dolly; zero until the camera has been idle long enough.</summary>

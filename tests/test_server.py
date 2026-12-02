@@ -1021,7 +1021,7 @@ except ModuleNotFoundError:  # run as tests.test_server from the repository root
 
 class FactoryApiTests(Fixture):
     FACTORY_KEYS = {'generated_at', 'mode', 'warnings', 'stations', 'lanes', 'boxes', 'events'}
-    LANE_KEYS = {'session_id', 'project', 'session_name', 'registered_status', 'last_seen_at', 'last_status', 'incidents'}
+    LANE_KEYS = {'session_id', 'project', 'session_name', 'registered_status', 'last_seen_at', 'last_status', 'incidents', 'unresponsive'}
     BOX_KEYS = {'task_id', 'title', 'project', 'session_id', 'stage'}
     EVENT_KEYS = {'id', 'at', 'task_id', 'kind', 'stage', 'gate'}
     RAW_FAILURE = ('Traceback (most recent call last):\n  File "/app/factory_floor.py", line 88, in build_factory\n'

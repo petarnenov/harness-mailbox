@@ -19,6 +19,7 @@ namespace Factory.Choreography
         [SerializeField] string editorBaseUrl = string.Empty;
 
         readonly FactoryPlayback playback = new FactoryPlayback();
+        readonly BossKickSchedule kickSchedule = new BossKickSchedule();
         FactoryBridge bridge;
         FactoryApiClient client;
         CameraRig cameraRig;
@@ -91,6 +92,37 @@ namespace Factory.Choreography
             }
             float delta = StepTiming.ChoreoDelta(deltaSeconds, bridge.Speed, Running);
             scene.Tick(delta, cameraRig != null ? cameraRig.Yaw : 0f);
+            SendBossToUnresponsiveWorkers(deltaSeconds);
+        }
+
+        /// <summary>In the current state, once a minute per unresponsive lane, the office owner goes to kick its worker.</summary>
+        void SendBossToUnresponsiveWorkers(float realSeconds)
+        {
+            if (!Running || scene.Replaying || scene.Boss == null)
+            {
+                return;
+            }
+            kickSchedule.Advance(realSeconds);
+            if (scene.Boss.Busy || scene.Player.Busy)
+            {
+                return;
+            }
+            List<string> due = kickSchedule.TakeDue(UnresponsiveLaneIds(scene.Plan));
+            var laneIndexes = due.ConvertAll(laneId => scene.LaneIndex(laneId));
+            scene.Boss.Start(laneIndexes);
+        }
+
+        static List<string> UnresponsiveLaneIds(FactoryPlan plan)
+        {
+            var laneIds = new List<string>();
+            foreach (FactoryLane lane in plan.Lanes)
+            {
+                if (lane.Unresponsive)
+                {
+                    laneIds.Add(lane.SessionId);
+                }
+            }
+            return laneIds;
         }
 
         static FactoryBridge FindBridge()
@@ -392,7 +424,7 @@ namespace Factory.Choreography
             if (cameraRig != null)
             {
                 cameraRig.ApplyTheme(theme);
-                cameraRig.Frame(scene.Floor.WorkBounds);
+                cameraRig.Frame(scene.Floor.WorkBounds, scene.Floor.Bounds);
             }
         }
 

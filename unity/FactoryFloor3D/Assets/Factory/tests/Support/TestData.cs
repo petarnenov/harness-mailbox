@@ -14,12 +14,13 @@ namespace Factory.Tests
             return json.Replace('\'', '"');
         }
 
-        public static string LaneJson(string id, string project = "alpha", string name = null, string lastStatus = null, string incidents = null)
+        public static string LaneJson(string id, string project = "alpha", string name = null, string lastStatus = null, string incidents = null, string unresponsive = null)
         {
             var parts = new List<string> { "'session_id':'" + id + "'", "'project':'" + project + "'" };
             if (name != null) parts.Add("'session_name':'" + name + "'");
             if (lastStatus != null) parts.Add("'last_status':" + lastStatus);
             if (incidents != null) parts.Add("'incidents':" + incidents);
+            if (unresponsive != null) parts.Add("'unresponsive':" + unresponsive);
             return "{" + string.Join(",", parts) + "}";
         }
 
@@ -95,10 +96,10 @@ namespace Factory.Tests
             return new FactoryBox(taskId, "Title " + taskId, "alpha", laneId, string.Empty, blockResolved);
         }
 
-        public static FactoryLane Lane(string id, string status = null, bool incident = false)
+        public static FactoryLane Lane(string id, string status = null, bool incident = false, bool unresponsive = false)
         {
             FactoryLastStatus last = status == null ? null : new FactoryLastStatus(status, At);
-            return new FactoryLane(id, "alpha", id, last, incident);
+            return new FactoryLane(id, "alpha", id, last, incident, unresponsive);
         }
 
         public static FactoryStep Step(string taskId, string kind, string stage, string gate = null)

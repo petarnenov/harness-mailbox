@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace Factory.Tests.Choreography
 {
-    /// <summary>Per-frame behaviour of the camera rig: idle clock, drag orbit, wheel zoom, refit and the idle dolly.</summary>
+    /// <summary>Per-frame behaviour of the camera rig: idle clock, drag orbit, wheel zoom towards the cursor, refit and the idle dolly.</summary>
     public sealed class CameraRigInputTests
     {
         const float DragYawPerPixel = 0.25f;
@@ -31,12 +31,187 @@ namespace Factory.Tests.Choreography
         public void Destroy()
         {
             FactoryInput.UseUnityInput();
+            RenderTexture texture = rig.ViewCamera != null ? rig.ViewCamera.targetTexture : null;
+            if (texture != null)
+            {
+                rig.ViewCamera.targetTexture = null;
+                Object.DestroyImmediate(texture);
+            }
             Object.DestroyImmediate(holder);
         }
 
         float DistanceToTarget()
         {
-            return Vector3.Distance(holder.transform.position, Vector3.zero);
+            return Vector3.Distance(holder.transform.position, rig.Target);
+        }
+
+        void RenderToFixedPixels()
+        {
+            rig.ViewCamera.targetTexture = new RenderTexture(400, 200, 0);
+            rig.ViewCamera.aspect = 2f;
+        }
+
+        Vector2 MouseOver(Vector3 worldPoint)
+        {
+            Vector3 viewport = rig.ViewCamera.WorldToViewportPoint(worldPoint);
+            return new Vector2(viewport.x * rig.ViewCamera.pixelWidth, viewport.y * rig.ViewCamera.pixelHeight);
+        }
+
+        [Test]
+        public void TheWheelZoomsTowardsTheFloorPointUnderTheCursor()
+        {
+            RenderToFixedPixels();
+            rig.Frame(Floor);
+            Vector3 pointed = new Vector3(9f, 0f, 3f);
+            Vector3 before = rig.ViewCamera.WorldToViewportPoint(pointed);
+            input.Mouse = MouseOver(pointed);
+            input.Scroll = 1f;
+
+            rig.Tick(0.1f);
+
+            Vector3 after = rig.ViewCamera.WorldToViewportPoint(pointed);
+            Assert.AreEqual(before.x, after.x, 1e-3f, "the pointed spot stays under the cursor horizontally");
+            Assert.AreEqual(before.y, after.y, 1e-3f, "the pointed spot stays under the cursor vertically");
+            Assert.Less(after.z, before.z, "the camera came closer");
+        }
+
+        [Test]
+        public void ZoomingAtTheScreenCentreKeepsTheTargetInPlace()
+        {
+            RenderToFixedPixels();
+            rig.Frame(Floor);
+            Vector3 framedTarget = rig.Target;
+            input.Mouse = MouseOver(framedTarget);
+            input.Scroll = 1f;
+
+            rig.Tick(0.1f);
+
+            Assert.AreEqual(0f, Vector3.Distance(framedTarget, rig.Target), 1e-3f);
+        }
+
+        [Test]
+        public void TheWheelReachesBeyondTheFramedAreaUpToTheReachableBounds()
+        {
+            RenderToFixedPixels();
+            Bounds hall = new Bounds(new Vector3(-10f, 2f, 0f), new Vector3(50f, 4f, 12f));
+            rig.Frame(Floor, hall);
+            Vector3 office = new Vector3(-20f, 0f, 0f);
+            input.Scroll = 3f;
+
+            for (int index = 0; index < 30; index++)
+            {
+                input.Mouse = MouseOver(office);
+                rig.Tick(0.1f);
+            }
+
+            Assert.Less(rig.Target.x, Floor.min.x, "the target left the framed area towards the pointed spot");
+            Assert.GreaterOrEqual(rig.Target.x, hall.min.x);
+        }
+
+        [Test]
+        public void ALeftDragKeepsTheGrabbedFloorPointUnderTheCursor()
+        {
+            RenderToFixedPixels();
+            rig.Frame(Floor);
+            Vector3 grabbed = new Vector3(4f, 0f, 2f);
+            input.LeftHeld = true;
+            input.Mouse = MouseOver(grabbed);
+            rig.Tick(0.1f);
+            Vector3 start = rig.Target;
+            Vector2 dragTo = input.Mouse + new Vector2(-60f, 25f);
+            input.Mouse = dragTo;
+
+            rig.Tick(0.1f);
+
+            Vector3 viewport = rig.ViewCamera.WorldToViewportPoint(grabbed);
+            Assert.AreEqual(dragTo.x / rig.ViewCamera.pixelWidth, viewport.x, 1e-3f, "the grabbed spot followed the cursor horizontally");
+            Assert.AreEqual(dragTo.y / rig.ViewCamera.pixelHeight, viewport.y, 1e-3f, "the grabbed spot followed the cursor vertically");
+            Assert.AreNotEqual(start, rig.Target);
+            Assert.AreEqual(0f, rig.IdleSeconds);
+        }
+
+        [Test]
+        public void TheFirstFrameOfALeftDragOnlyStartsThePan()
+        {
+            RenderToFixedPixels();
+            rig.Frame(Floor);
+            Vector3 framed = rig.Target;
+            input.LeftHeld = true;
+            input.Mouse = new Vector2(100f, 100f);
+
+            rig.Tick(1f);
+
+            Assert.IsTrue(rig.Panning);
+            Assert.AreEqual(framed, rig.Target);
+            Assert.AreEqual(1f, rig.IdleSeconds, 1e-4f, "starting a pan moves nothing yet");
+        }
+
+        [Test]
+        public void APanNeverLeavesTheReachableBounds()
+        {
+            RenderToFixedPixels();
+            rig.Frame(Floor);
+            input.LeftHeld = true;
+            input.Mouse = new Vector2(200f, 100f);
+            rig.Tick(0.1f);
+
+            for (int index = 0; index < 30; index++)
+            {
+                input.Mouse += new Vector2(150f, 0f);
+                rig.Tick(0.1f);
+            }
+
+            Assert.That(rig.Target.x, Is.InRange(Floor.min.x, Floor.max.x));
+            Assert.That(rig.Target.z, Is.InRange(Floor.min.z, Floor.max.z));
+        }
+
+        [Test]
+        public void ReleasingOrLosingTheMouseEndsThePan()
+        {
+            RenderToFixedPixels();
+            rig.Frame(Floor);
+            input.LeftHeld = true;
+            input.Mouse = new Vector2(200f, 100f);
+            rig.Tick(0.1f);
+            input.HasMouse = false;
+            rig.Tick(0.1f);
+            Assert.IsFalse(rig.Panning);
+
+            input.HasMouse = true;
+            input.LeftHeld = false;
+            rig.Tick(0.1f);
+
+            Assert.IsFalse(rig.Panning);
+        }
+
+        [Test]
+        public void StoppingTheRenderingEndsAnActivePan()
+        {
+            rig.Frame(Floor);
+            input.LeftHeld = true;
+            rig.Tick(0.1f);
+            Assert.IsTrue(rig.Panning);
+
+            rig.SetRendering(false);
+
+            Assert.IsFalse(rig.Panning);
+        }
+
+        [Test]
+        public void ZoomingOutFromACornerNeverLeavesTheFloorFootprint()
+        {
+            RenderToFixedPixels();
+            rig.Frame(Floor);
+            input.Mouse = Vector2.zero;
+            input.Scroll = -3f;
+
+            for (int index = 0; index < 20; index++)
+            {
+                rig.Tick(0.1f);
+            }
+
+            Assert.That(rig.Target.x, Is.InRange(Floor.min.x, Floor.max.x));
+            Assert.That(rig.Target.z, Is.InRange(Floor.min.z, Floor.max.z));
         }
 
         [Test]
@@ -223,21 +398,21 @@ namespace Factory.Tests.Choreography
         }
 
         [Test]
-        public void ADragNeverOrbitsBeyondTheYawAndPitchLimits()
+        public void ADragOrbitsAllTheWayRoundButNeverBeyondThePitchLimits()
         {
             rig.Frame(Floor);
             input.RightHeld = true;
             input.Mouse = new Vector2(0f, 0f);
             rig.Tick(0.1f);
-            input.Mouse = new Vector2(100000f, 100000f);
+            input.Mouse = new Vector2(360f / DragYawPerPixel, 100000f);
             rig.Tick(0.1f);
-            Assert.AreEqual(CameraMath.MaxYaw, rig.Yaw, 1e-4f);
+            Assert.AreEqual(CameraMath.DefaultYaw, rig.Yaw, 1e-3f, "a full turn comes back to the start");
             Assert.AreEqual(CameraMath.MinPitch, rig.Pitch, 1e-4f);
 
-            input.Mouse = new Vector2(-100000f, -100000f);
+            input.Mouse = new Vector2(360f / DragYawPerPixel - 180f / DragYawPerPixel, -100000f);
             rig.Tick(0.1f);
 
-            Assert.AreEqual(-CameraMath.MaxYaw, rig.Yaw, 1e-4f);
+            Assert.AreEqual(CameraMath.WrapYaw(CameraMath.DefaultYaw - 180f), rig.Yaw, 1e-3f, "half a turn views the floor from behind");
             Assert.AreEqual(CameraMath.MaxPitch, rig.Pitch, 1e-4f);
         }
 
@@ -260,6 +435,7 @@ namespace Factory.Tests.Choreography
             Assert.AreEqual(CameraMath.DefaultYaw, rig.Yaw);
             Assert.AreEqual(CameraMath.DefaultPitch, rig.Pitch);
             Assert.AreEqual(1f, rig.Zoom);
+            Assert.AreEqual(new Vector3(Floor.center.x, 0f, Floor.center.z), rig.Target);
             Assert.AreEqual(0f, rig.IdleSeconds);
         }
 

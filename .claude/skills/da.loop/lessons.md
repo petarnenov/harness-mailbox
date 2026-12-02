@@ -84,6 +84,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-02 | `factory-watcher-phase2.md` | HIGH | da.loop@2026-12-02.1 | 7 agents, max parallel 2 | 1 | 0 | spec BLOCK→PASS, code BLOCK on R1 R2 then PASS | 0 | unavailable | see run cost | 1 / 0 / 0 / 0 | 1 |
 | 2026-12-02 | `factory-health-phase1.md` | MEDIUM | da.loop@2026-12-02.1 | 4 agents, max parallel 2 | 1 | 0 | review PASS, should-fix F1 fixed | 0 | unavailable | see run cost | 1 / 0 / 0 / 0 | 1 |
 | 2026-12-02 | `factory-unity-3d.md` | HIGH | da.loop@2026-12-02.1 | 14 agents, max parallel 3 | 3 | 0 | G1 spec PASS; code BLOCK on F1 then PASS | 0 | unavailable | unavailable | 1 / 1 / 0 / 0 | 4 |
+| 2026-12-02 | `factory-camera-boss-kick.md` | MEDIUM | da.loop@2026-12-02.3 | 6,maxparallel2inclroot | 0 | 0 | 1 resolved | 0 | ≥195.4k | 5530s | 0 / 0 / 0 / 0 | 2 |
 
 ## Lessons
 

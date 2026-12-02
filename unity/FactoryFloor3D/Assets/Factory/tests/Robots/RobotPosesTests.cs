@@ -165,5 +165,53 @@ namespace Factory.Tests.Robots
             Assert.AreEqual(RobotJoint.AnkleR, RobotJoints.Leg(RobotSide.Right).Ankle);
             Assert.AreEqual(Enum.GetValues(typeof(RobotJoint)).Length, RobotJoints.Count);
         }
+
+        static float ShinForward(RobotPose pose, RobotJoint hip)
+        {
+            return (pose.Get(hip) * Vector3.down).z;
+        }
+
+        [Test]
+        public void SitPutsTheHipsOnTheSeatWithThighsLevelAndShinsDown()
+        {
+            RobotPose pose = RobotPoses.Sit(1.3f);
+
+            Assert.AreEqual(RobotPoses.SeatedPelvisOffset, pose.PelvisOffset);
+            Assert.AreEqual(90f, Angle(pose, RobotJoint.HipL), 0.5f);
+            Assert.AreEqual(90f, Angle(pose, RobotJoint.HipR), 0.5f);
+            Assert.AreEqual(90f, Angle(pose, RobotJoint.KneeL), 0.5f);
+            Assert.AreEqual(90f, Angle(pose, RobotJoint.KneeR), 0.5f);
+            Assert.Greater(ShinForward(pose, RobotJoint.HipL), 0.99f, "the thighs point forward");
+        }
+
+        [Test]
+        public void SitRubHandsStaysSeatedAndRubsTheHandsAgainstEachOther()
+        {
+            RobotPose still = RobotPoses.SitRubHands(0f);
+            RobotPose rubbing = RobotPoses.SitRubHands(1f / 16f);
+
+            Assert.AreEqual(RobotPoses.SeatedPelvisOffset, rubbing.PelvisOffset);
+            Assert.Greater(Quaternion.Angle(still.Get(RobotJoint.ShoulderL), rubbing.Get(RobotJoint.ShoulderL)), 4f);
+            Assert.Greater(Quaternion.Angle(still.Get(RobotJoint.ShoulderR), rubbing.Get(RobotJoint.ShoulderR)), 4f);
+            Assert.Greater(Angle(rubbing, RobotJoint.ElbowL), 95f, "the forearms are raised in front of the chest");
+        }
+
+        [Test]
+        public void KickWindsTheRightLegBackThenSwingsItThroughAndSettles()
+        {
+            Assert.Less(ShinForward(RobotPoses.Kick(0.35f), RobotJoint.HipR), -0.4f, "wind-up: the leg is behind");
+            Assert.Greater(ShinForward(RobotPoses.Kick(RobotPoses.KickContactSeconds), RobotJoint.HipR), 0.8f, "contact: the leg swings high forward");
+            Assert.AreEqual(0f, ShinForward(RobotPoses.Kick(1.2f), RobotJoint.HipR), 0.05f, "settled");
+            Assert.AreEqual(0f, ShinForward(RobotPoses.Kick(RobotPoses.KickContactSeconds), RobotJoint.HipL), 0.05f, "the standing leg stays down");
+        }
+
+        [Test]
+        public void KickedJoltsTheHipsForwardAndSettlesBack()
+        {
+            Assert.AreEqual(0.15f, RobotPoses.Kicked(0.15f).PelvisOffset.z, 1e-4f);
+            Assert.Greater(RobotPoses.Kicked(0.15f).PelvisOffset.y, 0.05f);
+            Assert.Greater(Angle(RobotPoses.Kicked(0.15f), RobotJoint.ShoulderL), 90f, "the arms fly up");
+            Assert.AreEqual(Vector3.zero, RobotPoses.Kicked(1.5f).PelvisOffset);
+        }
     }
 }

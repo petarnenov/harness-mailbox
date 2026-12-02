@@ -20,6 +20,12 @@ namespace Factory.Choreography
         float speed = 1f;
         bool running = true;
         string poseKey = string.Empty;
+        Func<float, RobotPose> currentPose;
+        string restKey = IdleKey;
+        Func<float, RobotPose> restPose;
+        float briefSecondsLeft;
+        string afterBriefKey = string.Empty;
+        Func<float, RobotPose> afterBriefPose;
 
         RobotActor(RobotRig rig, RobotMotor motor, Vector3 home, Quaternion homeRotation)
         {
@@ -28,6 +34,7 @@ namespace Factory.Choreography
             Home = home;
             HomeRotation = homeRotation;
             idleOffset = Mathf.Abs(home.x * 0.37f + home.z * 0.73f) % 7f;
+            restPose = time => RobotPoses.Idle(time + idleOffset);
         }
 
         public Vector3 Home { get; }
@@ -36,6 +43,9 @@ namespace Factory.Choreography
         public Transform Root => rig.Root;
         public Transform CarryAnchor => rig.CarryAnchor;
         public bool IsMoving => motor.IsMoving;
+        /// <summary>Key of the pose the robot holds while standing still.</summary>
+        public string PoseKey => poseKey;
+        public bool InBriefPose => briefSecondsLeft > 0f;
 
         public static RobotActor Create(RobotRole role, Transform parent, Vector3 position, float yawDegrees, string detail)
         {
@@ -101,20 +111,67 @@ namespace Factory.Choreography
             motor.IsCarrying = carrying;
         }
 
-        /// <summary>Holds the pose while standing; the same key keeps the running animation instead of restarting it.</summary>
+        /// <summary>
+        /// Holds the pose while standing; the same key keeps the running animation instead of restarting it.
+        /// During a brief pose the new pose is kept for when the brief one ends.
+        /// </summary>
         public void Stand(string key, Func<float, RobotPose> pose)
         {
-            if (key == poseKey)
+            if (InBriefPose)
             {
+                afterBriefKey = key;
+                afterBriefPose = pose;
                 return;
             }
+            Apply(key, pose);
+        }
+
+        /// <summary>The robot's resting pose; the default is standing idle.</summary>
+        public void StandIdle()
+        {
+            Stand(restKey, restPose);
+        }
+
+        /// <summary>Replaces the resting pose that StandIdle uses, and takes it at once when the robot is resting.</summary>
+        public void SetRestPose(string key, Func<float, RobotPose> pose)
+        {
+            bool resting = poseKey == restKey;
+            restKey = key;
+            restPose = pose;
+            if (resting)
+            {
+                StandIdle();
+            }
+        }
+
+        /// <summary>Plays a pose for a number of choreography seconds, then returns to the pose held before (or set meanwhile).</summary>
+        public void StandBriefly(string key, Func<float, RobotPose> pose, float seconds)
+        {
+            if (!InBriefPose)
+            {
+                afterBriefKey = poseKey;
+                afterBriefPose = currentPose;
+            }
+            briefSecondsLeft = Mathf.Max(1e-4f, seconds);
             poseKey = key;
+            currentPose = pose;
             motor.SetStationaryPose(pose);
         }
 
-        public void StandIdle()
+        /// <summary>Ends a brief pose at once and returns to the pose it interrupted.</summary>
+        public void EndBriefPose()
         {
-            Stand(IdleKey, time => RobotPoses.Idle(time + idleOffset));
+            if (!InBriefPose)
+            {
+                return;
+            }
+            FinishBriefPose();
+        }
+
+        void FinishBriefPose()
+        {
+            briefSecondsLeft = 0f;
+            Apply(afterBriefKey, afterBriefPose);
         }
 
         public void StandWork(RobotStation station)
@@ -151,15 +208,38 @@ namespace Factory.Choreography
             ApplyClock();
         }
 
-        /// <summary>Turns a standing robot toward its facing target; choreography seconds.</summary>
+        /// <summary>Counts down a brief pose and turns a standing robot toward its facing target; choreography seconds.</summary>
         public void Tick(float deltaSeconds)
         {
-            if (deltaSeconds <= 0f || !hasFacing || motor.IsMoving)
+            if (deltaSeconds <= 0f)
+            {
+                return;
+            }
+            if (InBriefPose)
+            {
+                briefSecondsLeft -= deltaSeconds;
+                if (briefSecondsLeft <= 0f)
+                {
+                    FinishBriefPose();
+                }
+            }
+            if (!hasFacing || motor.IsMoving)
             {
                 return;
             }
             float blend = 1f - Mathf.Exp(-RobotMotor.TurnRate * deltaSeconds);
             rig.Root.rotation = Quaternion.Slerp(rig.Root.rotation, facing, blend);
+        }
+
+        void Apply(string key, Func<float, RobotPose> pose)
+        {
+            if (key == poseKey)
+            {
+                return;
+            }
+            poseKey = key;
+            currentPose = pose;
+            motor.SetStationaryPose(pose);
         }
 
         void HandleArrived()

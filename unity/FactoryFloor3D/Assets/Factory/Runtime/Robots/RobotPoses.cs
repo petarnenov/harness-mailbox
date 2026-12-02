@@ -122,6 +122,76 @@ namespace Factory.Robots
             return pose;
         }
 
+        /// <summary>Seconds into Kick at which the swinging foot meets the target.</summary>
+        public const float KickContactSeconds = 0.5f;
+        /// <summary>Drop and backward shift of the pelvis that puts a seated robot's hips on a seat 0.45 m high.</summary>
+        public static readonly Vector3 SeatedPelvisOffset = new Vector3(0f, -0.40f, -0.40f);
+
+        /// <summary>Leaning back in an armchair: thighs level, shins down, forearms on the armrests, breathing.</summary>
+        public static RobotPose Sit(float time)
+        {
+            var pose = Idle(time);
+            float breath = Mathf.Sin(time * Tau / 3.6f);
+            pose.PelvisOffset = SeatedPelvisOffset;
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(-8f + 1.5f * breath, 0f, 0f));
+            SetBothArms(pose, 25f, 22f, 70f);
+            SetBothLegs(pose, 90f, 90f, 0f);
+            return pose;
+        }
+
+        /// <summary>Seated and pleased: hands rubbing together in front of the chest, head tilting, a small bounce.</summary>
+        public static RobotPose SitRubHands(float time)
+        {
+            RobotPose pose = Sit(time);
+            float rub = Mathf.Sin(time * Tau * 4f);
+            float bounce = Mathf.Abs(Mathf.Sin(time * Tau * 1.2f));
+            pose.TorsoOffset = new Vector3(0f, 0.015f * bounce, 0f);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(4f, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(-6f, 0f, 12f * Mathf.Sin(time * Tau * 0.8f)));
+            pose.Set(RobotJoint.Antenna, Quaternion.Euler(0f, 0f, 12f * Mathf.Sin(time * Tau * 3f)));
+            SetArm(pose, RobotSide.Left, 48f + 6f * rub, -18f, 100f, 10f * rub);
+            SetArm(pose, RobotSide.Right, 48f - 6f * rub, -18f, 100f, -10f * rub);
+            SetBothGrips(pose, 5f);
+            return pose;
+        }
+
+        /// <summary>A footballer's kick with the right leg: wind-up back, swing through at KickContactSeconds, settle.</summary>
+        public static RobotPose Kick(float time)
+        {
+            var pose = new RobotPose();
+            float windUp = Mathf.SmoothStep(0f, 1f, time / 0.35f);
+            float swing = Mathf.SmoothStep(0f, 1f, (time - 0.35f) / (KickContactSeconds - 0.35f));
+            float settle = Mathf.SmoothStep(0f, 1f, (time - 0.7f) / 0.3f);
+            float hip = Mathf.Lerp(Mathf.Lerp(0f, -35f, windUp), 75f, swing) * (1f - settle);
+            float knee = Mathf.Lerp(Mathf.Lerp(KneeStanceDegrees, 75f, windUp), 8f, swing) * (1f - settle) + KneeStanceDegrees * settle;
+            float effort = windUp * (1f - settle);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(-10f * swing * (1f - settle) + 6f * windUp * (1f - swing), 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(10f * effort, 0f, 0f));
+            SetArm(pose, RobotSide.Left, 40f * effort, 50f * effort, 20f);
+            SetArm(pose, RobotSide.Right, -30f * effort, 35f * effort, 20f);
+            SetBothGrips(pose, 0f);
+            SetLeg(pose, RobotSide.Right, hip, knee, 10f * swing * (1f - settle));
+            SetLeg(pose, RobotSide.Left, 0f, KneeStanceDegrees + 12f * effort, 0f);
+            return pose;
+        }
+
+        /// <summary>Kicked from behind: hips jolt forward and up, back arches, arms fly up, then it settles.</summary>
+        public static RobotPose Kicked(float time)
+        {
+            var pose = new RobotPose();
+            float jolt = time < 0.15f ? time / 0.15f : Mathf.Clamp01(1f - (time - 0.15f) / 1.05f);
+            float flail = Mathf.Sin(time * Tau * 5f);
+            pose.PelvisOffset = new Vector3(0f, 0.10f * jolt, 0.15f * jolt);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(-15f * jolt, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(-20f * jolt, 0f, 0f));
+            pose.Set(RobotJoint.Antenna, Quaternion.Euler(0f, 0f, 25f * flail * jolt));
+            SetArm(pose, RobotSide.Left, (120f + 20f * flail) * jolt, 30f * jolt, 20f);
+            SetArm(pose, RobotSide.Right, (120f - 20f * flail) * jolt, 30f * jolt, 20f);
+            SetBothGrips(pose, 30f * jolt);
+            SetBothLegs(pose, 0f, KneeStanceDegrees + 20f * jolt, 0f);
+            return pose;
+        }
+
         public static RobotPose Work(float time, RobotStation station)
         {
             switch (station)

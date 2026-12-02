@@ -205,5 +205,84 @@ namespace Factory.Tests.Robots
             Assert.IsNotNull(actor.CarryAnchor);
             Assert.IsTrue(motor.IsCarrying);
         }
+
+        [Test]
+        public void ARestPoseReplacesIdleAndIsTakenAtOnceByARestingRobot()
+        {
+            actor.SetRestPose("seated", RobotPoses.Sit);
+            Assert.AreEqual("seated", actor.PoseKey);
+
+            actor.Stand("rage", RobotPoses.Rage);
+            actor.StandIdle();
+
+            Assert.AreEqual("seated", actor.PoseKey);
+        }
+
+        [Test]
+        public void ANewRestPoseWaitsWhileTheRobotIsBusyWithAnotherPose()
+        {
+            actor.Stand("rage", RobotPoses.Rage);
+
+            actor.SetRestPose("seated", RobotPoses.Sit);
+
+            Assert.AreEqual("rage", actor.PoseKey);
+        }
+
+        [Test]
+        public void ABriefPoseEndsAfterItsSecondsAndReturnsToTheEarlierPose()
+        {
+            actor.StandWork(RobotStation.Implementation);
+            string working = actor.PoseKey;
+
+            actor.StandBriefly("kicked", RobotPoses.Kicked, 1f);
+            Assert.IsTrue(actor.InBriefPose);
+            Assert.AreEqual("kicked", actor.PoseKey);
+
+            actor.Tick(0.6f);
+            Assert.AreEqual("kicked", actor.PoseKey);
+            actor.Tick(0.5f);
+
+            Assert.IsFalse(actor.InBriefPose);
+            Assert.AreEqual(working, actor.PoseKey);
+        }
+
+        [Test]
+        public void APoseGivenDuringABriefPoseIsTheOneItReturnsTo()
+        {
+            actor.StandBriefly("kicked", RobotPoses.Kicked, 1f);
+
+            actor.Stand("rage", RobotPoses.Rage);
+            Assert.AreEqual("kicked", actor.PoseKey, "the brief pose keeps playing");
+
+            actor.EndBriefPose();
+            Assert.AreEqual("rage", actor.PoseKey);
+        }
+
+        [Test]
+        public void ARepeatedBriefPoseRestartsItsTimeButKeepsTheOriginalReturnPose()
+        {
+            actor.StandBriefly("kicked", RobotPoses.Kicked, 1f);
+            actor.Tick(0.8f);
+            actor.StandBriefly("kicked", RobotPoses.Kicked, 1f);
+            actor.Tick(0.8f);
+            Assert.IsTrue(actor.InBriefPose);
+
+            actor.Tick(0.3f);
+
+            Assert.AreEqual("idle", actor.PoseKey);
+        }
+
+        [Test]
+        public void EndingWithoutABriefPoseOrTickingNoTimeChangesNothing()
+        {
+            actor.Stand("rage", RobotPoses.Rage);
+            actor.EndBriefPose();
+            Assert.AreEqual("rage", actor.PoseKey);
+
+            actor.StandBriefly("kicked", RobotPoses.Kicked, 0.5f);
+            actor.Tick(0f);
+
+            Assert.IsTrue(actor.InBriefPose);
+        }
     }
 }

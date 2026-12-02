@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace Factory.Floor
 {
-    /// <summary>The OFFICE booth west of the belt start: glass walls, desk and money box.</summary>
+    /// <summary>The OFFICE booth west of the belt start: glass walls, desk, money box and the owner's big armchair.</summary>
     internal static class OfficeBuilder
     {
         const float CentreX = -5.5f;
@@ -12,6 +12,17 @@ namespace Factory.Floor
         const float WallHeight = 2.2f;
         const float WallThickness = 0.04f;
         const float DoorWidth = 0.9f;
+        /// <summary>Booth-local Z where the owner's feet rest in front of the armchair.</summary>
+        const float DeskStandZ = 0.05f;
+        const float ChairZ = -0.33f;
+        const float ChairWidth = 0.9f;
+        const float SeatHeight = 0.44f;
+        const float SeatDepth = 0.6f;
+        const float BackZ = ChairZ - SeatDepth * 0.5f - 0.08f;
+        /// <summary>Booth-local Z of the walkway between the armchair back and the front wall.</summary>
+        const float WalkwayZ = -0.86f;
+        const float AisleX = 0.8f;
+        const float DoorwayX = 0.25f;
 
         public static OfficeAnchors Build(LaneContext lane)
         {
@@ -22,13 +33,23 @@ namespace Factory.Floor
 
             BuildShell(booth, materials);
             Vector3 moneyBox = BuildDesk(booth, materials, lane);
+            Transform armchair = BuildArmchair(booth, materials);
             Labels.Create(booth, "OfficeLabel", "OFFICE", new Vector3(0f, 2.0f, -SizeZ * 0.5f - 0.05f), 0.05f, Color.white);
 
             return new OfficeAnchors
             {
                 Booth = booth,
                 Entrance = lane.Anchor(CentreX, CentreZ - SizeZ * 0.5f - 0.6f, 0f),
-                Desk = lane.Anchor(CentreX, CentreZ - 0.2f, 0f),
+                Desk = lane.Anchor(CentreX, CentreZ + DeskStandZ, 0f),
+                Armchair = armchair,
+                DeskToEntrance = new[]
+                {
+                    lane.Point(CentreX + AisleX, 0f, CentreZ + DeskStandZ),
+                    lane.Point(CentreX + AisleX, 0f, CentreZ + WalkwayZ),
+                    lane.Point(CentreX + DoorwayX, 0f, CentreZ + WalkwayZ),
+                    lane.Point(CentreX + DoorwayX, 0f, CentreZ - SizeZ * 0.5f - 0.2f),
+                    lane.Point(CentreX, 0f, CentreZ - SizeZ * 0.5f - 0.6f)
+                },
                 MoneyBox = moneyBox
             };
         }
@@ -74,6 +95,25 @@ namespace Factory.Floor
             Labels.Create(booth, "MoneySign", "$", boxLocal + new Vector3(0f, 0f, -0.14f), 0.03f, Color.white);
 
             return lane.Point(CentreX + boxLocal.x, boxLocal.y, CentreZ + boxLocal.z);
+        }
+
+        static Transform BuildArmchair(Transform booth, FloorMaterials materials)
+        {
+            Transform chair = new GameObject("Armchair").transform;
+            chair.SetParent(booth, false);
+            chair.localPosition = new Vector3(0f, 0f, ChairZ);
+            Material leather = materials.CreateLit("ArmchairLeather", new Color(0.42f, 0.11f, 0.07f), 0f, 0.55f);
+            float backOffset = BackZ - ChairZ;
+
+            Shapes.Box(chair, "ChairBase", new Vector3(0f, 0.14f, 0f), new Vector3(ChairWidth - 0.1f, 0.28f, SeatDepth - 0.05f), materials.DarkMetal);
+            Shapes.Box(chair, "SeatCushion", new Vector3(0f, SeatHeight - 0.08f, 0.02f), new Vector3(ChairWidth, 0.16f, SeatDepth), leather);
+            Shapes.Box(chair, "Backrest", new Vector3(0f, 0.82f, backOffset), new Vector3(ChairWidth, 0.95f, 0.16f), leather);
+            Shapes.Box(chair, "HeadCushion", new Vector3(0f, 1.24f, backOffset + 0.04f), new Vector3(ChairWidth - 0.2f, 0.2f, 0.14f), leather);
+            foreach (int sign in new[] { -1, 1 })
+            {
+                Shapes.Box(chair, "Armrest", new Vector3(sign * (ChairWidth * 0.5f + 0.06f), 0.56f, 0f), new Vector3(0.14f, 0.42f, SeatDepth + 0.04f), leather);
+            }
+            return chair;
         }
 
         static void AddGlass(Transform booth, FloorMaterials materials, string name, Vector3 centre, Vector3 size)

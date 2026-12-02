@@ -7,6 +7,7 @@ namespace Factory.Choreography
     {
         bool TryGetMouse(out Vector2 position);
         bool RightButtonHeld();
+        bool LeftButtonHeld();
 
         /// <summary>Wheel notches since the last frame; positive scrolls up.</summary>
         float ScrollY();
@@ -32,6 +33,11 @@ namespace Factory.Choreography
         public static bool RightButtonHeld()
         {
             return Source.RightButtonHeld();
+        }
+
+        public static bool LeftButtonHeld()
+        {
+            return Source.LeftButtonHeld();
         }
 
         /// <summary>Wheel notches since the last frame; positive scrolls up.</summary>
@@ -64,6 +70,18 @@ namespace Factory.Choreography
 #elif ENABLE_INPUT_SYSTEM
                 UnityEngine.InputSystem.Mouse mouse = UnityEngine.InputSystem.Mouse.current;
                 return mouse != null && mouse.rightButton.isPressed;
+#else
+                return false;
+#endif
+            }
+
+            public bool LeftButtonHeld()
+            {
+#if ENABLE_LEGACY_INPUT_MANAGER
+                return Input.GetMouseButton(0);
+#elif ENABLE_INPUT_SYSTEM
+                UnityEngine.InputSystem.Mouse mouse = UnityEngine.InputSystem.Mouse.current;
+                return mouse != null && mouse.leftButton.isPressed;
 #else
                 return false;
 #endif

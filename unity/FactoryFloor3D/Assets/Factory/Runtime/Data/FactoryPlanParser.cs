@@ -33,7 +33,8 @@ namespace Factory.Data
             if (sessionId == null || project == null) return null;
             string name = MiniJson.Text(MiniJson.Field(item, "session_name")) ?? sessionId;
             bool hasIncident = MiniJson.Field(item, "incidents") is List<object> incidents && incidents.Count > 0;
-            return new FactoryLane(sessionId, project, name, ParseLastStatus(MiniJson.Field(item, "last_status")), hasIncident);
+            bool unresponsive = MiniJson.Field(item, "unresponsive") as bool? == true;
+            return new FactoryLane(sessionId, project, name, ParseLastStatus(MiniJson.Field(item, "last_status")), hasIncident, unresponsive);
         }
 
         public static FactoryLastStatus ParseLastStatus(object value)

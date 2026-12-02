@@ -69,6 +69,10 @@ namespace Factory.Floor
         public FloorAnchor Entrance { get; internal set; }
         /// <summary>Behind the desk inside the booth, facing it.</summary>
         public FloorAnchor Desk { get; internal set; }
+        /// <summary>The big armchair behind the desk that the office owner sits in.</summary>
+        public Transform Armchair { get; internal set; }
+        /// <summary>World waypoints from the desk round the armchair and out of the door to the entrance (entrance last).</summary>
+        public Vector3[] DeskToEntrance { get; internal set; }
         public Vector3 MoneyBox { get; internal set; }
     }
 

@@ -57,6 +57,7 @@ namespace Factory.Tests.Choreography
         public void WithoutAMouseButtonOrWheelTheInputReadsAsIdle()
         {
             Assert.IsFalse(FactoryInput.RightButtonHeld());
+            Assert.IsFalse(FactoryInput.LeftButtonHeld());
             Assert.AreEqual(0f, FactoryInput.ScrollY());
         }
     }

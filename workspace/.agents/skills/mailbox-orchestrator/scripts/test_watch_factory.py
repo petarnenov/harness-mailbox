@@ -1339,7 +1339,7 @@ class CommandLineTest(WatchCase):
     def test_a_root_that_is_not_a_directory_ends_with_the_mailbox_line(self):
         outcome = self.invoke('scan', '--root', str(self.root / 'missing'), root=False)
         self.assert_fixed_failure(outcome, wf.MAILBOX_LINE)
-        with mock.patch.object(Path, 'resolve', side_effect=RuntimeError(RAW_TEXT)):
+        with mock.patch.object(wf, 'MAILBOX', self.root), mock.patch.object(Path, 'resolve', side_effect=RuntimeError(RAW_TEXT)):
             self.assert_fixed_failure(self.invoke('scan', root=False, services=self.services), wf.NO_REGISTRY_LINE)
             self.assert_fixed_failure(self.invoke('scan', '--root', str(self.root), root=False), wf.MAILBOX_LINE)
 

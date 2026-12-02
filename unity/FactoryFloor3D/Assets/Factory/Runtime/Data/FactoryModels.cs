@@ -21,14 +21,17 @@ namespace Factory.Data
         public readonly string Name;
         public readonly FactoryLastStatus LastStatus;
         public readonly bool HasIncident;
+        /// <summary>The lane has an open worker_unresponsive incident: the office owner comes to kick its worker.</summary>
+        public readonly bool Unresponsive;
 
-        public FactoryLane(string sessionId, string project, string name, FactoryLastStatus lastStatus, bool hasIncident)
+        public FactoryLane(string sessionId, string project, string name, FactoryLastStatus lastStatus, bool hasIncident, bool unresponsive = false)
         {
             SessionId = sessionId;
             Project = project;
             Name = name;
             LastStatus = lastStatus;
             HasIncident = hasIncident;
+            Unresponsive = unresponsive;
         }
     }
 
