@@ -1200,6 +1200,12 @@ def factory_for(root, mode):
     return build_factory(dashboard, root, read_json, mode, dashboard['factory_health']['incidents']['open'])
 
 
+def governance_for(root, mode):
+    """The governance projection (orchestrator decisions and dispatch gate audit) of the mailbox at root."""
+    from governance import build_governance  # lazy: dispatch_gate imports server and must not load it
+    return build_governance(root, mode, read_json)
+
+
 def mode_root(mode):
     return ROOT / 'demo' if mode == 'demo' else Path(os.environ.get('MAILBOX_ROOT', '/data'))
 
@@ -1248,6 +1254,10 @@ class Handler(BaseHTTPRequestHandler):
         mode = parse_mode(query)
         return json.dumps(factory_for(mode_root(mode), mode), allow_nan=False).encode()
 
+    def governance_payload(self, query):
+        mode = parse_mode(query)
+        return json.dumps(governance_for(mode_root(mode), mode), allow_nan=False).encode()
+
     def reply_dashboard(self, query):
         try:
             payload = self.dashboard_payload(query)
@@ -1280,6 +1290,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(500, {'error': {'code': 'internal_error', 'message': 'Factory data could not be read'}})
         return self.reply(200, payload)
 
+    def reply_governance(self, query):
+        try:
+            payload = self.governance_payload(query)
+        except InvalidRequest as invalid:
+            return self.reply(400, {'error': {'code': 'invalid_request', 'message': str(invalid)}})
+        except Exception as failure:
+            self.log_error('Governance projection failed: %r', failure)
+            return self.reply(500, {'error': {'code': 'internal_error', 'message': 'Governance data could not be read'}})
+        return self.reply(200, payload)
+
     def do_GET(self):
         parsed = urlsplit(self.path)
         if parsed.path == '/healthz':
@@ -1290,7 +1310,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_context(parse_qs(parsed.query))
         if parsed.path == '/api/factory':
             return self.reply_factory(parse_qs(parsed.query))
-        files = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/theme.js': ('theme.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8'), '/factory.js': ('factory.js', 'text/javascript; charset=utf-8'), **VENDORED_SCRIPTS}
+        if parsed.path == '/api/governance':
+            return self.reply_governance(parse_qs(parsed.query))
+        files = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/theme.js': ('theme.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8'), '/factory.js': ('factory.js', 'text/javascript; charset=utf-8'), '/governance.js': ('governance.js', 'text/javascript; charset=utf-8'), **VENDORED_SCRIPTS}
         if parsed.path in files:
             filename, mime = files[parsed.path]
             return self.reply(200, (ROOT / 'static' / filename).read_bytes(), mime)

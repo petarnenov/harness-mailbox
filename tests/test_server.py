@@ -1232,13 +1232,13 @@ class FactoryApiTests(Fixture):
         self.assertEqual((200, b'// factory'), (status, body))
         self.assert_security_headers(headers, 'text/javascript; charset=utf-8')
 
-    def test_index_lists_seven_tabs_and_the_factory_panel(self):
+    def test_index_lists_eight_tabs_and_the_factory_panel(self):
         status, body, headers = self.get('/')
         page = body.decode('utf-8')
         self.assertEqual(200, status)
         self.assert_security_headers(headers, 'text/html; charset=utf-8')
         tab_ids = [chunk.split('"')[0] for chunk in page.split('<a id="tab-')[1:]]
-        self.assertEqual(['overview', 'dependencies', 'tasks', 'estimates', 'sources', 'factory', 'health'], tab_ids)
+        self.assertEqual(['overview', 'dependencies', 'tasks', 'estimates', 'sources', 'factory', 'health', 'governance'], tab_ids)
         self.assertIn('<section id="view-factory" class="page-view" role="tabpanel" aria-labelledby="tab-factory"', page)
         overview_panel = page[page.index('<section id="view-overview"'):page.index('<section id="view-dependencies"')]
         self.assertEqual(1, overview_panel.count('id="factory-health-banner"'))
