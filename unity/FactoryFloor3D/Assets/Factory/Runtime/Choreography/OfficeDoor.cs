@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Factory.Floor;
 using UnityEngine;
@@ -16,6 +17,7 @@ namespace Factory.Choreography
         readonly Vector3[] closed;
         readonly Vector3[] openOffsets;
         readonly Vector3 doorway;
+        float target;
 
         public OfficeDoor(OfficeAnchors office)
         {
@@ -32,10 +34,18 @@ namespace Factory.Choreography
         /// <summary>0 when closed, 1 when fully open.</summary>
         public float Openness { get; private set; }
 
+        /// <summary>Raised when the leaves start sliding open or closed.</summary>
+        public event Action Sliding;
+
         /// <summary>Slides toward open while any of the walkers is within reach of the doorway, toward closed otherwise.</summary>
         public void Tick(float deltaSeconds, IEnumerable<Vector3> walkers)
         {
-            float target = AnyNear(walkers) ? 1f : 0f;
+            float wanted = AnyNear(walkers) ? 1f : 0f;
+            if (wanted != target)
+            {
+                target = wanted;
+                Sliding?.Invoke();
+            }
             Openness = Mathf.MoveTowards(Openness, target, SlideRate * Mathf.Max(0f, deltaSeconds));
             for (int index = 0; index < leaves.Length; index++)
             {

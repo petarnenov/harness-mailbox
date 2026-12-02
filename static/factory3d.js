@@ -12,7 +12,11 @@ const factory3dTexts = {
   replaying: 'Replaying task',
   currentState: 'Current state',
   pauseButton: 'Pause',
-  playButton: 'Play'
+  playButton: 'Play',
+  soundOn: 'Sound on',
+  soundOff: 'Sound off',
+  soundOnIcon: '🔊',
+  soundOffIcon: '🔇'
 };
 const factory3dStatusTexts = {
   'factory.ok': () => factory3dTexts.currentState,
@@ -28,6 +32,7 @@ const factory3dView = {
   opened: false,
   failed: false,
   paused: false,
+  sound: false,
   queued: new Map(),
   sent: new Map()
 };
@@ -81,10 +86,11 @@ function factory3dSendState(method, value) {
 function factory3dSyncEnvironment() {
   factory3dSendState('SetMode', factory3dMode());
   factory3dSendState('SetTheme', factory3dTheme());
+  factory3dSendState('SetSound', factory3dView.sound ? '1' : '0');
 }
 
 function factory3dFlushQueue() {
-  const order = ['SetMode', 'SetTheme', 'SetScope', 'SetSpeed', 'Pause', 'SetShown', 'Replay', 'Refresh'];
+  const order = ['SetMode', 'SetTheme', 'SetScope', 'SetSpeed', 'SetSound', 'Pause', 'SetShown', 'Replay', 'Refresh'];
   const queued = factory3dView.queued;
   order.filter(method => queued.has(method)).forEach(method => factory3dDeliver(method, queued.get(method)));
   queued.clear();
@@ -136,6 +142,34 @@ function factory3dUpdatePauseButton() {
   const button = factory3dElement('factory-pause');
   button.textContent = factory3dView.paused ? factory3dTexts.playButton : factory3dTexts.pauseButton;
   button.disabled = factory3dElement('factory-replay').value === '';
+  factory3dUpdateActionButtons();
+}
+
+function factory3dUpdateActionButtons() {
+  const view = factory3dView;
+  const unavailable = !view.opened || view.failed;
+  const replaying = factory3dElement('factory-replay').value !== '';
+  factory3dElement('factory-call-secretary').disabled = unavailable || replaying;
+  factory3dElement('factory-kick-worker').disabled = unavailable || replaying;
+  factory3dElement('factory-sound').disabled = unavailable;
+}
+
+function factory3dCallSecretary() {
+  factory3dSend('CallSecretary', '');
+}
+
+function factory3dKickWorker() {
+  factory3dSend('KickWorker', '');
+}
+
+function factory3dToggleSound() {
+  const view = factory3dView;
+  view.sound = !view.sound;
+  const button = factory3dElement('factory-sound');
+  button.textContent = view.sound ? factory3dTexts.soundOnIcon : factory3dTexts.soundOffIcon;
+  button.setAttribute('aria-pressed', String(view.sound));
+  button.setAttribute('aria-label', view.sound ? factory3dTexts.soundOn : factory3dTexts.soundOff);
+  factory3dSendState('SetSound', view.sound ? '1' : '0');
 }
 
 function factory3dTogglePause() {
@@ -163,6 +197,9 @@ function factory3dListen() {
   factory3dElement('factory-pause').addEventListener('click', factory3dTogglePause);
   factory3dElement('factory-speed').addEventListener('change', factory3dChooseSpeed);
   factory3dElement('factory-replay').addEventListener('change', factory3dChooseReplay);
+  factory3dElement('factory-call-secretary').addEventListener('click', factory3dCallSecretary);
+  factory3dElement('factory-kick-worker').addEventListener('click', factory3dKickWorker);
+  factory3dElement('factory-sound').addEventListener('click', factory3dToggleSound);
   factory3dElement('theme-toggle').addEventListener('click', factory3dFollowTheme);
 }
 
@@ -173,6 +210,7 @@ function factory3dFail(error) {
   factory3dView.failed = true;
   factory3dView.opening = false;
   factory3dShowStatus(factory3dTexts.startFailed);
+  factory3dUpdateActionButtons();
 }
 
 function factory3dCreateCanvas() {
@@ -240,6 +278,7 @@ async function factory3dOpen() {
   factory3dSend('Refresh', '');
   view.opening = false;
   view.opened = true;
+  factory3dUpdateActionButtons();
 }
 
 // Hooks called by app.js.

@@ -38,6 +38,7 @@ namespace Factory.Data
         public float Speed { get; private set; } = FactorySpeed.Default;
         public string ReplayTaskId { get; private set; } = string.Empty;
         public FactoryScope Scope { get; private set; } = FactoryScope.Open;
+        public bool SoundOn { get; private set; }
 
         public event Action<string> ModeChanged;
         public event Action<string> ThemeChanged;
@@ -47,6 +48,9 @@ namespace Factory.Data
         public event Action<float> SpeedChanged;
         public event Action<string> ReplayRequested;
         public event Action<FactoryScope> ScopeChanged;
+        public event Action<bool> SoundChanged;
+        public event Action SecretaryRequested;
+        public event Action KickRequested;
 
         private void Awake()
         {
@@ -104,6 +108,25 @@ namespace Factory.Data
             if (!FactoryScope.TryParse(json, out FactoryScope scope)) { Ignore("SetScope"); return; }
             Scope = scope;
             ScopeChanged?.Invoke(scope);
+        }
+
+        public void SetSound(string flag)
+        {
+            if (!TryParseFlag(flag, out bool on)) { Ignore("SetSound"); return; }
+            SoundOn = on;
+            SoundChanged?.Invoke(on);
+        }
+
+        /// <summary>The page's "Call secretary" button; the argument is unused.</summary>
+        public void CallSecretary(string unused)
+        {
+            SecretaryRequested?.Invoke();
+        }
+
+        /// <summary>The page's "Kick a worker" button; the argument is unused.</summary>
+        public void KickWorker(string unused)
+        {
+            KickRequested?.Invoke();
         }
 
         /// <summary>Sends {"status":key,"tasks":[{"task_id","title"}]} to the page; a no-op outside WebGL players.</summary>

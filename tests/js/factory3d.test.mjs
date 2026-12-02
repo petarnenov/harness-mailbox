@@ -70,7 +70,7 @@ test('calls before the instance exists are queued and flushed in the fixed order
 
   await open();
 
-  assert.deepEqual(unity.methods().slice(-9), ['SetMode', 'SetTheme', 'SetScope', 'SetSpeed', 'Pause', 'SetShown', 'Replay', 'Refresh', 'Refresh']);
+  assert.deepEqual(unity.methods().slice(-10), ['SetMode', 'SetTheme', 'SetScope', 'SetSpeed', 'SetSound', 'Pause', 'SetShown', 'Replay', 'Refresh', 'Refresh']);
   assert.deepEqual(unity.methods().slice(0, 2), ['SetMode', 'SetTheme']);
   assert.equal(page.eval('factory3dView.queued.size'), 0);
   show(true);
@@ -335,4 +335,100 @@ test('showing the tab twice while the build starts requests one instance', async
 
   assert.equal(page.scripts.length, 1);
   assert.equal(unity.creates.length, 1);
+});
+
+const ACTIONS = ['factory-call-secretary', 'factory-kick-worker'];
+const disabledOf = (page, ids) => ids.map(id => page.element(id).disabled);
+
+test('the action buttons send CallSecretary and KickWorker with an empty value', async () => {
+  const { page, unity, open } = newHost();
+  await open();
+
+  for (const [id, method] of [['factory-call-secretary', 'CallSecretary'], ['factory-kick-worker', 'KickWorker']]) {
+    page.element(id).fire('click');
+    page.element(id).fire('click');
+    assert.deepEqual(unity.calls.slice(-2), [['FactoryBridge', method, ''], ['FactoryBridge', method, '']], id);
+  }
+});
+
+test('the action buttons are disabled until the view opens and during a replay', async () => {
+  const { page, open, report } = newHost();
+  page.eval('factory3dUpdateActionButtons()');
+  assert.deepEqual(disabledOf(page, [...ACTIONS, 'factory-sound']), [true, true, true]);
+
+  await open();
+  assert.deepEqual(disabledOf(page, [...ACTIONS, 'factory-sound']), [false, false, false]);
+
+  report({ status: 'factory.ok', tasks: [{ task_id: 'task-1', title: 'One' }] });
+  const select = page.element('factory-replay');
+  select.value = 'task-1';
+  select.fire('change');
+  assert.deepEqual(disabledOf(page, [...ACTIONS, 'factory-sound']), [true, true, false]);
+});
+
+test('the action buttons are enabled again when Show returns to Current state and after a refill resets it', async () => {
+  const { page, open, report } = newHost();
+  await open();
+  const tasks = [{ task_id: 'task-1', title: 'One' }];
+  report({ status: 'factory.ok', tasks });
+  const select = page.element('factory-replay');
+
+  select.value = 'task-1';
+  select.fire('change');
+  select.value = '';
+  select.fire('change');
+  assert.deepEqual(disabledOf(page, ACTIONS), [false, false]);
+
+  select.value = 'task-1';
+  select.fire('change');
+  assert.deepEqual(disabledOf(page, ACTIONS), [true, true]);
+  report({ status: 'factory.ok', tasks: [] });
+  assert.equal(select.value, '');
+  assert.deepEqual(disabledOf(page, ACTIONS), [false, false]);
+});
+
+test('a failed instance disables the action buttons and the sound button', async () => {
+  const { page, unity, open } = newHost();
+  await open();
+  unity.creates[0].config.errorHandler(RAW_ERROR, 'file.js', 1);
+  assert.deepEqual(disabledOf(page, [...ACTIONS, 'factory-sound']), [true, true, true]);
+
+  const failing = newHost();
+  failing.unity.failure = new Error(RAW_ERROR);
+  await failing.open();
+  assert.deepEqual(disabledOf(failing.page, [...ACTIONS, 'factory-sound']), [true, true, true]);
+});
+
+test('the sound button starts off, toggles icon/aria and sends SetSound', async () => {
+  const { page, unity, open } = newHost();
+  await open();
+  const sound = page.element('factory-sound');
+  assert.equal(unity.calls.filter(call => call[1] === 'SetSound').at(-1)[2], '0');
+
+  sound.fire('click');
+  assert.deepEqual([sound.textContent, sound.attributes.get('aria-pressed'), sound.attributes.get('aria-label')], ['🔊', 'true', 'Sound on']);
+  assert.deepEqual(unity.calls.at(-1), ['FactoryBridge', 'SetSound', '1']);
+  sound.fire('click');
+  assert.deepEqual([sound.textContent, sound.attributes.get('aria-pressed'), sound.attributes.get('aria-label')], ['🔇', 'false', 'Sound off']);
+  assert.deepEqual(unity.calls.at(-1), ['FactoryBridge', 'SetSound', '0']);
+});
+
+test('SetSound is queued and flushed after SetSpeed', async () => {
+  const { page, unity, open } = newHost();
+  page.eval("factory3dSend('SetSpeed', '2')");
+  assert.deepEqual(unity.calls, []);
+
+  await open();
+  const methods = unity.methods();
+  assert.equal(methods.lastIndexOf('SetSound'), methods.indexOf('SetSpeed') + 1);
+  assert.deepEqual(unity.calls.at(methods.lastIndexOf('SetSound')), ['FactoryBridge', 'SetSound', '0']);
+  assert.equal(page.eval('factory3dView.queued.size'), 0);
+});
+
+test('the sound button is enabled after open', async () => {
+  const { page, open } = newHost();
+  page.eval('factory3dUpdateActionButtons()');
+  assert.equal(page.element('factory-sound').disabled, true);
+  await open();
+  assert.equal(page.element('factory-sound').disabled, false);
 });

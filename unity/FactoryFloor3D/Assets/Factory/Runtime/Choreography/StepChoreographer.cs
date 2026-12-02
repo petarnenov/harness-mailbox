@@ -1,4 +1,5 @@
 using System;
+using Factory.Audio;
 using Factory.Core;
 using Factory.Data;
 using Factory.Floor;
@@ -69,7 +70,11 @@ namespace Factory.Choreography
                 box.AttachTo(owner.CarryAnchor);
                 owner.WalkRoute(route, ChoreographyPhases.EnterCarry.Duration, true);
             });
-            timeline.Call(ChoreographyPhases.EnterPlace.Start, () => owner.FaceToward(spot));
+            timeline.Call(ChoreographyPhases.EnterPlace.Start, () =>
+            {
+                owner.FaceToward(spot);
+                job.Scene.Sound.Play(SoundCue.BoxEnter);
+            });
             ReleaseAndRide(timeline, box, () => spot, ChoreographyPhases.EnterPlace, () => owner.SetCarrying(false));
             timeline.Call(ChoreographyPhases.EnterReturn.Start, () => owner.WalkRoute(back, ChoreographyPhases.EnterReturn.Duration, false));
             timeline.Call(StepTiming.StepLength, () =>
@@ -90,7 +95,11 @@ namespace Factory.Choreography
             Vector3[] back = ChoreoRoutes.Back(route, lead.Home);
             Vector3 target = job.Scene.SpotFor(job.LaneIndex, to, job.To.Slot.Value);
 
-            timeline.Call(0f, () => lead.WalkRoute(route, ChoreographyPhases.MoveRide.Duration, false));
+            timeline.Call(0f, () =>
+            {
+                lead.WalkRoute(route, ChoreographyPhases.MoveRide.Duration, false);
+                job.Scene.Sound.Play(SoundCue.BoxMove);
+            });
             RideBox(timeline, box, target, ChoreographyPhases.MoveRide);
             timeline.Call(ChoreographyPhases.MoveRide.End, () =>
             {
@@ -126,6 +135,7 @@ namespace Factory.Choreography
                 owner.Stand("rage", RobotPoses.Rage);
                 gate.SetAlarm(true);
                 marker.Show(job.Scene.MarkerSpot(gate));
+                job.Scene.Sound.Play(SoundCue.Alarm);
             });
             timeline.Call(ChoreographyPhases.RefuseShake.Start, () => inspector.Stand("shake", RobotPoses.RefuseShake));
             timeline.Add(ChoreographyPhases.RefuseRage.Start, ChoreographyPhases.RefuseRage.Duration, marker.Pulse);
@@ -161,6 +171,7 @@ namespace Factory.Choreography
             timeline.Call(0f, () =>
             {
                 ShowCarAt(car, car.Arrive.Position);
+                job.Scene.Sound.Play(SoundCue.CarArrive);
                 robot.WalkRoute(route, ChoreographyPhases.ExitWalk.Duration, true);
             });
             timeline.Add(ChoreographyPhases.ExitCarCome.Start, ChoreographyPhases.ExitCarCome.Duration,
@@ -169,9 +180,14 @@ namespace Factory.Choreography
             ReleaseAndRide(timeline, box, () => car.Car.TransformPoint(CarCargoLocal), ChoreographyPhases.ExitHandoff, () => robot.SetCarrying(false));
             timeline.Call(ChoreographyPhases.ExitHandoff.End, () => box.AttachTo(car.Car, CarCargoLocal));
             timeline.Call(ChoreographyPhases.ExitReturn.Start, () => robot.WalkRoute(back, ChoreographyPhases.ExitReturn.Duration, false));
+            timeline.Call(ChoreographyPhases.ExitCarLeave.Start, () => job.Scene.Sound.Play(SoundCue.CarLeave));
             timeline.Add(ChoreographyPhases.ExitCarLeave.Start, ChoreographyPhases.ExitCarLeave.Duration,
                 progress => MoveCar(car.Car, parked, car.Depart.Position, progress));
-            timeline.Call(ChoreographyPhases.ExitCheer.Start, () => owner.Stand("cheer", RobotPoses.Cheer));
+            timeline.Call(ChoreographyPhases.ExitCheer.Start, () =>
+            {
+                owner.Stand("cheer", RobotPoses.Cheer);
+                job.Scene.Sound.Play(SoundCue.Cheer);
+            });
             job.Scene.GreenMoney.Schedule(timeline, ChoreographyPhases.ExitMoney, job.Scene.MoneyBox, false);
             timeline.Call(ChoreographyPhases.ExitCheer.End, owner.StandIdle);
             timeline.Call(StepTiming.StepLength, () =>

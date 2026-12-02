@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Factory.Audio;
 using Factory.Data;
 using Factory.Floor;
 using UnityEngine;
@@ -39,6 +40,10 @@ namespace Factory.Choreography
             Walks = BuildWalks(floor, Cast);
             Boss = Cast.OfficeOwner != null ? new BossPatrol(this, Cast.OfficeOwner) : null;
             Door = floor.Office != null ? new OfficeDoor(floor.Office) : null;
+            if (Door != null)
+            {
+                Door.Sliding += () => Sound.Play(SoundCue.Door);
+            }
             Visit = Cast.Secretary != null ? new SecretaryVisit(this, Cast.OfficeOwner, Cast.Secretary) : null;
         }
 
@@ -67,6 +72,8 @@ namespace Factory.Choreography
         /// <summary>The secretary's visits to the office owner; null when the floor has no lanes.</summary>
         public SecretaryVisit Visit { get; }
         public Timeline Ambient { get; } = new Timeline(0f);
+        /// <summary>Where the animation's sound cues go; silent until the director plugs in its sound.</summary>
+        public ISoundSink Sound { get; set; } = NoSound.Instance;
         public RefuseMarker Marker { get; }
         public MoneyBurst RedMoney { get; }
         public MoneyBurst GreenMoney { get; }

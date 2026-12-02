@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Factory.Audio;
 using Factory.Robots;
 using UnityEngine;
 
@@ -82,7 +83,11 @@ namespace Factory.Choreography
             at += TurnSeconds;
             timeline.Call(at, () => Run(id, () => HoldCan(boss)));
             at += HandOverSeconds;
-            timeline.Call(at, () => Run(id, () => boss.Stand(OilKey, RobotPoses.OilJoints)));
+            timeline.Call(at, () => Run(id, () =>
+            {
+                boss.Stand(OilKey, RobotPoses.OilJoints);
+                scene.Sound.Play(SoundCue.Oil);
+            }));
             at += OilSeconds;
             timeline.Call(at, () => Run(id, () =>
             {
@@ -98,7 +103,11 @@ namespace Factory.Choreography
             }));
             at += StandUpSeconds;
             timeline.Call(at, () => Run(id, () => boss.Stand(BossPatrol.KickKey, RobotPoses.Kick)));
-            timeline.Call(at + RobotPoses.KickContactSeconds, () => Run(id, () => secretary.StandBriefly(BossPatrol.KickedKey, RobotPoses.Kicked, KickedSeconds)));
+            timeline.Call(at + RobotPoses.KickContactSeconds, () => Run(id, () =>
+            {
+                secretary.StandBriefly(BossPatrol.KickedKey, RobotPoses.Kicked, KickedSeconds);
+                BossPatrol.PlayKickSounds(scene);
+            }));
             at += KickSeconds;
             timeline.Call(at, () => Run(id, () =>
             {

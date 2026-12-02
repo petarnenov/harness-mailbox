@@ -188,6 +188,39 @@ namespace Factory.Tests.Data
             Assert.AreEqual("k", bridge.Scope.Key);
         }
 
+        [Test]
+        public void SetSoundTakesOnlyZeroOrOne()
+        {
+            var raised = new List<bool>();
+            bridge.SoundChanged += raised.Add;
+            Assert.IsFalse(bridge.SoundOn, "sound starts off");
+
+            bridge.SetSound("1");
+            Assert.IsTrue(bridge.SoundOn);
+            ExpectIgnoredWarning("SetSound");
+            bridge.SetSound("on");
+            bridge.SetSound("0");
+
+            Assert.IsFalse(bridge.SoundOn);
+            Assert.AreEqual(new[] { true, false }, raised.ToArray());
+        }
+
+        [Test]
+        public void TheButtonsRaiseTheirRequestWhateverTheArgument()
+        {
+            int secretary = 0;
+            int kick = 0;
+            bridge.SecretaryRequested += () => secretary++;
+            bridge.KickRequested += () => kick++;
+
+            bridge.CallSecretary(string.Empty);
+            bridge.CallSecretary(null);
+            bridge.KickWorker("x");
+
+            Assert.AreEqual(2, secretary);
+            Assert.AreEqual(1, kick);
+        }
+
         [TestCase("1", true, true)]
         [TestCase("0", false, true)]
         [TestCase("2", false, false)]

@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using Factory.Audio;
 using Factory.Data;
 using Factory.Floor;
 using UnityEngine;
@@ -32,6 +33,8 @@ namespace Factory.Choreography
         int fetchTicket;
         bool shown;
         bool refreshWhileHidden;
+        bool secretaryRequested;
+        bool kickRequested;
 
         bool Running => shown && bridge != null && !bridge.Paused;
 
@@ -54,6 +57,12 @@ namespace Factory.Choreography
         /// <summary>When the secretary drops by next; tests replace it to control the wait.</summary>
         internal SecretarySchedule VisitSchedule { get; set; } = new SecretarySchedule(() => (float)Dice.NextDouble());
 
+        /// <summary>Which of n lanes the owner kicks when the page asks; tests replace it to choose the lane.</summary>
+        internal Func<int, int> PickLane { get; set; } = count => Dice.Next(count);
+
+        /// <summary>The factory's sound switch; null until Begin, tests set one with a recording output.</summary>
+        internal FactorySound Sound { get; set; }
+
         /// <summary>Runs a fetch routine; tests replace it to drive the routine synchronously.</summary>
         internal Action<IEnumerator> RoutineRunner { get; set; }
 
@@ -67,6 +76,7 @@ namespace Factory.Choreography
         {
             bridge = hostBridge;
             client = apiClient;
+            Sound = new FactorySound(new UnityAudioOutput(gameObject));
             BindCamera();
             Subscribe();
 
@@ -99,6 +109,65 @@ namespace Factory.Choreography
             scene.Tick(delta, cameraRig != null ? cameraRig.Yaw : 0f);
             SendBossToUnresponsiveWorkers(deltaSeconds);
             SendSecretaryToTheBoss(deltaSeconds);
+            PlayRequestedScenes();
+        }
+
+        bool SceneBusy => scene.Boss.Busy || scene.Visit.Busy || scene.Player.Busy;
+
+        /// <summary>The page's buttons: each request waits until the floor is free, then the kick goes before the visit.</summary>
+        void PlayRequestedScenes()
+        {
+            if (scene.Replaying)
+            {
+                DropRequests();
+                return;
+            }
+            if (!Running || SceneBusy)
+            {
+                return;
+            }
+            if (kickRequested)
+            {
+                kickRequested = false;
+                scene.Boss.Start(new[] { KickedLaneIndex() });
+            }
+            else if (secretaryRequested)
+            {
+                secretaryRequested = false;
+                scene.Visit.Start();
+            }
+        }
+
+        /// <summary>A random unresponsive lane when there is one, otherwise a random drawn lane.</summary>
+        int KickedLaneIndex()
+        {
+            List<string> unresponsive = UnresponsiveLaneIds(scene.Plan);
+            if (unresponsive.Count > 0)
+            {
+                return scene.LaneIndex(unresponsive[PickLane(unresponsive.Count)]);
+            }
+            return PickLane(scene.Plan.Lanes.Count);
+        }
+
+        void DropRequests()
+        {
+            secretaryRequested = false;
+            kickRequested = false;
+        }
+
+        void OnSecretaryRequested()
+        {
+            secretaryRequested = true;
+        }
+
+        void OnKickRequested()
+        {
+            kickRequested = true;
+        }
+
+        void OnSoundChanged(bool on)
+        {
+            Sound?.SetOn(on);
         }
 
         /// <summary>In the current state, once a minute per unresponsive lane, the office owner goes to kick its worker.</summary>
@@ -187,6 +256,9 @@ namespace Factory.Choreography
             bridge.SpeedChanged += OnSpeedChanged;
             bridge.ReplayRequested += OnReplayRequested;
             bridge.ScopeChanged += OnScopeChanged;
+            bridge.SoundChanged += OnSoundChanged;
+            bridge.SecretaryRequested += OnSecretaryRequested;
+            bridge.KickRequested += OnKickRequested;
         }
 
         void Unsubscribe()
@@ -203,6 +275,9 @@ namespace Factory.Choreography
             bridge.SpeedChanged -= OnSpeedChanged;
             bridge.ReplayRequested -= OnReplayRequested;
             bridge.ScopeChanged -= OnScopeChanged;
+            bridge.SoundChanged -= OnSoundChanged;
+            bridge.SecretaryRequested -= OnSecretaryRequested;
+            bridge.KickRequested -= OnKickRequested;
         }
 
         void OnModeChanged(string mode)
@@ -259,6 +334,7 @@ namespace Factory.Choreography
 
         void ApplyClock()
         {
+            Sound?.SetRunning(Running);
             if (scene != null)
             {
                 scene.ApplyClock(bridge.Speed, Running);
@@ -419,6 +495,7 @@ namespace Factory.Choreography
             DisposeScene();
             if (visible.Lanes.Count == 0)
             {
+                DropRequests();
                 Report(ChoreoStatus.Empty);
                 return;
             }
@@ -430,6 +507,7 @@ namespace Factory.Choreography
             {
                 Debug.LogWarning("FactoryDirector: building the scene failed: " + exception);
                 DisposeScene();
+                DropRequests();
                 Report(ChoreoStatus.Invalid);
                 return;
             }
@@ -441,6 +519,7 @@ namespace Factory.Choreography
         {
             FloorTheme theme = FloorLayout.ParseTheme(bridge.Theme);
             scene = FactoryScene.Build(visible, transform, theme, playback.Replaying);
+            scene.Sound = (ISoundSink)Sound ?? NoSound.Instance;
             scene.StepFinished += OnStepFinished;
             FactorySplit split = playback.Split(visible);
             List<FactoryBoxState> state = FactoryAdvance.StateAfter(visible.Boxes, split.Played, split.Played.Count);

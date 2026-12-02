@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Factory.Audio;
 using Factory.Data;
 using Factory.Robots;
 using UnityEngine;
@@ -141,9 +142,20 @@ namespace Factory.Choreography
             timeline.Call(at, () => Run(id, () => boss.FaceToward(victim.Home)));
             at += TurnSeconds;
             timeline.Call(at, () => Run(id, () => boss.Stand(KickKey, RobotPoses.Kick)));
-            timeline.Call(at + RobotPoses.KickContactSeconds, () => Run(id, () => victim.StandBriefly(KickedKey, RobotPoses.Kicked, KickedSeconds)));
+            timeline.Call(at + RobotPoses.KickContactSeconds, () => Run(id, () =>
+            {
+                victim.StandBriefly(KickedKey, RobotPoses.Kicked, KickedSeconds);
+                PlayKickSounds(scene);
+            }));
             timeline.Call(at + KickSeconds, () => Run(id, () => boss.Stand(StandingKey, RobotPoses.Idle)));
             return at + KickSeconds;
+        }
+
+        /// <summary>The thud of the kick and the yelp of whoever got it.</summary>
+        public static void PlayKickSounds(FactoryScene scene)
+        {
+            scene.Sound.Play(SoundCue.Kick);
+            scene.Sound.Play(SoundCue.Yelp);
         }
 
         /// <summary>

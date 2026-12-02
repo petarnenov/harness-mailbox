@@ -1288,11 +1288,13 @@ class FactoryApiTests(Fixture):
         health_panel = page[page.index('<section id="view-health"'):]
         self.assertEqual(1, health_panel.count('id="health-heartbeats"'))
         self.assertEqual(1, page.count('id="health-heartbeats"'))
-        for element_id in ('factory-pause', 'factory-speed', 'factory-replay', 'factory-status', 'factory-stage', 'factory-content'):
+        for element_id in ('factory-pause', 'factory-speed', 'factory-replay', 'factory-call-secretary', 'factory-kick-worker', 'factory-sound', 'factory-status', 'factory-stage', 'factory-content'):
             with self.subTest(element_id):
                 self.assertEqual(1, page.count('id="' + element_id + '"'))
-        pause_button = re.search(r'<button[^>]*id="factory-pause"[^>]*>', page).group(0)
-        self.assertRegex(pause_button, r'\sdisabled(\s|>|=)')
+        for button_id in ('factory-pause', 'factory-call-secretary', 'factory-kick-worker', 'factory-sound'):
+            with self.subTest(button_id):
+                button = re.search(r'<button[^>]*id="' + button_id + r'"[^>]*>', page).group(0)
+                self.assertRegex(button, r'\sdisabled(\s|>|=)')
         self.assertRegex(page, r'<select[^>]*id="factory-replay"[^>]*>\s*<option value="">Current state</option>')
         self.assertNotIn('factory-tooltip', page)
         self.assertLess(page.index('<script src="/factory3d.js"></script>'), page.index('<script src="/app.js"></script>'))
