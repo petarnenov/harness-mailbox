@@ -123,3 +123,11 @@ test('without an adr directory or without an active run nothing is gated', (t) =
     assert.equal(done.pending(), false);
     assert.equal(done.hook(question).stdout, '');
 });
+
+test('the writer agent wires the writer-done event as its Stop hook, so the gate is live', () => {
+    const agentFile = fileURLToPath(new URL('../../../agents/da-python-writer.md', import.meta.url));
+    const frontmatter = fs.readFileSync(agentFile, 'utf8').split('\n---\n')[0];
+    const stop = frontmatter.slice(frontmatter.indexOf('\n  Stop:'));
+    assert.ok(frontmatter.includes('\n  Stop:'), 'the writer agent has a Stop hook');
+    assert.match(stop, /adr-gate-hook\.mjs"; .*node "\$f" --event writer-done/);
+});
