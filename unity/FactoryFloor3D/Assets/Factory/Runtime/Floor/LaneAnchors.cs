@@ -76,6 +76,10 @@ namespace Factory.Floor
         public Transform Armchair { get; internal set; }
         /// <summary>Beside the seated owner, facing it: where a visitor stands.</summary>
         public FloorAnchor Visitor { get; internal set; }
+        /// <summary>Far away at the east end of the office aisle, just before the road: where the secretary comes from.</summary>
+        public FloorAnchor SecretaryStart { get; internal set; }
+        /// <summary>On the aisle in front of the office, facing away from it: where the secretary is kicked for all to see.</summary>
+        public FloorAnchor KickSpot { get; internal set; }
         /// <summary>World centre of the door gap, at floor level.</summary>
         public Vector3 Doorway { get; internal set; }
         /// <summary>The sliding door leaves, closed in the gap.</summary>

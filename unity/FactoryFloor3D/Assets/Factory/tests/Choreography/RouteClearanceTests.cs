@@ -101,11 +101,28 @@ namespace Factory.Tests.Choreography
         {
             RobotActor secretary = Scene.Cast.Secretary;
             Vector3[] pathIn = Scene.Visit.PathIn();
-            Vector3[] pathOut = Scene.Visit.PathOut(pathIn[pathIn.Length - 1]);
+            Vector3[] toKickSpot = Scene.Visit.PathToKickSpot(pathIn[pathIn.Length - 1]);
+            Vector3[] pathOut = Scene.Visit.PathOut(toKickSpot[toKickSpot.Length - 1]);
 
             Clearance.AssertWalkIsClear(pathIn, objects, PostsBut(secretary), "her walk in");
-            Clearance.AssertWalkIsClear(pathOut, objects, PostsBut(secretary), "her walk out");
+            Clearance.AssertWalkIsClear(toKickSpot, objects, PostsBut(secretary), "her walk out to the kick spot");
+            Clearance.AssertWalkIsClear(pathOut, objects, PostsBut(secretary), "her walk away");
             Assert.Less(Vector3.Distance(Scene.Floor.Office.Visitor.Position, pathIn[pathIn.Length - 1]), 0.15f, "she reaches the owner's side");
+            Assert.Less(Vector3.Distance(Scene.Floor.Office.KickSpot.Position, toKickSpot[toKickSpot.Length - 1]), 0.15f, "she reaches the kick spot");
+            Assert.Less(Vector3.Distance(secretary.Home, pathOut[pathOut.Length - 1]), 0.15f, "she gets back to the far end");
+        }
+
+        [Test]
+        public void TheOwnersWalkOutAndBackKeepsClearOfObjectsAndRobots()
+        {
+            RobotActor boss = Scene.Cast.OfficeOwner;
+            Vector3[] walkOut = Scene.Visit.OwnerPathOut();
+            Vector3[] walkBack = Scene.Visit.OwnerPathBack(walkOut[walkOut.Length - 1]);
+
+            Clearance.AssertWalkIsClear(walkOut, objects, PostsBut(boss), "the owner's walk out");
+            Clearance.AssertWalkIsClear(walkBack, objects, PostsBut(boss), "the owner's walk back");
+            Assert.Less(Vector3.Distance(Scene.Visit.OwnerKickStand, walkOut[walkOut.Length - 1]), 0.15f, "it reaches the spot behind her");
+            Assert.Less(Vector3.Distance(boss.Home, walkBack[walkBack.Length - 1]), 1e-4f, "and its armchair");
         }
     }
 }

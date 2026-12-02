@@ -203,6 +203,34 @@ namespace Factory.Tests.Floor
         }
 
         [Test]
+        public void TheSecretaryStartsFarAwayAtTheEastEndOfTheOfficeAisle()
+        {
+            fixture = new FloorFixture(2);
+            OfficeAnchors office = fixture.Floor.Office;
+            Vector3 start = office.SecretaryStart.Position;
+
+            Assert.Greater(start.x - office.Doorway.x, 20f, "far from the office door");
+            Assert.Greater(start.x, fixture.Root.position.x + FloorMetrics.BeltLength, "past the end of the belts");
+            Assert.Less(start.x, fixture.Root.position.x + FloorMetrics.RoadX - 2f, "short of the road");
+            Assert.AreEqual(office.Doorway.z, start.z, 1e-4f, "on the office aisle");
+            Assert.IsTrue(fixture.Floor.Bounds.Contains(start + Vector3.up * 0.5f), "inside the hall");
+            Assert.AreEqual(-90f, office.SecretaryStart.YawDegrees, 1e-4f, "facing the office");
+        }
+
+        [Test]
+        public void TheKickSpotIsOnTheAisleOutsideTheOffice()
+        {
+            fixture = new FloorFixture(2);
+            OfficeAnchors office = fixture.Floor.Office;
+            Vector3 spot = office.KickSpot.Position;
+
+            Assert.AreEqual(2f, spot.x - office.Doorway.x, 1e-4f, "outside the booth, in front of its door");
+            Assert.Less(spot.x, fixture.Root.position.x + FloorMetrics.InGateX, "before the first lane's IN gate");
+            Assert.AreEqual(office.Doorway.z, spot.z, 1e-4f, "on the aisle the workers face");
+            Assert.AreEqual(90f, office.KickSpot.YawDegrees, 1e-4f, "facing away from the office");
+        }
+
+        [Test]
         public void TheOfficeIsTwiceAsBigAndHasASlidingDoorTowardTheLanes()
         {
             fixture = new FloorFixture(2);

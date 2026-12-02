@@ -121,8 +121,8 @@ namespace Factory.Choreography
                 FloorAnchor desk = floor.Office.Desk;
                 cast.OfficeOwner = RobotActor.Create(RobotRole.OfficeOwner, parent, desk.Position, desk.YawDegrees, OfficeDetail);
                 cast.OfficeOwner.SetRestPose(FactoryCast.SeatedKey, RobotPoses.Sit);
-                FloorAnchor entrance = floor.Office.Entrance;
-                cast.Secretary = RobotActor.Create(RobotRole.Secretary, parent, entrance.Position, entrance.YawDegrees, OfficeDetail);
+                FloorAnchor start = floor.Office.SecretaryStart;
+                cast.Secretary = RobotActor.Create(RobotRole.Secretary, parent, start.Position, start.YawDegrees, OfficeDetail);
             }
             return cast;
         }

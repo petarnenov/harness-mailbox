@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace Factory.Tests.Choreography
 {
-    /// <summary>Now and then the owner's human secretary brings it machine oil for its joints and gets kicked on her way out.</summary>
+    /// <summary>Now and then the owner's human secretary comes from far away with machine oil for its joints and gets kicked outside the office.</summary>
     public sealed class DirectorSecretaryTests
     {
         const float FrameSeconds = 0.05f;
@@ -102,7 +102,7 @@ namespace Factory.Tests.Choreography
         }
 
         [Test]
-        public void TheSecretaryBringsOilAndGetsKickedOnHerWayOut()
+        public void TheSecretaryBringsOilAndGetsKickedOutside()
         {
             StartScene(0f);
             harness.Director.VisitSchedule.Advance(SecretarySchedule.MinSeconds);
@@ -124,9 +124,11 @@ namespace Factory.Tests.Choreography
 
             Assert.IsTrue(FramesUntil(() => Boss.PoseKey == SecretaryVisit.OilKey, 5f), "the boss oils its joints");
             Assert.IsTrue(FramesUntil(() => Visit.Can.parent == Secretary.RightGrip, 10f), "and gives the can back");
-            Assert.IsTrue(FramesUntil(() => Boss.PoseKey == BossPatrol.KickKey, 5f), "the boss gets up and kicks");
+            Assert.IsTrue(FramesUntil(() => Boss.PoseKey == BossPatrol.KickKey, 15f), "the boss follows her out and kicks");
             Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == BossPatrol.KickedKey, 5f), "her in the bottom");
-            Assert.IsTrue(FramesUntil(() => !Visit.Present, 30f), "she walks out");
+            Assert.IsTrue(FramesUntil(() => !Visit.Present, 30f), "she walks away");
+            Assert.Less(Vector3.Distance(harness.Floor.Office.SecretaryStart.Position, Secretary.Root.position), 0.15f, "back at the far end");
+            Assert.IsTrue(FramesUntil(() => !Visit.Busy, 5f));
             Assert.IsFalse(Visit.Busy);
             Assert.AreEqual(FactoryCast.SeatedKey, Boss.PoseKey, "the boss sits back down");
             Assert.AreEqual(0f, Vector3.Distance(Boss.Home, Boss.Root.position), 1e-4f);
@@ -254,10 +256,89 @@ namespace Factory.Tests.Choreography
             Frames(FrameSeconds);
 
             Assert.IsTrue(Visit.Busy);
-            Assert.Less(Vector3.Distance(where, Secretary.Root.position), 0.5f, "she carries on, not back to the entrance");
+            Assert.Less(Vector3.Distance(where, Secretary.Root.position), 0.5f, "she carries on, not back to her start");
             Visit.Cancel();
             Visit.Cancel();
             Assert.IsFalse(Visit.Busy);
+        }
+
+        [Test]
+        public void SheWalksInFromTheFarPoint()
+        {
+            StartScene(0f);
+
+            Assert.Less(Vector3.Distance(harness.Floor.Office.SecretaryStart.Position, Secretary.Home), 1e-4f, "her start is the far point");
+            Assert.IsTrue(harness.Scene.Walks.IsFree(Secretary.Home, Secretary), "and she can stand there");
+            Visit.Start();
+            Frames(FrameSeconds);
+            Assert.Greater(Vector3.Distance(harness.Floor.Office.Doorway, Secretary.Root.position), 20f, "she appears far from the office");
+
+            Assert.IsTrue(FramesUntil(() => Vector3.Distance(harness.Floor.Office.Visitor.Position, Secretary.Root.position) < 0.15f, 30f), "and walks all the way to the owner's side");
+        }
+
+        [Test]
+        public void TheKickHappensOutsideTheOfficeWhereTheWorkersSeeIt()
+        {
+            StartScene(0f);
+            Vector3 spot = harness.Floor.Office.KickSpot.Position;
+            Assert.IsTrue(harness.Scene.Walks.IsFree(spot, Secretary), "the kick spot is free");
+            Visit.Start();
+
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == BossPatrol.KickedKey, 60f), "she gets kicked");
+
+            Assert.Less(Vector3.Distance(spot, Secretary.Root.position), 0.15f, "at the kick spot");
+            Assert.Greater(Secretary.Root.position.x, harness.Floor.Office.Doorway.x, "outside the booth");
+            Assert.Greater(Boss.Root.position.x, harness.Floor.Office.Doorway.x, "the owner came out too");
+            Assert.AreEqual(BossPatrol.KickSpotDistance, spot.x - Boss.Root.position.x, 0.2f, "right behind her");
+            Assert.AreEqual(spot.z, Boss.Root.position.z, 0.2f);
+        }
+
+        [Test]
+        public void TheOwnerWalksBackToItsChairAfterTheKick()
+        {
+            StartScene(0f);
+            Visit.Start();
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == BossPatrol.KickedKey, 60f));
+
+            Assert.IsTrue(FramesUntil(() => Boss.PoseKey == BossPatrol.RubKey, 10f), "it sits down rubbing its hands");
+            Assert.AreEqual(0f, Vector3.Distance(Boss.Home, Boss.Root.position), 1e-4f, "in its armchair");
+            Assert.IsTrue(Visit.Present, "while she is still on her way");
+            Assert.IsTrue(FramesUntil(() => Boss.PoseKey == FactoryCast.SeatedKey, 10f), "then sits back as usual");
+        }
+
+        [Test]
+        public void TheDoorOpensForTheOwnerGoingOutAndClosesWhenItIsBack()
+        {
+            StartScene(0f);
+            OfficeDoor door = harness.Scene.Door;
+            Visit.Start();
+            Assert.IsTrue(FramesUntil(() => Boss.PoseKey == BossPatrol.KickKey, 60f));
+
+            Assert.AreEqual(1f, door.Openness, 1e-4f, "open while the owner is outside");
+            Assert.IsTrue(FramesUntil(() => Boss.PoseKey == BossPatrol.RubKey, 10f));
+            Assert.IsTrue(FramesUntil(() => door.Openness == 0f, 5f), "closed once it is back and she is gone from the door");
+        }
+
+        [Test]
+        public void ACancelWhileTheOwnerIsOutsideSnapsItBackToItsChair()
+        {
+            StartScene(0f);
+            Visit.Start();
+            Assert.IsTrue(FramesUntil(() => Boss.IsMoving && Boss.Root.position.x > harness.Floor.Office.Doorway.x, 60f), "the owner is out");
+
+            Visit.Cancel();
+
+            Assert.IsFalse(Visit.Present);
+            Assert.IsFalse(Visit.Busy);
+            Assert.AreEqual(0f, Vector3.Distance(Boss.Home, Boss.Root.position), 1e-4f);
+            Assert.AreEqual(FactoryCast.SeatedKey, Boss.PoseKey);
+            bool stirred = false;
+            FramesUntil(() =>
+            {
+                stirred |= Boss.IsMoving || Boss.PoseKey == BossPatrol.KickKey || Boss.PoseKey == BossPatrol.RubKey || Visit.Present;
+                return false;
+            }, 30f);
+            Assert.IsFalse(stirred, "the called-off visit's remaining moments do nothing");
         }
     }
 }

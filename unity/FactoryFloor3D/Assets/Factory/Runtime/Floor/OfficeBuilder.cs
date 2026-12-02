@@ -37,6 +37,9 @@ namespace Factory.Floor
         /// <summary>Where a visitor stands beside the owner, to its right, facing it.</summary>
         const float VisitorZ = -0.8f;
         const float EntranceDistance = 0.6f;
+        /// <summary>Lane-local X of the secretary's start: inside the hall, short of the road that spans RoadX ± 2.</summary>
+        const float SecretaryStartX = FloorMetrics.RoadX - 3f;
+        const float KickSpotDistance = 2f;
 
         public static OfficeAnchors Build(LaneContext lane)
         {
@@ -59,6 +62,8 @@ namespace Factory.Floor
                 Entrance = lane.Anchor(doorX + EntranceDistance, CentreZ, -90f),
                 Desk = lane.Anchor(CentreX + FeetX, CentreZ, 90f),
                 Visitor = lane.Anchor(CentreX + FeetX, CentreZ + VisitorZ, 0f),
+                SecretaryStart = lane.Anchor(SecretaryStartX, CentreZ, -90f),
+                KickSpot = lane.Anchor(doorX + KickSpotDistance, CentreZ, 90f),
                 Doorway = lane.Point(doorX, 0f, CentreZ),
                 DoorLeaves = leaves,
                 DoorOpenOffsets = new[] { new Vector3(0f, 0f, DoorWidth * 0.5f), new Vector3(0f, 0f, -DoorWidth * 0.5f) },

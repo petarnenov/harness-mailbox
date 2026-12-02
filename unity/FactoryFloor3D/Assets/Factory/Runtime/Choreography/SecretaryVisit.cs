@@ -1,15 +1,18 @@
 using System.Collections.Generic;
 using Factory.Audio;
+using Factory.Floor;
 using Factory.Robots;
 using UnityEngine;
 
 namespace Factory.Choreography
 {
     /// <summary>
-    /// The secretary's visit on the scene's ambient timeline: she comes in through the office door with a can of machine
-    /// oil, hands it to the seated owner, who oils its knee and elbow for better mobility, takes the can back and turns
-    /// to go; the owner stands up and kicks her in the bottom, she jolts forward and walks out. A step that starts
-    /// meanwhile wins: she is gone at once and the owner sits back down.
+    /// The secretary's visit on the scene's ambient timeline: she comes from the far east end of the office aisle, in
+    /// through the office door with a can of machine oil, hands it to the seated owner, who oils its knee and elbow for
+    /// better mobility, takes the can back and walks out to the kick spot on the aisle in front of the office; the owner
+    /// stands up, follows her out and kicks her in the bottom where the workers see it, she jolts forward and walks back
+    /// to the far end while the owner returns to its armchair and rubs its hands. A step that starts meanwhile wins: she
+    /// is gone at once and the owner sits back down.
     /// </summary>
     internal sealed class SecretaryVisit
     {
@@ -20,6 +23,7 @@ namespace Factory.Choreography
         public const float StandUpSeconds = 0.4f;
         public const float KickSeconds = 1f;
         public const float KickedSeconds = 1.2f;
+        public const float OwnerWalkSpeed = BossPatrol.WalkSpeed;
         public const string OilKey = "boss-oil";
         public const string OilCanName = "OilCan";
 
@@ -46,16 +50,44 @@ namespace Factory.Choreography
         public bool Present => secretary.Root.gameObject.activeSelf;
         public Transform Can => can;
 
-        /// <summary>Her walk in: from the office entrance to her spot beside the seated owner.</summary>
+        FloorAnchor KickSpot => scene.Floor.Office.KickSpot;
+
+        /// <summary>Where the owner stands to kick her: behind her at the kick spot, against the way she faces.</summary>
+        internal Vector3 OwnerKickStand => KickSpot.Position - KickSpot.Rotation * Vector3.forward * BossPatrol.KickSpotDistance;
+
+        /// <summary>Her walk in: from the far east end of the aisle to her spot beside the seated owner.</summary>
         internal Vector3[] PathIn()
         {
             return scene.Walks.FindPath(secretary.Home, scene.Floor.Office.Visitor.Position, secretary);
         }
 
-        /// <summary>Her walk out: from where she stands back to the office entrance.</summary>
+        /// <summary>Her walk from beside the owner out through the door to the kick spot.</summary>
+        internal Vector3[] PathToKickSpot(Vector3 from)
+        {
+            return WalkEndingAt(secretary, from, KickSpot.Position);
+        }
+
+        /// <summary>Her walk away: from where she was kicked back to the far east end of the aisle.</summary>
         internal Vector3[] PathOut(Vector3 from)
         {
-            var path = new List<Vector3>(scene.Walks.FindPath(from, secretary.Home, secretary)) { secretary.Home };
+            return WalkEndingAt(secretary, from, secretary.Home);
+        }
+
+        /// <summary>The owner's walk from its armchair out to the spot behind her.</summary>
+        internal Vector3[] OwnerPathOut()
+        {
+            return scene.Walks.FindPath(boss.Home, OwnerKickStand, boss);
+        }
+
+        /// <summary>The owner's walk back to its armchair.</summary>
+        internal Vector3[] OwnerPathBack(Vector3 from)
+        {
+            return WalkEndingAt(boss, from, boss.Home);
+        }
+
+        Vector3[] WalkEndingAt(RobotActor walker, Vector3 from, Vector3 to)
+        {
+            var path = new List<Vector3>(scene.Walks.FindPath(from, to, walker)) { to };
             return path.ToArray();
         }
 
@@ -68,17 +100,20 @@ namespace Factory.Choreography
             Busy = true;
             visit++;
             int id = visit;
-            Timeline timeline = scene.Ambient;
-            float at = timeline.Elapsed;
-            Vector3[] pathIn = PathIn();
-            Vector3 spot = pathIn[pathIn.Length - 1];
-            Vector3 away = spot + (spot - boss.Home).normalized;
-            Vector3[] pathOut = PathOut(spot);
-
             secretary.SnapHome();
             HoldCan(secretary);
             secretary.Root.gameObject.SetActive(true);
-            at = Walk(id, at, pathIn);
+
+            float at = BringTheOil(id, scene.Ambient.Elapsed);
+            at = KickHerOutside(id, at);
+            scene.Ambient.Call(at, () => Run(id, Finish));
+        }
+
+        /// <summary>She walks in from far away, hands the owner the oil, it oils its joints and gives the can back.</summary>
+        float BringTheOil(int id, float at)
+        {
+            Timeline timeline = scene.Ambient;
+            at = Walk(id, at, secretary, PathIn(), WalkSpeed);
             timeline.Call(at, () => Run(id, () => secretary.FaceToward(boss.Home)));
             at += TurnSeconds;
             timeline.Call(at, () => Run(id, () => HoldCan(boss)));
@@ -93,34 +128,52 @@ namespace Factory.Choreography
             {
                 HoldCan(secretary);
                 boss.StandIdle();
-                secretary.FaceToward(away);
             }));
-            at += TurnSeconds;
+            return at;
+        }
+
+        /// <summary>
+        /// She walks out to the kick spot and stands facing away; the owner follows her out and kicks her there, then
+        /// both go back: she to the far end where she disappears, the owner to its armchair to rub its hands.
+        /// </summary>
+        float KickHerOutside(int id, float at)
+        {
+            Timeline timeline = scene.Ambient;
+            Vector3[] toKickSpot = PathToKickSpot(scene.Floor.Office.Visitor.Position);
+            Vector3[] ownerOut = OwnerPathOut();
+            Vector3 ownerStand = ownerOut[ownerOut.Length - 1];
+            Vector3 facingAway = KickSpot.Position + KickSpot.Rotation * Vector3.forward;
+
+            at = Walk(id, at, secretary, toKickSpot, WalkSpeed);
             timeline.Call(at, () => Run(id, () =>
             {
+                secretary.FaceToward(facingAway);
                 boss.Stand(BossPatrol.StandingKey, RobotPoses.Idle);
-                boss.FaceToward(spot);
             }));
             at += StandUpSeconds;
+            at = Walk(id, at, boss, ownerOut, OwnerWalkSpeed);
+            timeline.Call(at, () => Run(id, () => boss.FaceToward(KickSpot.Position)));
+            at += TurnSeconds;
             timeline.Call(at, () => Run(id, () => boss.Stand(BossPatrol.KickKey, RobotPoses.Kick)));
             timeline.Call(at + RobotPoses.KickContactSeconds, () => Run(id, () =>
             {
                 secretary.StandBriefly(BossPatrol.KickedKey, RobotPoses.Kicked, KickedSeconds);
                 BossPatrol.PlayKickSounds(scene);
             }));
-            at += KickSeconds;
-            timeline.Call(at, () => Run(id, () =>
+            float kickEnds = at + KickSeconds;
+            float herWalkStarts = at + RobotPoses.KickContactSeconds + KickedSeconds;
+            float herWalkEnds = Walk(id, herWalkStarts, secretary, PathOut(KickSpot.Position), WalkSpeed);
+            timeline.Call(herWalkEnds, () => Run(id, () => secretary.Root.gameObject.SetActive(false)));
+
+            float ownerHome = Walk(id, kickEnds, boss, OwnerPathBack(ownerStand), OwnerWalkSpeed);
+            timeline.Call(ownerHome, () => Run(id, () =>
             {
                 boss.SnapHome();
                 boss.Stand(BossPatrol.RubKey, RobotPoses.SitRubHands);
             }));
-            at += KickedSeconds - (KickSeconds - RobotPoses.KickContactSeconds);
-            at = Walk(id, at, pathOut);
-            timeline.Call(at, () => Run(id, () =>
-            {
-                secretary.Root.gameObject.SetActive(false);
-                Finish();
-            }));
+            float rubEnds = ownerHome + BossPatrol.RubSeconds;
+            timeline.Call(rubEnds, () => Run(id, () => boss.StandIdle()));
+            return Mathf.Max(herWalkEnds, rubEnds);
         }
 
         /// <summary>Calls off a running visit: she is gone at once and the owner sits back down.</summary>
@@ -153,10 +206,10 @@ namespace Factory.Choreography
             }
         }
 
-        float Walk(int id, float at, Vector3[] path)
+        float Walk(int id, float at, RobotActor walker, Vector3[] path, float speed)
         {
-            float seconds = StepTiming.PathLength(path[0], path) / WalkSpeed;
-            scene.Ambient.Call(at, () => Run(id, () => secretary.WalkRoute(path, seconds, false)));
+            float seconds = StepTiming.PathLength(path[0], path) / speed;
+            scene.Ambient.Call(at, () => Run(id, () => walker.WalkRoute(path, seconds, false)));
             return at + seconds;
         }
 
