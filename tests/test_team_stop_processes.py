@@ -559,8 +559,7 @@ class SendSignalsTests(unittest.TestCase):
     def test_fallback_without_pidfd_uses_kill_after_the_same_start_check(self):
         child = self.spawn()
         start = self.start_of(child)
-        with patch.object(control.os, 'pidfd_open', create=True):
-            del control.os.pidfd_open
+        with patch.object(control.os, 'pidfd_open', None, create=True):
             control.send_signals({child.pid: 'another start'}, signal.SIGTERM)
             with self.assertRaises(subprocess.TimeoutExpired):
                 child.wait(timeout=0.3)
@@ -664,7 +663,11 @@ class SignalRoundTests(unittest.TestCase):
         self.assertEqual(self.closed, [1007, 1008, 1009])
 
 
+LINUX_ONLY = unittest.skipUnless(sys.platform.startswith('linux'), 'reads the Linux /proc table; other hosts use the ps fallback')
+
+
 class ProcessTableTests(unittest.TestCase):
+    @LINUX_ONLY
     def test_linux_table_reports_parent_owner_start_and_zombie_state(self):
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
         self.addCleanup(child.wait)
@@ -673,6 +676,7 @@ class ProcessTableTests(unittest.TestCase):
         self.assertEqual((entry.ppid, entry.uid, entry.zombie), (os.getpid(), UID, False))
         self.assertTrue(entry.start.isdigit())
 
+    @LINUX_ONLY
     def test_command_names_with_spaces_and_parentheses_do_not_shift_the_fields(self):
         code = "import time; open('/proc/self/comm', 'w').write('we ) ird (x'); print(1, flush=True); time.sleep(30)"
         child = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE)
@@ -692,7 +696,8 @@ class ProcessTableTests(unittest.TestCase):
 
     def test_unreadable_or_malformed_linux_entries_are_skipped(self):
         listing = [SimpleNamespace(name=name, stat=lambda: SimpleNamespace(st_uid=UID)) for name in ('abc', '12')]
-        with patch.object(control.os, 'scandir', return_value=listing):
+        with patch.object(control.os.path, 'isdir', return_value=True), \
+                patch.object(control.os, 'scandir', return_value=listing):
             for opener in (patch('builtins.open', side_effect=OSError),
                            patch('builtins.open', mock_open(read_data='short')),
                            patch('builtins.open', mock_open(read_data='1 (x) S 0'))):
@@ -700,7 +705,8 @@ class ProcessTableTests(unittest.TestCase):
                     self.assertEqual(control.read_process_table(), {})
 
     def test_unreadable_proc_directory_raises_the_fixed_process_error(self):
-        with patch.object(control.os, 'scandir', side_effect=PermissionError), \
+        with patch.object(control.os.path, 'isdir', return_value=True), \
+                patch.object(control.os, 'scandir', side_effect=PermissionError), \
                 self.assertRaises(control.ProcessTableError) as raised:
             control.read_process_table()
         self.assertEqual(str(raised.exception), SURVIVORS)

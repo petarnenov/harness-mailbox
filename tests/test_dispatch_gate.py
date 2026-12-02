@@ -1043,10 +1043,10 @@ dispatch_gate.dispatch(Path(sys.argv[1]), sys.argv[2], sys.argv[3], message_id=s
 
     def test_publication_never_overwrites_an_existing_record_and_leaves_no_temporary_file(self):
         relative = Path('dispatch-gates') / self.target / 'existing.json'
-        dispatch_gate._publish(self.root, relative, {'first': True})
+        dispatch_gate._publish(self.root.resolve(), relative, {'first': True})
         before = (self.root / relative).read_bytes()
         with self.assertRaises(FileExistsError):
-            dispatch_gate._publish(self.root, relative, {'second': True})
+            dispatch_gate._publish(self.root.resolve(), relative, {'second': True})
         self.assertEqual(before, (self.root / relative).read_bytes())
         self.assertEqual([relative.name], sorted(p.name for p in (self.root / relative.parent).iterdir()))
 

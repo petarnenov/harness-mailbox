@@ -23,6 +23,7 @@ SMALL_RANGE = {'low': 1, 'likely': 2, 'high': 3}
 SMALL_RANGE_FLOATS = {'low': 1.0, 'likely': 2.0, 'high': 3.0}
 OVERFLOW_WARNING = 'Estimate or measured-hour totals exceed the supported number range; the affected totals are unavailable'
 CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+UNPARSABLE_REQUESTS = ('malformed request line', 'unsupported protocol version')
 MODEL_RANGE_MESSAGE = 'Model requires 0 ≤ low ≤ likely ≤ high ≤ 1000 and 1 ≤ review multiplier ≤ 1000'
 
 
@@ -822,6 +823,8 @@ class HandlerTests(Fixture):
         }
         for name, (request, status, code, message) in cases.items():
             with self.subTest(name):
+                if name in UNPARSABLE_REQUESTS and sys.version_info < (3, 13):
+                    self.skipTest('http.server before 3.13 (verified on 3.11) answers an unparsable request as HTTP/0.9, with no status line or headers; the pinned image runs 3.13')
                 response = self.raw_exchange(request)
                 self.assertEqual(status, response['status'])
                 self.assertEqual('application/json; charset=utf-8', response['headers']['content-type'])

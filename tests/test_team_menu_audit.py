@@ -245,7 +245,8 @@ class TeamMenuAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             project = root
-            for _ in range(6):
+            room = os.pathconf(root, 'PC_PATH_MAX') - len(os.fsencode(root)) - 100
+            for _ in range(min(6, room // len(os.fsencode('/' + 'п' * 115)))):
                 project = project / ('п' * 115)
             project.mkdir(parents=True)
             (root / 'projects.json').write_text('[]')

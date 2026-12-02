@@ -20,6 +20,9 @@ from unittest.mock import patch
 
 
 PLUGIN = Path(__file__).resolve().parents[1] / 'workspace/copilot-mailbox'
+# A new-session child that ignores hangups and records its pid; portable where the setsid command is not.
+DETACH_SCRIPT = ('import os, signal, sys; os.setsid(); signal.signal(signal.SIGHUP, signal.SIG_IGN); '
+                 'open(sys.argv[1], "w").write(str(os.getpid())); os.execvp("sleep", ["sleep", "120"])')
 
 
 class RuntimeAuditTests(unittest.TestCase):
@@ -421,7 +424,7 @@ class RuntimeAuditTests(unittest.TestCase):
             (self.base / name).chmod(0o755)
         (self.base / 'claude').write_text(
             '#!/bin/sh\n'
-            f'setsid sh -c \'trap "" HUP; echo $$ > "{detached_record}"; exec sleep 120\' </dev/null >/dev/null 2>&1 &\n'
+            f'python3 -c \'{DETACH_SCRIPT}\' "{detached_record}" </dev/null >/dev/null 2>&1 &\n'
             'exec sleep 120\n')
         (self.base / 'claude').chmod(0o755)
         self.recorded_child = None
@@ -446,9 +449,9 @@ class RuntimeAuditTests(unittest.TestCase):
             self.assertEqual(windows, ['plain'])
             os.kill(plain, 0)
             deadline = time.monotonic() + 2  # init may take a moment to reap the killed orphan
-            while Path(f'/proc/{detached}').exists() and time.monotonic() < deadline:
+            while detached in control['read_process_table']() and time.monotonic() < deadline:
                 time.sleep(0.02)
-            self.assertFalse(Path(f'/proc/{detached}').exists())
+            self.assertNotIn(detached, control['read_process_table']())
 
     def kill_recorded_child(self):
         # Signal only through the start-time guard so a reused pid is never killed.

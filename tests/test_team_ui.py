@@ -742,7 +742,7 @@ for message in [
         self.assertEqual(self.data.projects(self.root), ['alpha', 'beta'])
         rows = json.loads(self.registry.read_text())['projects']
         self.assertEqual([(row['id'], row['working_directory']) for row in rows],
-                         [(name, str(self.base / name)) for name in ('alpha', 'beta')])
+                         [(name, str((self.base / name).resolve())) for name in ('alpha', 'beta')])
 
     def test_folder_arrows_and_enter_open_nested_paths_and_current_folder_row_selects_it(self):
         home = self.base / 'browse'

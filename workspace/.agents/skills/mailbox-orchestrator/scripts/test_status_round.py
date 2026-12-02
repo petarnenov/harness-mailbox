@@ -1250,7 +1250,7 @@ class ShallowLayoutTest(StatusRoundTestCase):
 
     def setUp(self):
         super().setUp()
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir='/tmp')  # the default temporary root is too deep on macOS
         self.addCleanup(temp.cleanup)
         self.shallow_directory = temp.name
         self.shallow = shallow_scripts_copy(temp.name)

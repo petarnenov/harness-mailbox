@@ -132,7 +132,8 @@ class CopilotLauncherTests(unittest.TestCase):
             if role == 'worker':
                 args.extend(['--model', 'dev', '--reasoning-effort', 'low'])
             with (self.subTest(host=host), patch.dict(main.__globals__, __file__=str(self.launcher)),
-                  patch('sys.argv', args), patch.dict(os.environ, {}), patch('os.chdir'),
+                  patch('sys.argv', args), patch.dict(os.environ, {'PATH': str(self.root / 'no-host-binaries')}),
+                  patch('os.chdir'),
                   patch('os.set_inheritable', wraps=os.set_inheritable) as inherit,
                   patch('os.execvp') as execute):
                 try:

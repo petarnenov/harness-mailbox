@@ -380,6 +380,8 @@ class ManagedTeamTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, '\n'.join(self.rows), '')
         if argv[1] == 'has-session':
             return subprocess.CompletedProcess(argv, 0 if self.has_survivors else 1, '', '')
+        if argv[0] == 'ps':
+            return subprocess.CompletedProcess(argv, 0, '', '')
         self.mutations.append(argv)
         return subprocess.CompletedProcess(argv, 0, self.result, '')
 
