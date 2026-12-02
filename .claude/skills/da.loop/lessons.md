@@ -71,6 +71,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-11-30 | `factory-stale-padlock.md` | MEDIUM | da.loop@2026-11-23.1 | 7 calls, 3 agents, max parallel 2 | 1 | 0 | Spec PASS, code BLOCK on R1 then PASS | 0 | unavailable | 1689s | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-01 | `orphan-tasks.md` | HIGH | da.loop@2026-11-23.1 | 10 agents, max parallel 4 | 3 | 0 | Spec PASS after 3 rounds, code BLOCK on R1 then PASS | 0 | unavailable | 5162s | 1 / 1 / 0 / 0 | 2 |
 | 2026-12-02 | `setup-upgrade.md` | HIGH | da.loop@2026-11-23.1 | 6 agents, max parallel 2 | 1 | 0 | Spec BLOCK then PASS, code BLOCK on B1 then PASS | 0 | unavailable | 5393s | 0 / 0 / 0 / 0 | 2 |
+| 2026-12-02 | `clean-tree-close.md` | LOW | da.loop@2026-12-02.1 | 0 | 0 | 0 | 0 | 0 | unavailable | 158 s | 0 / 0 / 0 / 0 | 0 |
 
 ## Lessons
 

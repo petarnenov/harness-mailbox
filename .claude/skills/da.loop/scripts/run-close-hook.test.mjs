@@ -94,6 +94,29 @@ test('an escalated run still needs its report and retro', () => {
     assert.deepEqual(gaps, ['`## Report` is missing or empty (step 9)', '`## Retro` has no retro text (step 10.1)']);
 });
 
+test('a finished run that leaves a dirty working tree names the dirty paths as a gap', () => {
+    const dirty = { dirtyPaths: ['.claude/skills/da.loop/lessons.md', 'notes.txt'] };
+    for (const status of ['done', 'escalated', 'stopped']) {
+        const gaps = closingGaps(LOG, runLog({ status }), LEDGER, dirty);
+        assert.equal(gaps.length, 1, status);
+        assert.match(gaps[0], /working tree is not clean \(2 paths: \.claude\/skills\/da\.loop\/lessons\.md, notes\.txt\)/);
+    }
+});
+
+test('protect: a clean tree adds no gap, and running or waiting-user runs ignore a dirty tree', () => {
+    const dirty = { dirtyPaths: ['notes.txt'] };
+    assert.deepEqual(closingGaps(LOG, runLog(), LEDGER, { dirtyPaths: [] }), []);
+    assert.deepEqual(closingGaps(LOG, runLog({ status: 'running', step: 5 }), LEDGER, dirty), []);
+    assert.deepEqual(closingGaps(LOG, runLog({ status: 'waiting-user', step: 4 }), LEDGER, dirty), []);
+    assert.equal(stopReason(`/r/${LOG}`, runLog({ status: 'waiting-user', step: 4 }), LEDGER, dirty), null);
+});
+
+test('a dirty-tree gap lists at most five paths and counts the rest', () => {
+    const dirtyPaths = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    const [gap] = closingGaps(LOG, runLog(), LEDGER, { dirtyPaths });
+    assert.match(gap, /\(7 paths: a, b, c, d, e, \+2 more\)/);
+});
+
 test('stopReason blocks a running run and an unclosed finished run, and passes a closed one', () => {
     assert.match(stopReason(`/r/${LOG}`, runLog({ status: 'running', step: 6 }), LEDGER), /still `status: running`/);
     assert.match(stopReason(`/r/${LOG}`, runLog({ report: '' }), LEDGER), /closing steps are incomplete: `## Report`/);
@@ -108,6 +131,10 @@ function repo(t) {
     fs.mkdirSync(path.join(root, '.claude/goal-runs'), { recursive: true });
     fs.mkdirSync(path.join(root, '.claude/skills/da.loop'), { recursive: true });
     fs.writeFileSync(path.join(root, '.claude/skills/da.loop/lessons.md'), LEDGER);
+    fs.writeFileSync(path.join(root, '.gitignore'), '.claude/goal-runs/\n');
+    for (const args of [['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base']]) {
+        assert.equal(spawnSync('git', ['-C', root, ...args]).status, 0);
+    }
     const hook = () => spawnSync(process.execPath, [script], {
         input: JSON.stringify({ hook_event_name: 'Stop', cwd: root }), encoding: 'utf8',
         env: { ...process.env, CLAUDE_PROJECT_DIR: root },
@@ -125,6 +152,20 @@ test('the Stop hook blocks an unclosed recent run at most three times', (t) => {
     }
     assert.equal(hook().stdout, '');
     assert.equal(fs.readFileSync(path.join(root, '.claude/goal-runs', LOG + '.closehook'), 'utf8'), '3');
+});
+
+test('the Stop hook blocks a closed run while the checkout has uncommitted files, and passes once it is clean', (t) => {
+    const { root, hook } = repo(t);
+    fs.writeFileSync(path.join(root, '.claude/goal-runs', LOG), runLog());
+    fs.writeFileSync(path.join(root, 'left-behind.txt'), 'x');
+    const blocked = hook();
+    assert.equal(blocked.status, 0, blocked.stderr);
+    assert.equal(JSON.parse(blocked.stdout).decision, 'block');
+    assert.match(JSON.parse(blocked.stdout).reason, /working tree is not clean \(.*left-behind\.txt/);
+    const git = (...args) => assert.equal(spawnSync('git', ['-C', root, ...args]).status, 0);
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'close');
+    assert.equal(hook().stdout, '');
 });
 
 test('the Stop hook ignores a run log not touched within two hours, and a closed run', (t) => {

@@ -7,7 +7,8 @@
 //   RECENT_MS, so a session that is not driving a run is never gated by an old log.
 // - `status: running` ends no turn: continue the run, or set `waiting-user`, `escalated`, `stopped` or `done`.
 // - `status: done|escalated|stopped` ends no turn until `closingGaps()` is empty; in a repository that tracks ADRs,
-//   a run that used the code writer also needs a final `ADR-review: PASS` line.
+//   a run that used the code writer also needs a final `ADR-review: PASS` line, and the checkout must be clean:
+//   `git status --porcelain=v1 -uall` prints nothing (everything the run changed is committed).
 // - `status: waiting-user` (a pending question or gate) passes.
 // Blocks are capped at MAX_STOP_BLOCKS per run log, counted in a `<log>.closehook` side file, so a run that
 // cannot be closed never traps the session. Node >= 18, no dependencies.
@@ -26,6 +27,7 @@ const LESSONS_EVIDENCE = /\bLESSONS=(?:OK|FAIL)\b/;
 const OPEN_TASK = /^- \[ \] T\d+\b/m;
 const ADR_VERDICT = /^ADR-review: (PASS|BLOCK)\b/gm;
 const CODE_WRITER = 'da-python-writer';
+const LISTED_DIRTY_PATHS = 5;
 
 // Lines under `## <name>` up to the next `## ` heading; null when the heading is missing.
 function sectionLines(text, name) {
@@ -64,10 +66,11 @@ const lastAdrVerdict = (text) => [...text.matchAll(ADR_VERDICT)].map((match) => 
  * @param {string} logName file name of the run log, as the `## Runs` row of `lessons.md` cites it
  * @param {string} text run log content
  * @param {string} ledger `lessons.md` content
- * @param {{adrRequired?: boolean}} [options] adrRequired: the run must end with `ADR-review: PASS`
+ * @param {{adrRequired?: boolean, dirtyPaths?: string[]}} [options] adrRequired: the run must end with
+ *   `ADR-review: PASS`; dirtyPaths: paths `git status` reports in the checkout, which a closed run must not leave
  * @returns {string[]}
  */
-export function closingGaps(logName, text, ledger, { adrRequired = false } = {}) {
+export function closingGaps(logName, text, ledger, { adrRequired = false, dirtyPaths = [] } = {}) {
     const header = text.split('\n', 1)[0];
     const status = (header.match(STATUS) || [])[1];
     if (!FINAL_STATUSES.has(status)) {
@@ -100,7 +103,16 @@ export function closingGaps(logName, text, ledger, { adrRequired = false } = {})
     if (status === 'done' && OPEN_TASK.test((sectionLines(text, 'Tasks') ?? []).join('\n'))) {
         gaps.push('`status: done` with an unticked task (step 9)');
     }
+    if (dirtyPaths.length) {
+        gaps.push(`working tree is not clean (${describePaths(dirtyPaths)}): commit everything the run changed (step 10.8)`);
+    }
     return gaps;
+}
+
+function describePaths(paths) {
+    const listed = paths.slice(0, LISTED_DIRTY_PATHS);
+    const rest = paths.length - listed.length;
+    return `${paths.length} paths: ${listed.join(', ')}${rest ? `, +${rest} more` : ''}`;
 }
 
 /**
@@ -108,7 +120,7 @@ export function closingGaps(logName, text, ledger, { adrRequired = false } = {})
  * @param {string} logPath absolute run log path (used in the message)
  * @param {string} text run log content
  * @param {string} ledger `lessons.md` content
- * @param {{adrRequired?: boolean}} [options] passed to closingGaps
+ * @param {{adrRequired?: boolean, dirtyPaths?: string[]}} [options] passed to closingGaps
  * @returns {string|null}
  */
 export function stopReason(logPath, text, ledger, options = {}) {
@@ -131,6 +143,12 @@ function repoRoot(cwd) {
     const project = process.env.CLAUDE_PROJECT_DIR || cwd || process.cwd();
     const top = spawnSync('git', ['-C', project, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
     return top.status === 0 ? top.stdout.trim() : project;
+}
+
+// Paths `git status` reports as changed or untracked; empty when git cannot tell.
+function dirtyPaths(root) {
+    const status = spawnSync('git', ['-C', root, 'status', '--porcelain=v1', '-uall'], { encoding: 'utf8' });
+    return status.status === 0 ? status.stdout.split('\n').filter(Boolean).map((line) => line.slice(3)) : [];
 }
 
 // The run log this session is most likely driving: the one modified last, if modified recently.
@@ -171,7 +189,7 @@ function main() {
     const ledgerFile = path.join(root, '.claude/skills/da.loop/lessons.md');
     const ledger = fs.existsSync(ledgerFile) ? fs.readFileSync(ledgerFile, 'utf8') : '';
     const text = fs.readFileSync(log, 'utf8');
-    const reason = stopReason(log, text, ledger, { adrRequired: requiresAdrReview(root, text) });
+    const reason = stopReason(log, text, ledger, { adrRequired: requiresAdrReview(root, text), dirtyPaths: dirtyPaths(root) });
     if (reason && takeStopBlock(log)) {
         console.log(JSON.stringify({ decision: 'block', reason }));
     }

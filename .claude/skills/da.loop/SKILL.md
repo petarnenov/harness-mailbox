@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ ! -f "$f" ] || ! command -v node >/dev/null || node "$f"'
 ---
 
-LOOP: da.loop@2026-11-23.1
+LOOP: da.loop@2026-12-02.1
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -36,8 +36,9 @@ what each host cannot enforce.
 
 Deliver the user's full goal through steps 1–9; step 10 applies what the run taught to the rulebooks. Mandatory task breakdown,
 acceptance criteria and evidence determine completion. Follow the user's standing authorization, the global
-rules and the project rulebooks `da-python-conventions` / `da-python-test-conventions`. Never commit or
-write to Jira, Confluence or GitHub unless authorized. Bump `LOOP:` on edits. This skill has no automatic
+rules and the project rulebooks `da-python-conventions` / `da-python-test-conventions`. Closing a run commits
+everything the run changed (step 10.8, the user's standing instruction); never push or write to Jira, Confluence or
+GitHub unless authorized. Bump `LOOP:` on edits. This skill has no automatic
 browser pass; browser work requested by the user belongs in the task checklist and uses the available browser
 skill, without a separate verification agent.
 
@@ -195,7 +196,7 @@ identity/session credentials, client secrets, database passwords, tokens, codes 
 
 ## Closing contract — every run finishes steps 9 and 10
 
-A run is closed only when its log has all of these:
+A run is closed only when all of these hold:
 - a header with a final status (`done`, `escalated` or `stopped`) and `step: 10`;
 - a non-empty `## Report` with the step 9 report (the chat report is a copy of it);
 - a `## Retro` with retro text and exactly one `recurred:` line;
@@ -203,7 +204,9 @@ A run is closed only when its log has all of these:
 - a `LESSONS=OK|FAIL` line under `## Evidence`;
 - for `done` only: every task ticked;
 - when the repository tracks an ADR directory and `## Delegations` names `da-python-writer`: a last
-  `ADR-review:` line that says `PASS` (step 5, ADR compliance check).
+  `ADR-review:` line that says `PASS` (step 5, ADR compliance check);
+- a clean working tree: everything the run changed is committed and `git status --porcelain=v1 -uall` prints
+  nothing (step 10.8), whatever the final status.
 
 Setting a final status starts the closing; it does not end the run. Write the report and run step 10 in the same
 turn. `escalated` and `stopped` runs close the same way. Never end a turn with `status: running`: continue the
@@ -212,7 +215,7 @@ work, or set `waiting-user` when a user decision is needed.
 Enforcement:
 - `scripts/run-close-hook.mjs` runs on Stop (Claude skill frontmatter, `.codex/hooks.json`). It checks the run log
   modified last, if that was within the last two hours. A turn cannot end while that log is `running`, or while it
-  has a final status with closing gaps. The hook blocks at most three times per log; the counter is
+  has a final status with closing gaps, a dirty working tree included. The hook blocks at most three times per log; the counter is
   `<log>.closehook`, which is gitignored.
 - Pre-flight reports every unclosed run since `da.loop@2026-11-20.1` as `stale` on every host, Copilot included,
   so the next start closes it first.
@@ -512,6 +515,13 @@ The loop learns from every run by itself. After the report, in the same run:
    inventory, are counted as `invalid=N` and warned about; they never count as validation evidence. Active
    automatic-target legacy lessons without approval fail audit and need explicit review, not synthetic proof.
    File a refined lesson after retirement.
+8. Leave the tree clean — the last action of every run, whatever its final status. Commit everything the run
+   changed (code, tests, docs, rendered adapters, lesson rows, book edits) on the run's branch, then run
+   `git status --porcelain=v1 -uall` from the repository root: it must print nothing. Record
+   `TREE=CLEAN <HEAD sha>` under `## Evidence`. Files the run created and does not deliver (scratch output, caches)
+   are deleted, never committed. Changes recorded as pre-existing at the start are not the run's: do not commit or
+   discard them; set `waiting-user` and ask the user what to do with them. The close hook blocks the end of a turn
+   while a finished run leaves the tree dirty.
 
 
 Seeded and historical rows are data, not law: only a rule line inside a rulebook changes behaviour.
