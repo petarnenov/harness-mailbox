@@ -352,6 +352,23 @@ def count_missed_rounds(ticks, worker):
     return missed
 
 
+def newest_slot_is_fresh(newest_slot):
+    return newest_slot >= floor_to_slot(utc_now()) - FRESH_TICK_WINDOW
+
+
+def heartbeat(slots):
+    """fresh, stale or absent, with the newest slot, for the slots one heartbeat source reported."""
+    newest = max(slots, default=None)
+    if newest is None:
+        return {'state': 'absent', 'newest_slot': None}
+    return {'state': 'fresh' if newest_slot_is_fresh(newest) else 'stale', 'newest_slot': newest.strftime(SLOT_FORMAT)}
+
+
+def orphaned_task_entries(tasks):
+    return sorted(({'task_id': task['id'], 'project': task['project']} for task in tasks if task.get('orphan_risk') == {'reason': 'orphaned'}),
+                  key=lambda entry: (entry['project'], entry['task_id']))
+
+
 class OrphanRiskReader:
     """Reads, lazily and once, the records that decide a task's orphan_risk."""
 
@@ -403,7 +420,24 @@ class OrphanRiskReader:
 
     def ticks_are_fresh(self):
         ticks = self.tick_index()
-        return bool(ticks) and max(ticks) >= floor_to_slot(utc_now()) - FRESH_TICK_WINDOW
+        return bool(ticks) and newest_slot_is_fresh(max(ticks))
+
+    def factory_health(self, tasks):
+        status_runner = heartbeat(self.tick_index())
+        return {'status_runner': status_runner, 'watcher': heartbeat(self.watcher_slots()),
+                'unresponsive_workers': self.unresponsive_workers() if status_runner['state'] == 'fresh' else [],
+                'orphaned_tasks': orphaned_task_entries(tasks)}
+
+    def watcher_slots(self):
+        slots = (parse_slot(record.get('slot')) for _, record in self.json_paths_and_records('watch-runs', TICK_FILE_LIMIT)
+                 if isinstance(record, dict))
+        return [slot for slot in slots if slot is not None]
+
+    def unresponsive_workers(self):
+        entries = ({'project': project, 'session_id': endpoint, 'missed_rounds': count_missed_rounds(self.tick_index(), worker)}
+                   for worker, _ in self.worker_registrations() for project, endpoint in [worker])
+        return sorted((entry for entry in entries if entry['missed_rounds'] >= MISSED_ROUNDS_THRESHOLD),
+                      key=lambda entry: (entry['project'], entry['session_id']))
 
     def worker_registrations(self):
         """(project, endpoint) and the registration IDs of every current worker registration."""
@@ -723,7 +757,7 @@ def build_dashboard(root, model=None, mode='live'):
             'graph': graph,
             'task_dependencies': [{'from': dep, 'to': t['id'], 'kind': 'task_dependency', 'unresolved': dep not in task_map} for t in tasks for dep in t['depends_on']],
             'reported_statistics': reported, 'worked_measured_at': worked['measured_at'],
-            'totals': totals, 'estimate_method': model}
+            'totals': totals, 'estimate_method': model, 'factory_health': orphan_risks.factory_health(tasks)}
 
 
 MODEL_RANGE_MESSAGE = 'Model requires 0 ≤ low ≤ likely ≤ high ≤ 1000 and 1 ≤ review multiplier ≤ 1000'

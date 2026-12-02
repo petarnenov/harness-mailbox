@@ -1164,14 +1164,21 @@ class FactoryApiTests(Fixture):
         self.assertEqual((200, b'// factory'), (status, body))
         self.assert_security_headers(headers, 'text/javascript; charset=utf-8')
 
-    def test_index_lists_six_tabs_and_the_factory_panel(self):
+    def test_index_lists_seven_tabs_and_the_factory_panel(self):
         status, body, headers = self.get('/')
         page = body.decode('utf-8')
         self.assertEqual(200, status)
         self.assert_security_headers(headers, 'text/html; charset=utf-8')
         tab_ids = [chunk.split('"')[0] for chunk in page.split('<a id="tab-')[1:]]
-        self.assertEqual(['overview', 'dependencies', 'tasks', 'estimates', 'sources', 'factory'], tab_ids)
+        self.assertEqual(['overview', 'dependencies', 'tasks', 'estimates', 'sources', 'factory', 'health'], tab_ids)
         self.assertIn('<section id="view-factory" class="page-view" role="tabpanel" aria-labelledby="tab-factory"', page)
+        overview_panel = page[page.index('<section id="view-overview"'):page.index('<section id="view-dependencies"')]
+        self.assertEqual(1, overview_panel.count('id="factory-health-banner"'))
+        self.assertEqual(1, page.count('id="factory-health-banner"'))
+        self.assertIn('<section id="view-health" class="page-view" role="tabpanel" aria-labelledby="tab-health"', page)
+        health_panel = page[page.index('<section id="view-health"'):]
+        self.assertEqual(1, health_panel.count('id="health-heartbeats"'))
+        self.assertEqual(1, page.count('id="health-heartbeats"'))
         for element_id in ('factory-pause', 'factory-speed', 'factory-replay', 'factory-status', 'factory-stage', 'factory-tooltip'):
             with self.subTest(element_id):
                 self.assertEqual(1, page.count('id="' + element_id + '"'))
@@ -1193,7 +1200,7 @@ class FactoryCompositionTests(unittest.TestCase):
         self.assertEqual((0, ''), (result.returncode, result.stderr))
 
 
-class OrphanRiskTests(Fixture):
+class OrphanRiskFixture(Fixture):
     NOW = datetime(2026, 12, 1, 12, 7, 33, tzinfo=timezone.utc)
     CURRENT = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -1206,7 +1213,7 @@ class OrphanRiskTests(Fixture):
 
     @staticmethod
     def slot(steps_back):
-        moment = OrphanRiskTests.CURRENT - timedelta(minutes=15 * steps_back)
+        moment = OrphanRiskFixture.CURRENT - timedelta(minutes=15 * steps_back)
         return moment.strftime('%Y-%m-%dT%H:%M:00Z')
 
     def worker(self, session_id='s-1', agent_id='a-1', project='p', role='worker'):
@@ -1243,6 +1250,15 @@ class OrphanRiskTests(Fixture):
             self.assertNotIn('Traceback', warning)
             self.assertNotIn('Errno', warning)
 
+    def root_reset(self):
+        for child in sorted(self.root.rglob('*'), reverse=True):
+            child.rmdir() if child.is_dir() and not child.is_symlink() else child.unlink()
+        for name in ('projects', 'epics', 'tasks'):
+            (self.root / name).mkdir(exist_ok=True)
+        self.tick_count = 0
+
+
+class OrphanRiskTests(OrphanRiskFixture):
     def test_readable_orphan_object_flags_the_task_as_orphaned(self):
         self.task()
         self.put('orphans/T1.json', {'task_id': 'T1'})
@@ -1537,13 +1553,6 @@ class OrphanRiskTests(Fixture):
                 self.missed_ticks(4)
                 self.assertIsNone(self.risk())
 
-    def root_reset(self):
-        for child in sorted(self.root.rglob('*'), reverse=True):
-            child.rmdir() if child.is_dir() and not child.is_symlink() else child.unlink()
-        for name in ('projects', 'epics', 'tasks'):
-            (self.root / name).mkdir(exist_ok=True)
-        self.tick_count = 0
-
     def test_task_id_that_is_not_a_bare_file_stem_gets_null(self):
         self.worker()
         self.put('tasks/p/file.json', {'id': 'a/b', 'status': 'in_progress', 'owner_session_id': 's-1'})
@@ -1576,6 +1585,207 @@ class OrphanRiskTests(Fixture):
         server.build_dashboard(self.root, MODEL)
         self.assertEqual(before, snapshot())
 
+
+
+class FactoryHealthTests(OrphanRiskFixture):
+    def health(self):
+        return server.build_dashboard(self.root, MODEL)['factory_health']
+
+    def watch_run(self, slot, name):
+        self.put(f'watch-runs/{name}.json', {'slot': slot})
+
+    def serve(self):
+        quiet_log = patch.object(server.Handler, 'log_message')
+        quiet_log.start()
+        self.addCleanup(quiet_log.stop)
+        httpd = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        conn = HTTPConnection('127.0.0.1', httpd.server_port)
+
+        def stop():
+            conn.close()
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
+        self.addCleanup(stop)
+        return conn
+
+    def test_health_is_absent_for_both_heartbeats_without_records(self):
+        self.assertEqual({'status_runner': {'state': 'absent', 'newest_slot': None}, 'watcher': {'state': 'absent', 'newest_slot': None},
+                          'unresponsive_workers': [], 'orphaned_tasks': []}, self.health())
+
+    def test_status_runner_is_fresh_with_the_newest_slot_formatted(self):
+        self.tick(self.slot(1))
+        self.tick(self.slot(0))
+        self.assertEqual({'state': 'fresh', 'newest_slot': '2026-12-01T12:00:00Z'}, self.health()['status_runner'])
+
+    def test_status_runner_is_stale_with_the_newest_slot_when_old(self):
+        self.tick(self.slot(3))
+        self.assertEqual({'state': 'stale', 'newest_slot': '2026-12-01T11:15:00Z'}, self.health()['status_runner'])
+
+    def test_watcher_is_fresh_with_the_newest_slot_formatted(self):
+        self.watch_run(self.slot(1), 'a')
+        self.watch_run(self.slot(0), 'b')
+        self.assertEqual({'state': 'fresh', 'newest_slot': '2026-12-01T12:00:00Z'}, self.health()['watcher'])
+
+    def test_watcher_is_stale_with_the_newest_slot_when_old(self):
+        self.watch_run(self.slot(3), 'a')
+        self.assertEqual({'state': 'stale', 'newest_slot': '2026-12-01T11:15:00Z'}, self.health()['watcher'])
+
+    def test_missing_watch_runs_directory_is_absent_without_a_warning(self):
+        data = server.build_dashboard(self.root, MODEL)
+        self.assertEqual({'state': 'absent', 'newest_slot': None}, data['factory_health']['watcher'])
+        self.assertEqual([], [warning for warning in data['warnings'] if 'watch-runs' in warning])
+
+    def test_freshness_boundary_is_exactly_thirty_minutes_for_both_heartbeats(self):
+        for steps_back, state in ((2, 'fresh'), (3, 'stale')):
+            with self.subTest(steps_back=steps_back):
+                self.root_reset()
+                self.tick(self.slot(steps_back))
+                self.watch_run(self.slot(steps_back), 'w')
+                health = self.health()
+                self.assertEqual((state, state), (health['status_runner']['state'], health['watcher']['state']))
+
+    def test_freshness_window_follows_fresh_tick_window_for_both_heartbeats(self):
+        self.tick(self.slot(3))
+        self.watch_run(self.slot(3), 'w')
+        with patch.object(server, 'FRESH_TICK_WINDOW', timedelta(minutes=45)):
+            health = self.health()
+        self.assertEqual(('fresh', 'fresh'), (health['status_runner']['state'], health['watcher']['state']))
+        self.root_reset()
+        self.tick(self.slot(2))
+        self.watch_run(self.slot(2), 'w')
+        with patch.object(server, 'FRESH_TICK_WINDOW', timedelta(minutes=15)):
+            health = self.health()
+        self.assertEqual(('stale', 'stale'), (health['status_runner']['state'], health['watcher']['state']))
+
+    def test_ticks_are_fresh_is_unchanged(self):
+        for steps_back, expected in ((2, True), (3, False)):
+            with self.subTest(steps_back=steps_back):
+                self.root_reset()
+                self.tick(self.slot(steps_back))
+                self.assertEqual(expected, server.OrphanRiskReader(self.root, []).ticks_are_fresh())
+        self.root_reset()
+        self.assertFalse(server.OrphanRiskReader(self.root, []).ticks_are_fresh())
+
+    def test_watch_run_records_that_are_not_objects_or_have_bad_slots_are_ignored(self):
+        self.put('watch-runs/list.json', ['x'])
+        self.put('watch-runs/no-slot.json', {'other': 1})
+        self.put('watch-runs/number.json', {'slot': 5})
+        self.put('watch-runs/misaligned.json', {'slot': '2026-12-01T12:07:00Z'})
+        self.put('watch-runs/text.json', {'slot': 'nonsense'})
+        self.assertEqual({'state': 'absent', 'newest_slot': None}, self.health()['watcher'])
+        self.watch_run(self.slot(1), 'good')
+        self.assertEqual({'state': 'fresh', 'newest_slot': '2026-12-01T11:45:00Z'}, self.health()['watcher'])
+
+    def test_symlinked_watch_run_record_warns_with_the_fixed_reason(self):
+        (self.root / 'watch-runs').mkdir()
+        outside = self.put('outside.json', {'slot': self.slot(0)})
+        (self.root / 'watch-runs' / 'link.json').symlink_to(outside)
+        data = server.build_dashboard(self.root, MODEL)
+        self.assertEqual('absent', data['factory_health']['watcher']['state'])
+        self.assertIn('watch-runs/link.json: symlink/outside data root', data['warnings'])
+        self.assert_no_raw_error_text(data['warnings'])
+
+    def test_oversized_watch_run_record_warns_and_is_ignored(self):
+        (self.root / 'watch-runs').mkdir()
+        with open(self.root / 'watch-runs' / 'big.json', 'w') as handle:
+            handle.write('{"slot": "' + self.slot(0) + '", "pad": "' + 'x' * (4 * 1024 * 1024) + '"}')
+        data = server.build_dashboard(self.root, MODEL)
+        self.assertEqual('absent', data['factory_health']['watcher']['state'])
+        self.assertTrue(any(w.startswith('watch-runs/big.json: ') for w in data['warnings']))
+        self.assert_no_raw_error_text(data['warnings'])
+
+    def test_unreadable_watch_run_record_warns_with_the_fixed_reason(self):
+        (self.root / 'watch-runs').mkdir()
+        (self.root / 'watch-runs' / 'broken.json').write_text('{')
+        data = server.build_dashboard(self.root, MODEL)
+        self.assertIn('watch-runs/broken.json: invalid JSON', data['warnings'])
+        self.assert_no_raw_error_text(data['warnings'])
+
+    def test_worker_at_three_missed_rounds_is_not_listed_and_at_four_is_listed_with_the_count(self):
+        self.worker()
+        self.missed_ticks(3)
+        self.assertEqual([], self.health()['unresponsive_workers'])
+        self.root_reset()
+        self.worker()
+        self.missed_ticks(4)
+        self.assertEqual([{'project': 'p', 'session_id': 's-1', 'missed_rounds': 4}], self.health()['unresponsive_workers'])
+
+    def test_unresponsive_threshold_follows_missed_rounds_threshold(self):
+        self.worker()
+        self.missed_ticks(2)
+        with patch.object(server, 'MISSED_ROUNDS_THRESHOLD', 2):
+            self.assertEqual([{'project': 'p', 'session_id': 's-1', 'missed_rounds': 2}], self.health()['unresponsive_workers'])
+        with patch.object(server, 'MISSED_ROUNDS_THRESHOLD', 3):
+            self.assertEqual([], self.health()['unresponsive_workers'])
+
+    def test_unresponsive_workers_are_empty_when_the_runner_is_stale_or_absent(self):
+        self.worker()
+        self.missed_ticks(4, first_back=3)
+        health = self.health()
+        self.assertEqual(('stale', []), (health['status_runner']['state'], health['unresponsive_workers']))
+        self.root_reset()
+        self.worker()
+        self.assertEqual(('absent', []), (self.health()['status_runner']['state'], self.health()['unresponsive_workers']))
+
+    def test_worker_endpoint_falls_back_to_the_agent_id(self):
+        self.put('sessions/a.json', {'agent_id': 'agent-9', 'project': 'p', 'role': 'worker'})
+        self.missed_ticks(4, missing=(('p', 'agent-9'),))
+        self.assertEqual([{'project': 'p', 'session_id': 'agent-9', 'missed_rounds': 4}], self.health()['unresponsive_workers'])
+
+    def test_unresponsive_workers_are_sorted_by_project_then_session_id(self):
+        for session_id, project in (('s-b', 'q'), ('s-z', 'p'), ('s-a', 'p')):
+            self.worker(session_id=session_id, agent_id=session_id + '-agent', project=project)
+        self.missed_ticks(4, missing=(('q', 's-b'), ('p', 's-z'), ('p', 's-a')))
+        self.assertEqual([('p', 's-a'), ('p', 's-z'), ('q', 's-b')],
+                         [(w['project'], w['session_id']) for w in self.health()['unresponsive_workers']])
+
+    def test_orphaned_tasks_list_only_the_orphaned_reason_sorted_by_project_then_task_id(self):
+        self.task('T2', project='q')
+        self.task('T9', project='p')
+        self.task('T1', project='p')
+        self.task('T5', project='p')
+        for task_id in ('T2', 'T9', 'T1'):
+            self.put(f'orphans/{task_id}.json', {'task_id': task_id})
+        self.worker()
+        self.task('T5', project='p', owner_session_id='s-1')
+        self.missed_ticks(4)
+        self.assertEqual({'reason': 'owner_unresponsive', 'missed_rounds': 4}, self.risk('T5'))
+        self.assertEqual([{'task_id': 'T1', 'project': 'p'}, {'task_id': 'T9', 'project': 'p'}, {'task_id': 'T2', 'project': 'q'}],
+                         self.health()['orphaned_tasks'])
+
+    def test_demo_mode_dashboard_has_factory_health(self):
+        data = server.build_dashboard(self.root, MODEL, mode='demo')
+        self.assertEqual({'status_runner', 'watcher', 'unresponsive_workers', 'orphaned_tasks'}, set(data['factory_health']))
+
+    def test_dashboard_endpoint_serves_factory_health_in_live_and_demo_modes(self):
+        conn = self.serve()
+        demo = self.root / 'checkout'
+        (demo / 'demo').mkdir(parents=True)
+        for mode in ('live', 'demo'):
+            with self.subTest(mode=mode), patch.object(server, 'ROOT', demo), patch.dict(os.environ, {'MAILBOX_ROOT': str(self.root)}):
+                conn.request('GET', f'/api/dashboard?mode={mode}')
+                response = conn.getresponse()
+                body = json.loads(response.read())
+                self.assertEqual((200, 'absent'), (response.status, body['factory_health']['status_runner']['state']))
+
+    def test_mutating_methods_on_the_dashboard_stay_read_only(self):
+        conn = self.serve()
+        for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            with self.subTest(method=method):
+                conn.request(method, '/api/dashboard', body=b'{"x": 1}')
+                response = conn.getresponse()
+                self.assertEqual((405, 'read_only'), (response.status, json.loads(response.read())['error']['code']))
+
+    def test_building_the_dashboard_leaves_the_mailbox_tree_unchanged(self):
+        self.worker()
+        self.missed_ticks(4)
+        self.watch_run(self.slot(0), 'w')
+        before = sorted((str(p), p.read_bytes()) for p in self.root.rglob('*') if p.is_file())
+        self.health()
+        self.assertEqual(before, sorted((str(p), p.read_bytes()) for p in self.root.rglob('*') if p.is_file()))
 
 
 class SlotHelperTests(unittest.TestCase):
