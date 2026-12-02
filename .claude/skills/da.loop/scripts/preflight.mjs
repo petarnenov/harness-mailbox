@@ -25,7 +25,7 @@ const HOOK_FILES = ['.claude/hooks/path-guard.py', '.claude/skills/da.loop/scrip
 const RENDERER = '.claude/skills/da.loop/scripts/render-agents.mjs';
 const LEARN = '.claude/skills/da.loop/scripts/learn.mjs';
 const LOOP_TESTS = ['.claude/skills/da.loop/scripts/learn.test.mjs', '.claude/skills/da.loop/scripts/run-close-hook.test.mjs',
-    '.claude/skills/da.loop/scripts/adr-gate-hook.test.mjs'];
+    '.claude/skills/da.loop/scripts/adr-gate-hook.test.mjs', '.claude/skills/da.loop/scripts/g1-spec-review-hook.test.mjs'];
 const LEDGER = '.claude/skills/da.loop/lessons.md';
 const RUN_LOGS = '.claude/goal-runs';
 // Runs started from this loop version on carry the closing contract (`## Report`, retro, ledger row); older

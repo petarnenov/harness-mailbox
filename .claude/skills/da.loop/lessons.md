@@ -72,6 +72,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-01 | `orphan-tasks.md` | HIGH | da.loop@2026-11-23.1 | 10 agents, max parallel 4 | 3 | 0 | Spec PASS after 3 rounds, code BLOCK on R1 then PASS | 0 | unavailable | 5162s | 1 / 1 / 0 / 0 | 2 |
 | 2026-12-02 | `setup-upgrade.md` | HIGH | da.loop@2026-11-23.1 | 6 agents, max parallel 2 | 1 | 0 | Spec BLOCK then PASS, code BLOCK on B1 then PASS | 0 | unavailable | 5393s | 0 / 0 / 0 / 0 | 2 |
 | 2026-12-02 | `clean-tree-close.md` | LOW | da.loop@2026-12-02.1 | 0 | 0 | 0 | 0 | 0 | unavailable | 158 s | 0 / 0 / 0 / 0 | 0 |
+| 2026-12-02 | `g1-hook-test.md` | LOW | da.loop@2026-12-02.1 | 1 agent | 0 | 0 | 0 | 0 | unavailable | ~2 min | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `adr-gate-wiring.md` | LOW | da.loop@2026-12-02.1 | 0 | 0 | 0 | 0 | 0 | unavailable | ~2 min | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `ci-full-suite.md` | MEDIUM | da.loop@2026-12-02.1 | 0 | 0 | 0 | 0 | 0 | unavailable | ~5 min | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `governance-tab-phase4.md` | HIGH | da.loop@2026-12-02.1 | 5 agents, max parallel 2 | 0 | 0 | spec BLOCK→PASS, code PASS | 0 | unavailable | see run cost | 0 / 0 / 0 / 0 | 0 |
