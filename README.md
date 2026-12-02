@@ -151,7 +151,7 @@ The menu opens in dark mode on first use and remembers your theme. Press `T` to 
 - **Leave the team running.** Press `Q` in the management menu or `Ctrl-b` then `d` to detach from tmux. Projects added while the team is running are available for its next launch.
 - **View the dashboard.** Opening `team` starts or resumes the Docker Compose dashboard for the installed command’s mailbox at **http://localhost:17171**. Reopening the menu reuses the running container when its reader identity matches the selected mailbox. An older container with a different identity is recreated once, briefly interrupting dashboard requests. If Docker is unavailable or an existing container belongs to another checkout or mailbox, the menu displays a warning and team management remains available.
 
-Setup refreshes the launchers and Copilot mailbox extension. It supplies missing agent profiles and mailbox skills and preserves existing workspace instructions and profiles. A Copilot worker started by the launcher offers its own session for registration. The orchestrator confirms it through a correlated request and reply. Native Codex and Claude Code sessions use the mailbox and the session tools available to their host. The host adapter reference covers mixed teams, manual sessions and delivery verification. [Host adapters in the source checkout](workspace/.agents/skills/mailbox-orchestrator/references/host-adapters.md#starting-a-team)
+Setup refreshes the launchers and Copilot mailbox extension. It supplies missing agent profiles and mailbox skills and preserves existing workspace instructions and profiles. It replaces every mailbox skill script and updates the orchestrator's `SKILL.md` and references while keeping their local edits (see [Update an existing mailbox](#update-an-existing-mailbox)). A Copilot worker started by the launcher offers its own session for registration. The orchestrator confirms it through a correlated request and reply. Native Codex and Claude Code sessions use the mailbox and the session tools available to their host. The host adapter reference covers mixed teams, manual sessions and delivery verification. [Host adapters in the source checkout](workspace/.agents/skills/mailbox-orchestrator/references/host-adapters.md#starting-a-team)
 
 ## Delivery package
 
@@ -305,19 +305,27 @@ At intake, the coordinator records its endpoint, a goal UUID and the ordered iss
 
 ### Update an existing mailbox
 
-Run these commands from the updated dashboard checkout with `mailbox` set to the absolute mailbox directory and `orchestrator` set to the registered coordinator endpoint. Stop the old runner before replacing its imported modules. For an installation predating the runner, skip the stop command.
+After pulling the dashboard checkout, run setup with `mailbox` set to the absolute mailbox directory:
 
 ```sh
-scripts=.agents/skills/mailbox-orchestrator/scripts
-python3 "$mailbox/$scripts/status_round_runner.py" --root "$mailbox" stop
 make setup MAILBOX_ROOT="$mailbox"
 ```
 
-Setup refreshes the runner, collection and receive modules, context and allocation helpers and the dispatch client from the same checkout. It saves each differing managed Python file in a new private directory under `.team-runtime-backups/` before replacing that file. Repeating setup with identical programs creates no further backup. Local instructions, templates and custom skill documents are preserved. If setup was interrupted, repeat it before starting the runner. The changed dependency gate invalidates pre-upgrade receipt fingerprints. Reconcile outstanding envelopes through the existing stale-dispatch procedure before issuing fresh work.
+Setup upgrades the mailbox in this order:
 
-For an existing customized orchestrator skill, add a link to the installed `references/next-work.md` and follow it when accepting or changing a goal, accepting a completion report and resuming after interruption. Include its receiving procedure in the local worker instructions. For installations predating wake controls, also merge the wake-control instructions from the workspace template. Restart running participants to load the updated host listener and instructions. After registering the current coordinator and recording the active goal, start its runner and inspect its status.
+1. When the status round runner is running, setup records its endpoint and stops it before any mailbox file is replaced. When its status cannot be read or it cannot be stopped, setup ends with `Cannot check or stop the status round runner. …` before changing the mailbox: stop the orchestrator, wait for the next 15-minute boundary, when the runner ends by itself, and run setup again. If that line repeats, run `status_round_runner.py --root "$mailbox" status` and fix what it reports.
+2. It replaces every mailbox skill script (`.agents/skills/mailbox-*/scripts/*.py`) that differs from the checkout, so the runner and its sibling modules always match.
+3. It updates the orchestrator's `SKILL.md` and `references/*.md` and keeps their local edits: a three-way merge against the published version the installed copy came from, found in the checkout's Git history. Where a local edit overlaps a changed part, the new text wins and setup prints `NOTE: Local edits in <file> could not all be kept; review the backup in <directory>.` The same note appears when the checkout has no Git history to merge with, and the new version is installed.
+4. It runs `reconcile_sessions.py sweep --by setup` once, which records orphans of sessions retired earlier and prints its result. A repeated sweep records nothing.
+5. It starts the runner again for the recorded endpoint, before the images are built. If setup stops between steps 1 and 5, including when interrupted, it prints `The status round runner was stopped for the update and is not running. Start it from the orchestrator.`
+6. It rebuilds the images and recreates a running dashboard with the new code. A stopped dashboard is left for `team` to start.
+
+Every replaced script or document is first saved in a new private directory under `.team-runtime-backups/`. Repeating setup on an up-to-date mailbox creates no further backup. Local instructions (`AGENTS.md`, `CLAUDE.md`), templates, agent profiles and the other skills' documents are preserved; merge changes to them by hand. The changed dependency gate invalidates pre-upgrade receipt fingerprints. Reconcile outstanding envelopes through the existing stale-dispatch procedure before issuing fresh work.
+
+Include the receiving procedure of `references/next-work.md` in the local worker instructions. For installations predating wake controls, also merge the wake-control instructions from the workspace template. Restart running participants to load the updated host listener and instructions. When no runner was running during setup, start it after registering the current coordinator and recording the active goal, with `orchestrator` set to the coordinator endpoint:
 
 ```sh
+scripts=.agents/skills/mailbox-orchestrator/scripts
 python3 "$mailbox/$scripts/status_round_runner.py" --root "$mailbox" start --endpoint "$orchestrator"
 python3 "$mailbox/$scripts/status_round_runner.py" --root "$mailbox" status
 ```

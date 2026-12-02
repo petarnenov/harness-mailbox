@@ -4,10 +4,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +26,7 @@ if args == ['info']:
     sys.exit(int(os.environ.get('FAIL_DAEMON', '0')))
 if args[0] == 'ps':
     if os.environ.get('FAIL_STATUS'):
+        print('Cannot connect to the Docker daemon at unix:///Users/someone/.docker/run/docker.sock', file=sys.stderr)
         sys.exit(1)
     state = pathlib.Path(os.environ['DASHBOARD_STATE'])
     if state.exists():
@@ -76,6 +79,9 @@ if args[0] == 'compose':
         if os.environ.get('SLOW_START'):
             import time
             time.sleep(0.15)
+        if os.environ.get('UP_NOISE'):
+            print('Container private-dashboard-1  Recreated /Users/someone/dashboard')
+            print('Container private-dashboard-1  Healthy', file=sys.stderr)
         state = pathlib.Path(os.environ['DASHBOARD_STATE'])
         if not state.exists() or '--force-recreate' in command:
             state.with_suffix('.user').write_text(os.environ.get('DASHBOARD_USER', ''))
@@ -83,7 +89,7 @@ if args[0] == 'compose':
 '''
 
 
-class WorkflowTests(unittest.TestCase):
+class WorkflowFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -117,13 +123,19 @@ class WorkflowTests(unittest.TestCase):
                         DOCKER=str(self.docker), DOCKER_LOG=str(self.log), INSTALLER_LOG=str(self.installer_log))
 
     def run_workflow(self, command, **changes):
+        env = dict(self.env, **changes)
+        if command == 'setup':
+            # Setup asks Docker whether the dashboard runs; without a state file it is missing.
+            env.setdefault('DASHBOARD_STATE', str(self.app / 'setup-dashboard-state'))
         return subprocess.run(['sh', str(self.app / 'scripts/workflow.sh'), command],
-                              cwd=self.temp.name, env=dict(self.env, **changes),
+                              cwd=self.temp.name, env=env,
                               text=True, capture_output=True, timeout=20)
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
+
+class WorkflowTests(WorkflowFixture):
     def test_team_dashboard_is_scoped_and_only_starts_when_absent_or_stopped(self):
         state = self.app / 'state'
         for status in ('missing', 'stopped', 'running'):
@@ -618,3 +630,415 @@ class WorkflowTests(unittest.TestCase):
         result = self.run_workflow('doctor')
         self.assertNotEqual(0, result.returncode)
         self.assertFalse(marker.exists())
+
+
+
+RUNNER_DIR = Path('.agents/skills/mailbox-orchestrator/scripts')
+RAW_MARKERS = ('RAW-RUNNER-DETAIL', 'Traceback', '/srv/private', 'synthetic-private-detail', 'docker.sock',
+               'Recreated', 'RAW-SWEEP-DETAIL', 'PARTIAL-SWEEP-OUTPUT')
+RUNNER_UNREADABLE = ('Cannot check or stop the status round runner. Stop the orchestrator (its runner ends at '
+                     'the next 15-minute boundary), then run make setup again.')
+RUNNER_STOPPED = ('The status round runner was stopped for the update and is not running. '
+                  'Start it from the orchestrator.')
+RUNNER_NOT_RESTARTED = 'The status round runner could not be restarted. Start it from the orchestrator.'
+SWEEP_INCOMPLETE = 'The orphan sweep did not complete. Run reconcile_sessions.py sweep from the orchestrator.'
+DASHBOARD_NOT_RECREATED = 'The dashboard could not be recreated. Run make restart.'
+ENDPOINT = 'endpoint-fixture'
+
+FAKE_RUNNER = r'''
+import json, os, sys
+args = sys.argv[1:]
+command = args[2]
+docker_log = os.environ['DOCKER_LOG']
+docker_before = [json.loads(line)['args'][0] for line in open(docker_log)] if os.path.exists(docker_log) else []
+with open(os.environ['EVENT_LOG'], 'a') as events:
+    events.write(json.dumps({'step': 'runner-LABEL ' + command, 'args': args, 'docker_before': docker_before}) + '\n')
+noise = ('Traceback (most recent call last):\n  File "/srv/private/status_round_runner.py", line 9\n'
+         'RuntimeError: RAW-RUNNER-DETAIL')
+print(noise, file=sys.stderr)
+if command == 'status':
+    print(os.environ.get('RUNNER_STATUS', ''), end='')
+    sys.exit(int(os.environ.get('RUNNER_STATUS_EXIT', '0')))
+print(noise)
+sys.exit(int(os.environ.get('RUNNER_' + command.upper() + '_EXIT', '0')))
+'''
+FAKE_SWEEP = r'''
+import json, os, sys
+with open(os.environ['EVENT_LOG'], 'a') as events:
+    events.write(json.dumps({'step': 'sweep', 'args': sys.argv[1:]}) + '\n')
+if os.environ.get('SWEEP_EXIT'):
+    print('PARTIAL-SWEEP-OUTPUT')
+    print('Traceback (most recent call last):\nRuntimeError: RAW-SWEEP-DETAIL /srv/private/x', file=sys.stderr)
+    sys.exit(int(os.environ['SWEEP_EXIT']))
+print(os.environ.get('SWEEP_OUT', '{"swept": 0}'))
+'''
+FAKE_INSTALL_TEAM = '''#!/bin/sh
+printf '{"step": "install-team"}\\n' >> "$EVENT_LOG"
+if [ -n "$INSTALL_MARKER" ]; then : > "$INSTALL_MARKER"; sleep 30; fi
+exit "$(( INSTALL_EXIT + 0 ))"
+'''
+
+
+class SetupUpgradeTests(WorkflowFixture):
+    """What make setup does around prepare-team.sh when it updates an existing mailbox."""
+
+    dedicated_mailbox = WorkflowTests.dedicated_mailbox
+
+    def setUp(self):
+        super().setUp()
+        self.events_log = Path(self.temp.name) / 'events.jsonl'
+        self.env['EVENT_LOG'] = str(self.events_log)
+        self.template_dir = self.app / 'workspace' / RUNNER_DIR
+        self.mailbox_dir = self.root / RUNNER_DIR
+
+    def install_fakes(self, installed_runner=True, install_team=True):
+        """Fake runner and sweep in the template, the pre-update runner in the mailbox."""
+        self.write_runner(self.template_dir / 'status_round_runner.py', 'new')
+        (self.template_dir / 'reconcile_sessions.py').write_text(FAKE_SWEEP)
+        if installed_runner:
+            self.mailbox_dir.mkdir(parents=True, exist_ok=True)
+            self.write_runner(self.mailbox_dir / 'status_round_runner.py', 'old')
+        if install_team:
+            (self.app / 'workspace/install-team.sh').write_text(FAKE_INSTALL_TEAM)
+
+    @staticmethod
+    def write_runner(path, label):
+        path.write_text(FAKE_RUNNER.replace('LABEL', label))
+
+    def reset_scenario(self):
+        self.events_log.unlink(missing_ok=True)
+        self.log.unlink(missing_ok=True)
+        self.install_fakes()
+
+    def events(self):
+        if not self.events_log.exists():
+            return []
+        return [json.loads(line) for line in self.events_log.read_text().splitlines()]
+
+    def steps(self):
+        return [event['step'] for event in self.events()]
+
+    def event(self, step):
+        [found] = [event for event in self.events() if event['step'] == step]
+        return found
+
+    @staticmethod
+    def running(endpoint=ENDPOINT):
+        return json.dumps({'running': True, 'endpoint': endpoint})
+
+    def docker_commands(self):
+        return [call['args'][0] for call in self.calls()]
+
+    def recreations(self):
+        return [call for call in self.calls()
+                if call['args'][0] == 'compose' and 'up' in call['args'] and '--help' not in call['args']]
+
+    @staticmethod
+    def output(result):
+        return result.stdout + result.stderr
+
+    def assert_no_raw_text(self, result):
+        for marker in RAW_MARKERS:
+            self.assertNotIn(marker, self.output(result))
+
+    def assert_prepare_team_not_reached(self):
+        self.assertFalse((self.root / 'team').exists())
+        self.assertFalse((self.root / 'install-team.sh').exists())
+        self.assertNotIn('install-team', self.steps())
+        self.assertNotIn('build', self.docker_commands())
+
+    def test_running_runner_is_stopped_then_restarted_with_its_endpoint_before_the_image_build(self):
+        self.install_fakes()
+        result = self.run_workflow('setup', RUNNER_STATUS=self.running())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.steps(), ['runner-old status', 'runner-old stop', 'install-team', 'sweep',
+                                        'runner-new start'])
+        root = str(self.root)
+        self.assertEqual(self.event('runner-old status')['args'], ['--root', root, 'status'])
+        self.assertEqual(self.event('runner-old stop')['args'], ['--root', root, 'stop'])
+        start = self.event('runner-new start')
+        self.assertEqual(start['args'], ['--root', root, 'start', '--endpoint', ENDPOINT])
+        self.assertNotIn('build', start['docker_before'])
+        self.assertNotIn('pull', start['docker_before'])
+        self.assertIn('Setup complete', result.stdout)
+        self.assertNotIn(RUNNER_STOPPED, result.stderr)
+
+    def test_missing_runner_script_runs_no_status_stop_or_start(self):
+        self.install_fakes(installed_runner=False)
+        result = self.run_workflow('setup', RUNNER_STATUS=self.running())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.steps(), ['install-team', 'sweep'])
+        self.assertTrue((self.mailbox_dir / 'status_round_runner.py').is_file())
+
+    def test_runner_that_is_not_running_is_neither_stopped_nor_started(self):
+        for status in ('{"running": false}', '{"running": false, "endpoint": "endpoint-fixture"}'):
+            with self.subTest(status=status):
+                self.reset_scenario()
+                result = self.run_workflow('setup', RUNNER_STATUS=status)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.steps(), ['runner-old status', 'install-team', 'sweep'])
+
+    def test_unreadable_runner_status_ends_setup_before_prepare_team(self):
+        cases = [
+            ('non-zero exit', self.running(), '1'),
+            ('empty output', '', '0'),
+            ('invalid JSON', 'not json at all', '0'),
+            ('not an object', '[]', '0'),
+            ('running missing', '{"endpoint": "endpoint-fixture"}', '0'),
+            ('running not a bool: string', '{"running": "yes", "endpoint": "e"}', '0'),
+            ('running not a bool: number', '{"running": 1, "endpoint": "e"}', '0'),
+            ('running null', '{"running": null}', '0'),
+            ('endpoint missing', '{"running": true}', '0'),
+            ('endpoint empty', '{"running": true, "endpoint": ""}', '0'),
+            ('endpoint not a string', '{"running": true, "endpoint": 7}', '0'),
+        ]
+        for name, status, exit_code in cases:
+            with self.subTest(name):
+                self.reset_scenario()
+                result = self.run_workflow('setup', RUNNER_STATUS=status, RUNNER_STATUS_EXIT=exit_code)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(RUNNER_UNREADABLE, result.stderr)
+                self.assertEqual(self.steps(), ['runner-old status'])
+                self.assert_prepare_team_not_reached()
+                self.assertNotIn('Setup complete', result.stdout)
+                self.assertNotIn(RUNNER_STOPPED, result.stderr)
+                self.assert_no_raw_text(result)
+
+    def test_failed_stop_ends_setup_before_prepare_team_with_the_fixed_line(self):
+        self.install_fakes()
+        result = self.run_workflow('setup', RUNNER_STATUS=self.running(), RUNNER_STOP_EXIT='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(RUNNER_UNREADABLE, result.stderr)
+        self.assertEqual(self.steps(), ['runner-old status', 'runner-old stop'])
+        self.assert_prepare_team_not_reached()
+        self.assertNotIn(RUNNER_STOPPED, result.stderr)
+        self.assert_no_raw_text(result)
+
+    def test_refused_restart_warns_and_setup_completes(self):
+        self.install_fakes()
+        result = self.run_workflow('setup', RUNNER_STATUS=self.running(), RUNNER_START_EXIT='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('WARNING: ' + RUNNER_NOT_RESTARTED, result.stderr)
+        self.assertEqual(self.steps()[-1], 'runner-new start')
+        self.assertIn('build', self.docker_commands())
+        self.assertIn('Setup complete', result.stdout)
+        self.assertNotIn(RUNNER_STOPPED, result.stderr)
+        self.assert_no_raw_text(result)
+
+    def test_failure_between_stop_and_start_reports_the_stopped_runner(self):
+        def fail_install_team():
+            return self.run_workflow('setup', RUNNER_STATUS=self.running(), INSTALL_EXIT='1')
+
+        def fail_prepare_team():
+            external = self.home / 'project'
+            external.mkdir(exist_ok=True)
+            shutil.rmtree(self.root / 'copilot-mailbox', ignore_errors=True)
+            (self.root / 'copilot-mailbox').symlink_to(external, target_is_directory=True)
+            return self.run_workflow('setup', RUNNER_STATUS=self.running())
+
+        for name, run in (('prepare-team fails', fail_prepare_team), ('install-team fails', fail_install_team)):
+            with self.subTest(name):
+                (self.root / 'copilot-mailbox').unlink(missing_ok=True)
+                self.reset_scenario()
+                result = run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stderr.count(RUNNER_STOPPED), 1)
+                self.assertIn('runner-old stop', self.steps())
+                self.assertNotIn('runner-new start', self.steps())
+                self.assertNotIn('Setup complete', result.stdout)
+
+    def test_failure_after_the_restart_does_not_report_a_stopped_runner(self):
+        self.install_fakes()
+        state = self.app / 'state'
+        state.write_text('running')
+        result = self.run_workflow('setup', RUNNER_STATUS=self.running(), DASHBOARD_STATE=str(state),
+                                   FAIL_START='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('runner-new start', self.steps())
+        self.assertNotIn(RUNNER_STOPPED, result.stderr)
+
+    def test_interrupt_between_stop_and_start_reports_the_stopped_runner_and_exits_non_zero(self):
+        for signal_number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(signal=signal_number.name):
+                self.reset_scenario()
+                marker = Path(self.temp.name) / 'install-started'
+                marker.unlink(missing_ok=True)
+                process = subprocess.Popen(
+                    ['sh', str(self.app / 'scripts/workflow.sh'), 'setup'], cwd=self.temp.name,
+                    env=dict(self.env, RUNNER_STATUS=self.running(), INSTALL_MARKER=str(marker)),
+                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                self.addCleanup(self.stop_group, process)
+                self.wait_for(marker)
+                os.killpg(process.pid, signal_number)
+                stdout, stderr = process.communicate(timeout=20)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertEqual(stderr.count(RUNNER_STOPPED), 1, stderr)
+                self.assertNotIn('runner-new start', self.steps())
+                self.assertNotIn('Setup complete', stdout)
+
+    @staticmethod
+    def stop_group(process):
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+
+    @staticmethod
+    def wait_for(path, seconds=10):
+        deadline = time.monotonic() + seconds
+        while not path.exists():
+            if time.monotonic() > deadline:
+                raise AssertionError('The blocked setup step never started.')
+            time.sleep(0.02)
+
+    def test_runner_output_is_not_shown_when_the_runner_works(self):
+        self.install_fakes()
+        result = self.run_workflow('setup', RUNNER_STATUS=self.running())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_no_raw_text(result)
+
+    def test_sweep_runs_once_by_setup_after_install_team_and_prints_its_json(self):
+        self.install_fakes(installed_runner=False)
+        sweep_json = '{"swept": 2, "orphans": ["TASK-1"]}'
+        result = self.run_workflow('setup', SWEEP_OUT=sweep_json)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.steps(), ['install-team', 'sweep'])
+        self.assertEqual(self.event('sweep')['args'], ['--root', str(self.root), 'sweep', '--by', 'setup'])
+        self.assertIn(sweep_json + '\n', result.stdout)
+
+    def test_failed_sweep_discards_its_output_warns_and_setup_continues(self):
+        self.install_fakes()
+        result = self.run_workflow('setup', RUNNER_STATUS=self.running(), SWEEP_EXIT='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('WARNING: ' + SWEEP_INCOMPLETE, result.stderr)
+        self.assertEqual(self.steps()[-2:], ['sweep', 'runner-new start'])
+        self.assertIn('Setup complete', result.stdout)
+        self.assert_no_raw_text(result)
+
+    def test_running_dashboard_is_recreated_after_the_build_with_the_selected_reader(self):
+        owned = self.dedicated_mailbox()
+        owner = f'{owned.stat().st_uid}:{owned.stat().st_gid}'
+        cases = [('running', 'default mailbox', self.root, '65534:65534', None),
+                 ('running', 'owned mailbox', owned, owner, owner),
+                 ('replace-reader', 'owned mailbox', owned, owner, '1:1')]
+        for state_name, label, mailbox, reader, stored_user in cases:
+            with self.subTest(state=state_name, mailbox=label):
+                self.log.unlink(missing_ok=True)
+                (self.bin / 'team').unlink(missing_ok=True)
+                state = self.app / 'state'
+                state.write_text('running')
+                if stored_user:
+                    state.with_suffix('.user').write_text(stored_user)
+                result = self.run_workflow('setup', MAILBOX_ROOT=str(mailbox), DASHBOARD_STATE=str(state),
+                                           UP_NOISE='1')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                [recreate] = self.recreations()
+                self.assertEqual(recreate['args'][7:], ['up', '-d', '--force-recreate', '--no-deps', '--wait',
+                                                        'dashboard'])
+                self.assertEqual(recreate['user'], reader)
+                calls = self.calls()
+                build_index = next(i for i, call in enumerate(calls) if call['args'][7:8] == ['build'])
+                self.assertLess(build_index, calls.index(recreate))
+                self.assertNotIn('Recreated', self.output(result))
+                self.assertNotIn('Healthy', self.output(result))
+                self.assertIn('Setup complete', result.stdout)
+
+    def test_missing_or_stopped_dashboard_is_not_started_by_setup(self):
+        for status in ('missing', 'exited', 'created'):
+            with self.subTest(status=status):
+                self.log.unlink(missing_ok=True)
+                state = self.app / 'state'
+                state.unlink(missing_ok=True)
+                if status != 'missing':
+                    state.write_text(status)
+                result = self.run_workflow('setup', DASHBOARD_STATE=str(state))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.recreations(), [])
+                self.assertEqual(state.read_text() if state.exists() else 'missing', status)
+
+    def test_failed_recreation_reports_only_the_fixed_line(self):
+        state = self.app / 'state'
+        state.write_text('running')
+        result = self.run_workflow('setup', DASHBOARD_STATE=str(state), FAIL_START='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(DASHBOARD_NOT_RECREATED, result.stderr)
+        self.assertNotIn('Setup complete', result.stdout)
+        self.assert_no_raw_text(result)
+
+    def test_failed_dashboard_state_check_reports_the_fixed_line_without_docker_text(self):
+        state = self.app / 'state'
+        result = self.run_workflow('setup', DASHBOARD_STATE=str(state), FAIL_STATUS='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(DASHBOARD_NOT_RECREATED, result.stderr)
+        self.assertEqual(self.recreations(), [])
+        self.assertNotIn('Setup complete', result.stdout)
+        self.assert_no_raw_text(result)
+
+    def test_dashboard_of_another_checkout_keeps_its_fixed_line_and_is_not_recreated(self):
+        state = self.app / 'state'
+        state.write_text('running')
+        foreign = self.root / 'another checkout'
+        foreign.mkdir()
+        result = self.run_workflow('setup', DASHBOARD_STATE=str(state), SERVICE_OWNER=str(foreign))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Dashboard container belongs to another Compose directory.', result.stderr)
+        self.assertIn(DASHBOARD_NOT_RECREATED, result.stderr)
+        self.assertEqual(self.recreations(), [])
+
+    def test_fresh_mailbox_installs_without_backup_runner_or_recreation(self):
+        self.install_fakes(installed_runner=False, install_team=False)
+        result = self.run_workflow('setup', RUNNER_STATUS=self.running())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / '.team-runtime-backups').exists())
+        self.assertEqual([step for step in self.steps() if step.startswith('runner')], [])
+        self.assertEqual(self.recreations(), [])
+        for name in ('team', 'install-team.sh', RUNNER_DIR / 'status_round_runner.py',
+                     '.agents/skills/mailbox-orchestrator/SKILL.md'):
+            self.assertTrue((self.root / name).is_file(), name)
+        self.assertEqual((self.root / '.agents/skills/mailbox-orchestrator/SKILL.md').read_bytes(),
+                         (self.app / 'workspace/.agents/skills/mailbox-orchestrator/SKILL.md').read_bytes())
+
+    def mailbox_files(self):
+        """Bytes, mode and mtime of every mailbox file outside the dashboard checkout."""
+        files = {}
+        for path in sorted(self.root.rglob('*')):
+            relative = path.relative_to(self.root)
+            if relative.parts[0] == 'dashboard' or path.is_dir():
+                continue
+            status = path.lstat()
+            files[str(relative)] = (path.read_bytes() if path.is_file() else os.readlink(path),
+                                    status.st_mode, status.st_mtime_ns)
+        return files
+
+    def test_repeated_setup_on_an_up_to_date_mailbox_changes_nothing(self):
+        first = self.run_workflow('setup')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        before = self.mailbox_files()
+        second = self.run_workflow('setup')
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.mailbox_files(), before)
+        self.assertFalse((self.root / '.team-runtime-backups').exists())
+        self.assertFalse((self.root / 'decisions').exists())
+        self.assertNotIn('NOTE', self.output(second))
+
+    def test_every_new_failure_path_prints_only_its_fixed_line(self):
+        state = self.app / 'state'
+        cases = [
+            ('status exits non-zero', {'RUNNER_STATUS': self.running(), 'RUNNER_STATUS_EXIT': '1'},
+             RUNNER_UNREADABLE),
+            ('status is not JSON', {'RUNNER_STATUS': 'Traceback RAW-RUNNER-DETAIL'}, RUNNER_UNREADABLE),
+            ('stop fails', {'RUNNER_STATUS': self.running(), 'RUNNER_STOP_EXIT': '3'}, RUNNER_UNREADABLE),
+            ('start fails', {'RUNNER_STATUS': self.running(), 'RUNNER_START_EXIT': '3'}, RUNNER_NOT_RESTARTED),
+            ('sweep fails', {'SWEEP_EXIT': '2'}, SWEEP_INCOMPLETE),
+            ('recreation fails', {'DASHBOARD_STATE': str(state), 'FAIL_START': '1'}, DASHBOARD_NOT_RECREATED),
+            ('state check fails', {'DASHBOARD_STATE': str(state), 'FAIL_STATUS': '1'}, DASHBOARD_NOT_RECREATED),
+            ('install fails after stop', {'RUNNER_STATUS': self.running(), 'INSTALL_EXIT': '1'}, RUNNER_STOPPED),
+        ]
+        for name, changes, fixed_line in cases:
+            with self.subTest(name):
+                state.write_text('running')
+                self.reset_scenario()
+                result = self.run_workflow('setup', **dict({'RUNNER_STATUS': '{"running": false}'}, **changes))
+                self.assertIn(fixed_line, result.stderr)
+                self.assert_no_raw_text(result)
+                for line in result.stderr.splitlines():
+                    self.assertRegex(line, r'^(ERROR|WARNING): [A-Z][^/]*\.$')

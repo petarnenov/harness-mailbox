@@ -51,30 +51,54 @@ for file in team install-team.sh copilot-mailbox/start copilot-mailbox/team copi
 done
 
 copy_file "$app/README.md" "$root/README.md" preserve
-runtime=.agents/skills/mailbox-orchestrator/scripts
 backup_dir=
+require_regular() {
+    [ -f "$root/$1" ] && [ ! -L "$root/$1" ] || fail 'A managed mailbox runtime file is not a regular file.'
+}
+back_up() {
+    if [ -z "$backup_dir" ]; then
+        ensure_dir .team-runtime-backups
+        backup_dir=$(mktemp -d "$root/.team-runtime-backups/upgrade.XXXXXX" 2>/dev/null) ||
+            fail 'Cannot create a private mailbox runtime backup directory.'
+    fi
+    cp -p "$root/$1" "$backup_dir/${1##*/}" 2>/dev/null || fail 'Cannot back up an existing mailbox runtime file.'
+}
+# Carry local edits of an installed document over the new template; on a conflict the template wins.
+merge_document() {
+    file=$1
+    if ! present "$root/$file"; then copy_file "$file" "$root/$file" preserve; return; fi
+    require_regular "$file"
+    temp=$(mktemp "$root/${file%/*}/.team-setup.XXXXXX" 2>/dev/null) || fail "Cannot update $file."
+    cp -p "$root/$file" "$temp" 2>/dev/null || fail "Cannot update $file."
+    merged=0
+    python3 "$app/scripts/merge_installed_doc.py" --app "$app" --template "$file" --installed "$root/$file" \
+        --output "$temp" >/dev/null 2>&1 || merged=$?
+    case "$merged" in 0|3) ;; *) fail "Cannot update $file." ;; esac
+    if cmp -s "$temp" "$root/$file"; then
+        rm -f "$temp"
+        temp=
+        return
+    fi
+    back_up "$file"
+    mv -f "$temp" "$root/$file" 2>/dev/null || fail "Cannot update $file."
+    temp=
+    [ "$merged" -eq 0 ] || printf 'NOTE: Local edits in %s could not all be kept; review the backup in %s.\n' \
+        "$file" "${backup_dir#"$root"/}"
+}
 for file in AGENTS.md CLAUDE.md templates/*.json .github/agents/*.agent.md \
     .agents/skills/mailbox-*/SKILL.md .agents/skills/mailbox-*/references/*.md .agents/skills/mailbox-*/scripts/*.py; do
     ensure_dir "$(dirname "$file")"
     case "$file" in
-        "$runtime"/status_round*.py|"$runtime"/receive.py|"$runtime"/pending_wake_work.py|\
-        "$runtime"/work_wake.py|"$runtime"/next_work*.py|"$runtime"/context_pack.py|\
-        "$runtime"/mailbox_layout.py|"$runtime"/dispatch_task.py|"$runtime"/new_task.py|"$runtime"/issue_snapshots.py)
-            # The runner, its imported siblings and the dispatch client must come from one checkout.
+        .agents/skills/mailbox-*/scripts/*.py)
+            # Every mailbox script comes from this checkout, so the runner and its siblings always match.
             if present "$root/$file"; then
-                [ -f "$root/$file" ] && [ ! -L "$root/$file" ] ||
-                    fail 'A managed mailbox runtime file is not a regular file.'
-                if ! cmp -s "$file" "$root/$file"; then
-                    if [ -z "$backup_dir" ]; then
-                        ensure_dir .team-runtime-backups
-                        backup_dir=$(mktemp -d "$root/.team-runtime-backups/upgrade.XXXXXX" 2>/dev/null) ||
-                            fail 'Cannot create a private mailbox runtime backup directory.'
-                    fi
-                    cp -p "$root/$file" "$backup_dir/${file##*/}" 2>/dev/null ||
-                        fail 'Cannot back up an existing mailbox runtime file.'
-                fi
+                require_regular "$file"
+                cmp -s "$file" "$root/$file" || back_up "$file"
             fi
             copy_file "$file" "$root/$file" update
+            ;;
+        .agents/skills/mailbox-orchestrator/SKILL.md|.agents/skills/mailbox-orchestrator/references/*.md)
+            merge_document "$file"
             ;;
         *) copy_file "$file" "$root/$file" preserve ;;
     esac

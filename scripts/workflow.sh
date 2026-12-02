@@ -24,7 +24,7 @@ dashboard_state() {
     # one-off containers for this service without publishing the dashboard port.
     details=$("$DOCKER" ps --all --filter "label=com.docker.compose.project=$PROJECT_NAME" \
         --filter label=com.docker.compose.service=dashboard --filter label=com.docker.compose.oneoff=False \
-        --format '{{.ID}} {{.State}} {{.Label "com.docker.compose.project.working_dir"}}') || return 1
+        --format '{{.ID}} {{.State}} {{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null) || return 1
     if [ -n "$details" ]; then
         container=${details%% *}
         state_and_owner=${details#* }
@@ -32,7 +32,7 @@ dashboard_state() {
         if [ -n "${team_root:-}" ]; then
             # The client path label works across WSL/Docker Desktop VM boundaries.
             # Older containers can still be recognized by their existing bind mount.
-            mount=$("$DOCKER" inspect --format '{{with index .Config.Labels "io.harness-mailbox.root"}}{{.}}{{else}}{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}{{end}}' "$container") || return 1
+            mount=$("$DOCKER" inspect --format '{{with index .Config.Labels "io.harness-mailbox.root"}}{{.}}{{else}}{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}{{end}}' "$container" 2>/dev/null) || return 1
             [ "$mount" -ef "$team_root" ] || fail 'The dashboard is configured for another mailbox.'
         fi
         actual_user=$("$DOCKER" inspect --format '{{.Config.User}}' "$container" 2>/dev/null) || fail 'Cannot verify the dashboard reader identity.'
@@ -153,6 +153,61 @@ prepare_config() {
     fi
 }
 
+RUNNER_SCRIPTS=.agents/skills/mailbox-orchestrator/scripts
+RUNNER_UNREADABLE='Cannot check or stop the status round runner. Stop the orchestrator (its runner ends at the next 15-minute boundary), then run make setup again.'
+runner_endpoint=
+
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
+
+# The endpoint of the running status round runner, or nothing when no runner runs.
+running_runner_endpoint() {
+    report=$(python3 "$1" --root "$data_root" status 2>/dev/null) || return 1
+    printf '%s' "$report" | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+running = report.get("running") if isinstance(report, dict) else None
+endpoint = report.get("endpoint") if isinstance(report, dict) else None
+if not isinstance(running, bool) or (running and not (isinstance(endpoint, str) and endpoint and endpoint.isprintable())):
+    sys.exit(1)
+print(endpoint if running else "")' 2>/dev/null
+}
+
+# A runner keeps the code it started with, so stop it before its modules are replaced.
+stop_status_runner() {
+    runner="$data_root/$RUNNER_SCRIPTS/status_round_runner.py"
+    [ -f "$runner" ] || return 0
+    runner_endpoint=$(running_runner_endpoint "$runner") || fail "$RUNNER_UNREADABLE"
+    [ -n "$runner_endpoint" ] || return 0
+    python3 "$runner" --root "$data_root" stop >/dev/null 2>&1 || fail "$RUNNER_UNREADABLE"
+    trap 'warn "The status round runner was stopped for the update and is not running. Start it from the orchestrator."' EXIT
+    trap 'exit 1' INT HUP TERM
+}
+
+restart_status_runner() {
+    [ -n "$runner_endpoint" ] || return 0
+    trap - EXIT INT HUP TERM
+    python3 "$data_root/$RUNNER_SCRIPTS/status_round_runner.py" --root "$data_root" start \
+        --endpoint "$runner_endpoint" >/dev/null 2>&1 ||
+        warn 'The status round runner could not be restarted. Start it from the orchestrator.'
+}
+
+sweep_orphans() {
+    if sweep=$(python3 "$data_root/$RUNNER_SCRIPTS/reconcile_sessions.py" --root "$data_root" sweep --by setup 2>/dev/null); then
+        printf '%s\n' "$sweep"
+    else
+        warn 'The orphan sweep did not complete. Run reconcile_sessions.py sweep from the orchestrator.'
+    fi
+}
+
+# A running dashboard keeps its old image until it is recreated; a stopped one is left for team to start.
+recreate_running_dashboard() {
+    select_dashboard_user
+    state=$(dashboard_state) || fail 'The dashboard could not be recreated. Run make restart.'
+    case "$state" in running|replace-reader) ;; *) return 0 ;; esac
+    compose up -d --force-recreate --no-deps --wait dashboard >/dev/null 2>&1 ||
+        fail 'The dashboard could not be recreated. Run make restart.'
+}
+
 build_tools() {
     "$DOCKER" build --file "$APP_DIR/Dockerfile.tools" --tag "$TOOLS_IMAGE" "$APP_DIR"
 }
@@ -192,11 +247,15 @@ case "${1:-help}" in
         doctor_deps
         prepare_config
         doctor_config
+        stop_status_runner
         sh scripts/prepare-team.sh "$data_root"
         sh "$data_root/install-team.sh"
+        sweep_orphans
+        restart_status_runner
         build_tools
         "$DOCKER" pull "$NODE_IMAGE"
         compose build
+        recreate_running_dashboard
         printf 'Setup complete. Open a new terminal and run team.\n'
         ;;
     build) doctor_deps; doctor_config; compose build ;;
@@ -268,7 +327,7 @@ case "${1:-help}" in
             --mount "type=bind,source=$APP_DIR,target=/workspace,readonly" \
             --mount "type=bind,source=$APP_DIR/.coverage-output,target=/coverage" \
             --workdir /workspace "$TOOLS_IMAGE" sh -c \
-            'measure="python -B -m coverage run --branch --source=server,dependency_graph,dispatch_gate,delivery_process,context_graph,factory_floor,$SCRIPT_TESTS,workspace/copilot-mailbox,workspace/.agents/skills/mailbox-register-sessions/scripts --omit=*/test_*.py" && $measure -m unittest discover -s tests -v && $measure --append -m unittest discover -s "$SCRIPT_TESTS" -v && python -B -m coverage report -m && python -B -m coverage json -o /coverage/coverage.json && python -B -m coverage html -d /coverage/html'
+            'measure="python -B -m coverage run --branch --source=scripts,server,dependency_graph,dispatch_gate,delivery_process,context_graph,factory_floor,$SCRIPT_TESTS,workspace/copilot-mailbox,workspace/.agents/skills/mailbox-register-sessions/scripts --omit=*/test_*.py" && $measure -m unittest discover -s tests -v && $measure --append -m unittest discover -s "$SCRIPT_TESTS" -v && python -B -m coverage report -m && python -B -m coverage json -o /coverage/coverage.json && python -B -m coverage html -d /coverage/html'
         ;;
     *) fail 'Unknown command. Run make help.' ;;
 esac
