@@ -1,0 +1,336 @@
+"""Factory watcher autostart: the team window and the watcher role of the launcher, with fake tmux and claude."""
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+import fcntl
+
+import test_copilot_team as base
+from test_copilot_team import is_watcher_window
+
+
+PLUGIN = base.PLUGIN
+WATCHER_SCRIPT = '.agents/skills/mailbox-orchestrator/scripts/watch_factory.py'
+ALLOWED_TOOLS = (f'Bash({WATCHER_SCRIPT}:*),Bash(python3 {WATCHER_SCRIPT}:*),'
+                 'Read,Glob,Grep,PushNotification')
+WATCHER_ARGV = ['--allowedTools', ALLOWED_TOOLS, '--', '/loop 15m /mailbox-watcher']
+NOT_ON_PATH = 'Claude Code is not on PATH, so the factory watcher was not started.\n'
+WINDOW_FAILED = 'Could not start the factory watcher window.\n'
+ALREADY_RUNNING = 'A factory watcher is already running in this mailbox.\n'
+REQUIRES_CLAUDE = 'The factory watcher takes no objective or projects and requires --harness claude.\n'
+
+
+class WatcherWindowTests(base.TeamFixture):
+    def new_team(self, *projects):
+        code, errors, attached = self.invoke(*(projects or ('alpha',)))
+        self.assertEqual(code, 0, errors)
+        return errors, attached
+
+    def lose_watcher(self):
+        """The watcher process exited: its lock is released and its pane is gone."""
+        self.server.release_watcher()
+        for pane, (_, role) in list(self.server.panes.items()):
+            if role == '' and pane != '%0':
+                del self.server.panes[pane]
+        self.server.calls.clear()
+
+    def test_new_team_opens_one_watcher_window_with_exact_argv_cwd_and_environment(self):
+        self.new_team('alpha', 'beta.v2')
+        self.assertEqual(self.watcher_windows(), [self.expected_watcher_window()])
+        window, = self.watcher_windows()
+        self.assertEqual(window[window.index('-c') + 1], str(self.root))
+        self.assertEqual(window[window.index('-n') + 1], 'watcher')
+
+    def test_reconnect_opens_one_watcher_window_when_none_runs(self):
+        self.new_team()
+        self.lose_watcher()
+        code, errors, attached = self.invoke('alpha', inside_tmux=True)
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(self.watcher_windows(), [self.expected_watcher_window()])
+        self.assertFalse(any(call[0] in ('new-session', 'kill-session') for call in self.server.calls))
+        attached.assert_called_once()
+
+    def test_held_watcher_lock_prevents_a_second_window_on_the_new_team_path(self):
+        with (self.root / '.mailbox-watcher.lock').open('w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.new_team()[0], '')
+        self.assertEqual(self.watcher_windows(), [])
+
+    def test_held_watcher_lock_prevents_a_second_window_on_the_reconnect_path(self):
+        self.new_team()
+        self.server.calls.clear()
+        code, errors, _ = self.invoke('alpha')
+        self.assertEqual((code, errors), (0, ''))
+        self.assertEqual(self.watcher_windows(), [])
+
+    def test_reopening_the_team_many_times_leaves_one_watcher(self):
+        self.new_team()
+        for _ in range(3):
+            code, errors, _ = self.invoke('alpha')
+            self.assertEqual((code, errors), (0, ''))
+        self.assertEqual(len(self.watcher_windows()), 1)
+        self.assertEqual([role for _, role in self.server.panes.values() if role == ''], [''])
+
+    def test_missing_claude_still_starts_the_team_and_prints_one_fixed_line(self):
+        code, errors, attached = self.invoke('alpha', '--orchestrator-harness', 'codex',
+                                             '--worker-harness', 'codex', missing='claude')
+        self.assertEqual((code, errors), (0, NOT_ON_PATH))
+        self.assertEqual(self.watcher_windows(), [])
+        self.assertEqual([call[0] for call in self.server.calls].count('new-window'), 1)
+        attached.assert_called_once()
+
+    def test_missing_claude_on_the_reconnect_path_changes_nothing(self):
+        self.new_team()
+        self.lose_watcher()
+        code, errors, attached = self.invoke('alpha', missing='claude')
+        self.assertEqual((code, errors), (0, NOT_ON_PATH))
+        self.assertFalse(any(call[0] in ('new-window', 'new-session', 'kill-session')
+                             for call in self.server.calls))
+        attached.assert_called_once()
+
+    def assert_team_survives_failed_watcher_window(self):
+        self.server.fail_watcher = True
+        code, errors, attached = self.invoke('alpha')
+        self.assertEqual((code, errors), (0, WINDOW_FAILED))
+        self.assertFalse(any(call[0] == 'kill-session' for call in self.server.calls))
+        self.assertEqual(sorted(role for _, role in self.server.panes.values() if role), ['alpha', 'orchestrator'])
+        attached.assert_called_once()
+
+    def test_tmux_failure_on_the_watcher_window_of_a_new_team_never_fails_or_rolls_back(self):
+        self.assert_team_survives_failed_watcher_window()
+
+    def test_tmux_failure_on_the_watcher_window_of_a_reconnect_never_fails_or_rolls_back(self):
+        self.new_team()
+        self.lose_watcher()
+        self.assert_team_survives_failed_watcher_window()
+
+    def test_unreadable_watcher_lock_never_fails_the_team(self):
+        (self.root / '.mailbox-watcher.lock').symlink_to(self.root / 'projects.json')
+        code, errors, attached = self.invoke('alpha')
+        self.assertEqual((code, errors), (0, WINDOW_FAILED))
+        self.assertEqual(self.watcher_windows(), [])
+        attached.assert_called_once()
+
+    def test_watcher_pane_is_not_a_roster_role(self):
+        self.new_team('alpha', 'beta.v2')
+        self.assertEqual(sorted(role for _, role in self.server.panes.values() if role),
+                         ['alpha', 'beta.v2', 'orchestrator'])
+        self.assertEqual(len(self.server.panes), 4)
+        code, errors, _ = self.invoke('alpha')
+        self.assertNotEqual(code, 0)
+        self.assertIn('different team', errors)
+
+    def test_missing_member_is_still_reported_with_a_watcher_present(self):
+        self.new_team('alpha')
+        worker = next(pane for pane, (_, role) in self.server.panes.items() if role == 'alpha')
+        del self.server.panes[worker]
+        self.server.calls.clear()
+        code, errors, attached = self.invoke('alpha')
+        self.assertNotEqual(code, 0)
+        self.assertIn('A team member is missing', errors)
+        self.assertFalse(any(call[0] in ('new-window', 'new-session', 'kill-session')
+                             for call in self.server.calls))
+        attached.assert_not_called()
+
+    def test_launch_pane_for_the_watcher_sets_no_route_or_pane_pin(self):
+        lock_descriptors = []
+        with patch('os.set_inheritable', side_effect=lambda descriptor, _: lock_descriptors.append(descriptor)):
+            code, errors, executed = self.invoke('--launch-pane', 'watcher', '--harness', 'claude',
+                                                 inside_tmux=True, pane='%9')
+        for descriptor in lock_descriptors:
+            self.addCleanup(os.close, descriptor)
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(len(lock_descriptors), 1)
+        options = [call for call in self.server.calls if call[0] == 'set-option']
+        self.assertFalse(any('@copilot_route' in call or '@mailbox_initial_pid' in call for call in options))
+        tool, argv = executed.call_args.args
+        self.assertEqual((tool, argv), ('claude', ['claude', *WATCHER_ARGV]))
+
+
+FAKE_CLAUDE = '''#!{python}
+import fcntl, json, os, sys
+lock = os.open(os.path.join(os.environ['HARNESS_MAILBOX_ROOT'], '.mailbox-watcher.lock'), os.O_RDWR)
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    held = False
+except BlockingIOError:
+    held = True
+keys = ('HARNESS_MAILBOX_ROOT', 'HARNESS_MAILBOX_CWD', 'HARNESS_MAILBOX_ROUTE', 'HARNESS_MAILBOX_WORKER_NUMBER',
+        'HARNESS_MAILBOX_AGENT_PID', 'OTEL_RESOURCE_ATTRIBUTES', 'CLAUDE_CODE_ENABLE_TELEMETRY')
+print(json.dumps({{'cwd': os.getcwd(), 'options': sys.argv[1:], 'lock_held': held, 'pid': os.getpid(),
+                   'env': {{key: os.environ.get(key) for key in keys}}}}), flush=True)
+'''
+FAKE_TMUX = '''#!/bin/sh
+printf '%s\\n' "$*" >> "$TMUX_LOG"
+[ "$1" = display-message ] && echo "$PPID"
+exit 0
+'''
+
+
+class SurvivingWatcherSessionTests(base.TeamFixture):
+    def survive_through_the_watcher_pane_only(self):
+        """The members exited and the orchestrator lock is gone; only the watcher pane keeps the session."""
+        self.assertEqual(self.invoke('alpha')[0], 0)
+        for pane, (_, role) in list(self.server.panes.items()):
+            if role:
+                del self.server.panes[pane]
+        self.server.owner.close()
+        self.server.owner = None
+        self.server.calls.clear()
+
+    def release_session(self, team):
+        """What release_surviving_session does: the old session keeps its name no more."""
+        self.released.append(team)
+        self.server.projects = None
+
+    def reopen(self):
+        self.released = []
+        previous = {'owned': {}, 'session': 'old'}
+        with patch.dict(self.program.__globals__['control'],
+                        {'managed_team': lambda *args, **kwargs: previous,
+                         'release_surviving_session': self.release_session}):
+            return self.invoke('alpha'), previous
+
+    def test_reopening_a_team_that_survives_only_through_the_watcher_releases_it_and_starts_a_new_team(self):
+        self.survive_through_the_watcher_pane_only()
+        (code, errors, attached), previous = self.reopen()
+        self.assertEqual((code, errors), (0, ''))
+        self.assertEqual(self.released, [previous])
+        self.assertEqual([call[0] for call in self.server.calls].count('new-session'), 1)
+        self.assertEqual(sorted(role for _, role in self.server.panes.values() if role),
+                         ['alpha', 'orchestrator'])
+        attached.assert_called_once()
+
+    def test_the_watcher_of_the_released_session_keeps_its_lock_and_no_second_watcher_window_opens(self):
+        self.survive_through_the_watcher_pane_only()
+        (code, errors, _), _ = self.reopen()
+        self.assertEqual((code, errors), (0, ''))
+        self.assertEqual(self.watcher_windows(), [])
+        with (self.root / '.mailbox-watcher.lock').open('a') as probe:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class WatcherLauncherTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base_directory = Path(directory.name).resolve()
+        self.root = base_directory / 'mailbox with spaces'
+        shutil.copytree(PLUGIN, self.root / 'copilot-mailbox')
+        self.launcher = self.root / 'copilot-mailbox' / 'start'
+        self.bin = base_directory / 'bin'
+        self.bin.mkdir()
+        self.install('claude', FAKE_CLAUDE.format(python=sys.executable))
+        self.install('tmux', FAKE_TMUX)
+        self.tmux_log = base_directory / 'tmux.log'
+        self.environment = {'PATH': str(self.bin) + os.pathsep + os.defpath, 'TMUX_LOG': str(self.tmux_log)}
+
+    def install(self, name, text):
+        binary = self.bin / name
+        binary.write_text(text, encoding='utf-8')
+        binary.chmod(stat.S_IRWXU)
+
+    def launch(self, *args, **environment):
+        return subprocess.run([sys.executable, str(self.launcher), 'watcher', *args],
+                              env={**self.environment, **environment}, capture_output=True, text=True,
+                              timeout=10, check=False)
+
+    def report(self, *args, **environment):
+        result = self.launch(*args, **environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_watcher_runs_claude_in_the_mailbox_root_with_exactly_the_watcher_argv(self):
+        report = self.report('--harness', 'claude')
+        self.assertEqual(report['options'], WATCHER_ARGV)
+        self.assertEqual(report['cwd'], str(self.root))
+        self.assertEqual(report['env']['HARNESS_MAILBOX_ROUTE'], 'watcher')
+        self.assertEqual(report['env']['HARNESS_MAILBOX_CWD'], str(self.root))
+        self.assertIsNone(report['env']['HARNESS_MAILBOX_WORKER_NUMBER'])
+
+    def test_model_and_effort_precede_the_watcher_prompt(self):
+        report = self.report('--harness', 'claude', '--model', 'example', '--reasoning-effort', 'low')
+        self.assertEqual(report['options'], ['--model', 'example', '--effort', 'low', *WATCHER_ARGV])
+
+    def test_watcher_needs_no_registry_and_creates_no_route_directories(self):
+        self.assertFalse((self.root / 'projects.json').exists())
+        self.report('--harness', 'claude')
+        for directory in ('inbox', 'outbox', 'archive'):
+            self.assertFalse((self.root / directory / 'watcher').exists(), directory)
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()),
+                         ['.mailbox-watcher.lock', 'copilot-mailbox'])
+
+    def test_claude_process_holds_the_watcher_lock_through_exec(self):
+        self.assertTrue(self.report('--harness', 'claude')['lock_held'])
+
+    def test_second_launch_while_the_lock_is_held_exits_with_the_fixed_message(self):
+        with (self.root / '.mailbox-watcher.lock').open('w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = self.launch('--harness', 'claude')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, '', ALREADY_RUNNING))
+
+    def test_orchestrator_lock_does_not_block_the_watcher(self):
+        with (self.root / '.copilot-mailbox-orchestrator.lock').open('w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertTrue(self.report('--harness', 'claude')['lock_held'])
+
+    def test_watcher_requires_the_claude_harness_and_takes_no_objective_or_projects(self):
+        cases = {'default harness': (), 'copilot': ('--harness', 'copilot'), 'codex': ('--harness', 'codex'),
+                 'objective': ('--harness', 'claude', '--objective', 'ship'),
+                 'projects': ('--harness', 'claude', '--project', 'alpha')}
+        for name, args in cases.items():
+            with self.subTest(name):
+                result = self.launch(*args)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, '', REQUIRES_CLAUDE))
+                self.assertFalse((self.root / '.mailbox-watcher.lock').exists())
+
+    def test_missing_claude_executable_reports_a_fixed_message(self):
+        (self.bin / 'claude').unlink()
+        result = self.launch('--harness', 'claude')
+        self.assertEqual((result.returncode, result.stderr),
+                         (1, 'Claude Code could not start. Check the installation.\n'))
+
+    def test_telemetry_role_is_watcher_when_the_mailbox_opted_in(self):
+        (self.root / 'telemetry').mkdir()
+        attributes = self.report('--harness', 'claude')['env']['OTEL_RESOURCE_ATTRIBUTES']
+        self.assertEqual(attributes, 'mailbox.project=watcher,mailbox.role=watcher')
+        self.assertEqual(self.report('--harness', 'claude')['env']['CLAUDE_CODE_ENABLE_TELEMETRY'], '1')
+
+    def test_no_telemetry_without_the_opt_in_directory(self):
+        env = self.report('--harness', 'claude')['env']
+        self.assertIsNone(env['OTEL_RESOURCE_ATTRIBUTES'])
+        self.assertIsNone(env['CLAUDE_CODE_ENABLE_TELEMETRY'])
+
+    def test_telemetry_roles_stay_distinct_for_every_participant(self):
+        (self.root / 'telemetry').mkdir()
+        telemetry = runpy.run_path(str(self.launcher))['telemetry_environment']
+        roles = {'watcher': telemetry({}, self.root, 'watcher', False, '1', True),
+                 'orchestrator': telemetry({}, self.root, 'orchestrator', False, '1'),
+                 'worker': telemetry({}, self.root, 'alpha', True, '2')}
+        for role, environment in roles.items():
+            with self.subTest(role):
+                attributes = environment['OTEL_RESOURCE_ATTRIBUTES'].split(',')
+                self.assertIn('mailbox.role=' + role, attributes)
+        self.assertNotIn('mailbox.role=watcher', roles['orchestrator']['OTEL_RESOURCE_ATTRIBUTES'])
+        self.assertNotIn('mailbox.role=watcher', roles['worker']['OTEL_RESOURCE_ATTRIBUTES'])
+
+    def test_watcher_pane_is_marked_so_team_stop_finds_it(self):
+        report = self.report('--harness', 'claude', TMUX_PANE='%9')
+        logged = self.tmux_log.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(logged[-1], ' '.join([
+            'set-option -p -t %9 @mailbox_root', str(self.root), ';',
+            'set-option -p -t %9 @mailbox_agent_pid', str(report['pid'])]))
+        self.assertFalse(any('@copilot_route' in line for line in logged))
+
+
+if __name__ == '__main__':
+    unittest.main()

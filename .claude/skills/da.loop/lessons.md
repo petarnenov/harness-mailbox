@@ -72,6 +72,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-01 | `orphan-tasks.md` | HIGH | da.loop@2026-11-23.1 | 10 agents, max parallel 4 | 3 | 0 | Spec PASS after 3 rounds, code BLOCK on R1 then PASS | 0 | unavailable | 5162s | 1 / 1 / 0 / 0 | 2 |
 | 2026-12-02 | `setup-upgrade.md` | HIGH | da.loop@2026-11-23.1 | 6 agents, max parallel 2 | 1 | 0 | Spec BLOCK then PASS, code BLOCK on B1 then PASS | 0 | unavailable | 5393s | 0 / 0 / 0 / 0 | 2 |
 | 2026-12-02 | `clean-tree-close.md` | LOW | da.loop@2026-12-02.1 | 0 | 0 | 0 | 0 | 0 | unavailable | 158 s | 0 / 0 / 0 / 0 | 0 |
+| 2026-12-02 | `watcher-tmux-autostart.md` | HIGH | da.loop@2026-12-02.3 | 4 agents | 1 | 0 | 0 | 0 | unavailable | ~60 min | 1 / 3 / 0 / 0 | 0 |
 | 2026-12-02 | `macos-host-tests.md` | LOW | da.loop@2026-12-02.3 | 1 agent | 0 | 0 | 0 | 0 | unavailable | ~25 min | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `preflight-hooks-matrix.md` | LOW | da.loop@2026-12-02.3 | 0 | 0 | 0 | 0 | 0 | unavailable | ~3 min | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `project-hook-settings.md` | MEDIUM | da.loop@2026-12-02.2 | 1 agent | 0 | 0 | 0 | 0 | unavailable | ~6 min | 0 / 0 / 0 / 0 | 0 |

@@ -5,7 +5,7 @@ description: Watch the mailbox factory (orchestrator, status round runner, worke
 
 # Watch the factory and report incidents
 
-Run this skill in its own Claude Code session, separate from the orchestrator and the workers, so the watching continues when another session ends. Use the mailbox root supplied by the caller (`HARNESS_MAILBOX_ROOT` in an autonomous session, otherwise normally `~/harness-mailbox`). Write everything addressed to the user in Bulgarian, as the mailbox `AGENTS.md` requires.
+The team launcher starts this skill automatically in a `watcher` tmux window (`/loop 15m /mailbox-watcher`), one per mailbox; starting it by hand as described here stays valid. Run this skill in its own Claude Code session, separate from the orchestrator and the workers, so the watching continues when another session ends. Use the mailbox root supplied by the caller (`HARNESS_MAILBOX_ROOT` in an autonomous session, otherwise normally `~/harness-mailbox`). Write everything addressed to the user in Bulgarian, as the mailbox `AGENTS.md` requires.
 
 ## Boundary
 

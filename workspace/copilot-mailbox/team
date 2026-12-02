@@ -47,6 +47,15 @@ def coordinator_running(root):
     return False
 
 
+def watcher_running(root):
+    with open_lock(root / ".mailbox-watcher.lock") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 def worker_slot(project, number):
     return project if str(number) == "1" else f"{project}+{number}"
 
@@ -85,7 +94,8 @@ def launch_pane(launcher):
             slot = worker_slot(route, os.environ["HARNESS_MAILBOX_WORKER_NUMBER"])
         tmux("set-option", "-p", "-t", pane, "@copilot_route", slot)
 
-    runpy.run_path(str(launcher))["main"](on_ready=ready)
+    # The watcher is an agent pane, not a roster role: it carries no route or team token.
+    runpy.run_path(str(launcher))["main"](on_ready=None if sys.argv[1] == "watcher" else ready)
 
 
 def pane_roles(name, socket=None):
@@ -187,6 +197,23 @@ def create_team(root, launcher, name, projects, slots, orchestrator, workers):
     return socket or None
 
 
+def ensure_watcher(root, launcher, name, socket):
+    """Open the one factory watcher window; a failure never affects the team."""
+    try:
+        if watcher_running(root):
+            return
+        if not shutil.which("claude"):
+            print("Claude Code is not on PATH, so the factory watcher was not started.", file=sys.stderr)
+            return
+        environment = ["-e", "PATH=" + os.environ["PATH"]]
+        for variable in PROFILE_DIRECTORIES:
+            environment.extend(["-e", variable + "=" + os.environ.get(variable, "")])
+        tmux("new-window", "-d", "-n", "watcher", "-c", str(root), "-t", "=" + name + ":", *environment,
+             str(launcher.with_name("team")), "--launch-pane", "watcher", "--harness", "claude", socket=socket)
+    except (OSError, KeyError, subprocess.SubprocessError):
+        print("Could not start the factory watcher window.", file=sys.stderr)
+
+
 def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_target=False):
     launcher = root / "copilot-mailbox" / "start"
     if not launcher.is_file() or not os.access(launcher, os.X_OK):
@@ -226,6 +253,7 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
         if sorted(role for role in roles.values() if role) != sorted(["orchestrator", *slots]):
             raise StartupError("A team member is missing. The other tmux panes are still open.")
         coordinator = next(pane for pane, role in roles.items() if role == "orchestrator")
+        ensure_watcher(root, launcher, name, socket)
         observed = tmux("display-message", "-p", "-t", coordinator, control["IDENTITY"] + " #{socket_path}",
                         socket=socket).stdout.rstrip("\n")
         identity, _, observed_socket = observed.partition(" ")

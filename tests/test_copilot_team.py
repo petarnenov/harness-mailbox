@@ -18,7 +18,12 @@ from unittest.mock import patch
 PLUGIN = Path(__file__).resolve().parents[1] / 'workspace' / 'copilot-mailbox'
 
 
-class CopilotTeamTests(unittest.TestCase):
+def is_watcher_window(call):
+    return call[0] == 'new-window' and call[call.index('-n') + 1] == 'watcher'
+
+
+class TeamFixture(unittest.TestCase):
+    """Isolated mailbox root, fake tmux and the invoke() entry point shared by the team suites."""
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -60,6 +65,19 @@ class CopilotTeamTests(unittest.TestCase):
                 status = stopped.code
         return status, errors.getvalue(), attach
 
+    def watcher_windows(self):
+        return [call for call in self.server.calls if is_watcher_window(call)]
+
+    def expected_watcher_window(self):
+        name = self.program.__globals__['session_name'](self.root)
+        profile = [part for variable in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME', 'GH_CONFIG_DIR',
+                                          'XDG_CONFIG_HOME') for part in ('-e', variable + '=')]
+        return ('new-window', '-d', '-n', 'watcher', '-c', str(self.root), '-t', '=' + name + ':',
+                '-e', 'PATH=' + os.defpath, *profile,
+                str(self.plugin / 'team'), '--launch-pane', 'watcher', '--harness', 'claude')
+
+
+class CopilotTeamTests(TeamFixture):
     def test_repeated_project_starts_distinct_workers_with_one_coordinator_and_project_scope(self):
         code, errors, attached = self.invoke('alpha', 'beta.v2', 'alpha')
         self.assertEqual(code, 0, errors)
@@ -72,7 +90,9 @@ class CopilotTeamTests(unittest.TestCase):
         self.assertEqual(coordinator[coordinator.index('--model') + 1], 'auto')
         self.assertCountEqual([value for flag, value in zip(coordinator, coordinator[1:]) if flag == '--project'],
                               ['alpha', 'beta.v2'])
-        workers = [call[call.index(launcher) + 1:] for call in calls if call[0] == 'new-window']
+        self.assertEqual(self.watcher_windows(), [self.expected_watcher_window()])
+        workers = [call[call.index(launcher) + 1:] for call in calls
+                   if call[0] == 'new-window' and not is_watcher_window(call)]
         self.assertCountEqual([w[2] for w in workers], ['alpha', 'beta.v2', 'alpha'])
         numbers = [(w[2], w[w.index('--worker-number') + 1] if '--worker-number' in w else '1') for w in workers]
         self.assertCountEqual(numbers, [('alpha', '1'), ('alpha', '2'), ('beta.v2', '1')])
@@ -90,7 +110,9 @@ class CopilotTeamTests(unittest.TestCase):
         result, errors, _ = self.invoke('beta.v2', 'alpha', '--model', 'example-model',
                                       '--reasoning-effort', 'high')
         self.assertEqual(result, 0, errors)
-        startup = [c for c in self.server.calls if c[0] in ('new-session', 'new-window')]
+        self.assertEqual(len(self.watcher_windows()), 1)
+        startup = [c for c in self.server.calls
+                   if c[0] in ('new-session', 'new-window') and not is_watcher_window(c)]
         self.assertTrue(startup)
         self.assertEqual(len(startup), 3)
         for call in startup:
@@ -117,7 +139,9 @@ class CopilotTeamTests(unittest.TestCase):
                     '--worker-model', 'builder', '--worker-effort', 'low')
                 self.assertEqual(status, 0, error)
                 self.assertEqual(self.server.status_left.strip(), f'[{orchestrator.capitalize()}]')
-                commands = [c for c in self.server.calls if c[0] in ('new-session', 'new-window')]
+                self.assertEqual(self.watcher_windows(), [self.expected_watcher_window()])
+                commands = [c for c in self.server.calls
+                            if c[0] in ('new-session', 'new-window') and not is_watcher_window(c)]
                 self.assertEqual(len(commands), 3)
                 for pane in commands:
                     expected = (orchestrator, 'planner', 'high') if pane[0] == 'new-session' else (worker, 'builder', 'low')
@@ -141,7 +165,9 @@ class CopilotTeamTests(unittest.TestCase):
                 self.assertFalse(any(c[0] == 'new-session' for c in self.server.calls))
         status, error, _ = self.invoke(*args, missing='copilot')
         self.assertEqual(status, 0, error)
-        created = [c for c in self.server.calls if c[0] in ('new-session', 'new-window')]
+        self.assertEqual(len(self.watcher_windows()), 1)
+        created = [c for c in self.server.calls
+                   if c[0] in ('new-session', 'new-window') and not is_watcher_window(c)]
         self.assertEqual(len(created), 2)
         for pane in created:
             self.assertNotIn('--model', pane)
@@ -363,6 +389,8 @@ class TmuxDouble:
         self.status_left = '[#{session_name}] '
         self.fail_on = None
         self.coordinator_starts = True
+        self.fail_watcher = False
+        self.watcher_owner = None
         self.panes = {}
 
     def close(self):
@@ -370,6 +398,12 @@ class TmuxDouble:
         if self.owner is not None:
             self.owner.close()
             self.owner = None
+        self.release_watcher()
+
+    def release_watcher(self):
+        if self.watcher_owner is not None:
+            self.watcher_owner.close()
+            self.watcher_owner = None
 
     def __call__(self, arguments, *, check, **options):
         executable, *rest = arguments
@@ -384,7 +418,8 @@ class TmuxDouble:
         command = args[0]
         stdout = ''
         code = 0
-        if command == self.fail_on:
+        watcher_window = command == 'new-window' and args[args.index('-n') + 1] == 'watcher'
+        if command == self.fail_on or (watcher_window and self.fail_watcher):
             code = 1
         elif command == 'new-session':
             stdout = '%0\n'
@@ -394,6 +429,13 @@ class TmuxDouble:
         elif command == 'display-message':
             token = 'ab' * 16
             stdout = f'$7|100|123|200|{token}|{token}|orchestrator|200 {self.socket_path}\n'
+        elif watcher_window:
+            # The watcher pane has no route; its Claude process holds the lock through exec.
+            pane = '%' + str(len(self.panes))
+            self.panes[pane] = (0, '')
+            self.watcher_owner = (self.root / '.mailbox-watcher.lock').open('a')
+            fcntl.flock(self.watcher_owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stdout = pane + '\n'
         elif command == 'new-window':
             pane = '%' + str(len(self.panes))
             self.panes[pane] = (0, args[args.index('-n') + 1])

@@ -136,6 +136,25 @@ class AgentPaneTests(unittest.TestCase):
         self.assertFalse(state['foreign'])
         self.assertEqual(state['panes'], {'orchestrator': '%20', 'alpha': '%21', 'beta': '%22'})
 
+    def test_watcher_window_is_stopped_with_the_team_through_its_agent_markers(self):
+        self.rows[3] = self.agent('%30', '950', '950', 'watcher')
+        state = control.managed_team(self.root)
+        self.assertEqual(state['agent_windows'], {'%30': 'watcher'})
+        self.assertEqual(state['panes'], {'orchestrator': '%20', 'alpha': '%21', 'beta': '%22'})
+        self.assertFalse(state['foreign'])
+        control.stop_managed(self.root, state)
+        self.assertEqual(self.kills(), ['kill-pane -t %30', 'kill-pane -t %21', 'kill-pane -t %22',
+                                        'kill-pane -t %20'])
+
+    def test_team_stop_ends_the_background_watch_factory_that_left_the_watcher_pane(self):
+        self.rows[3] = self.agent('%30', '950', '950', 'watcher')
+        self.add_process(970, 1, agent=950)
+        self.add_process(971, 1, agent=777)
+        self.keep_processes = True
+        self.stop_expecting(SURVIVORS)
+        self.assertEqual(self.signalled(signal.SIGTERM), {900, 901, 902, 950, 951, 970})
+        self.assertEqual(self.signalled(signal.SIGKILL), {900, 901, 902, 950, 951, 970})
+
     def test_agent_marker_on_a_descendant_of_the_pane_process_is_accepted(self):
         self.rows[3] = self.agent('%30', '950', '951', 'added')
         self.assertEqual(control.managed_team(self.root)['agents'], {'%30': '$3|700|500|950|951'})

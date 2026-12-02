@@ -105,6 +105,14 @@ def copilot_command(args, worker, plugin, cwd, directories):
     return command
 
 
+WATCHER_PROMPT = "/loop 15m /mailbox-watcher"
+WATCHER_SCRIPT = ".agents/skills/mailbox-orchestrator/scripts/watch_factory.py"
+WATCHER_ALLOWED_TOOLS = (
+    f"Bash({WATCHER_SCRIPT}:*)", f"Bash(python3 {WATCHER_SCRIPT}:*)",
+    "Read", "Glob", "Grep", "PushNotification",
+)
+
+
 def native_command(args, worker, directories):
     # Each provider receives an argv vector in its own interactive CLI syntax.
     command = [args.harness]
@@ -123,6 +131,10 @@ def native_command(args, worker, directories):
     if args.harness == "claude":
         for directory in directories:
             command.extend(["--add-dir", str(directory)])
+    if args.role == "watcher":
+        # A slash command only runs as the first token of the prompt.
+        command.extend(["--allowedTools", ",".join(WATCHER_ALLOWED_TOOLS), "--", WATCHER_PROMPT])
+        return command
     prompt = (
         "Read README.md and AGENTS.md under HARNESS_MAILBOX_ROOT (from the process environment), "
         "including the host adapters in .agents/skills/mailbox-orchestrator/references/host-adapters.md. "
@@ -185,7 +197,7 @@ def telemetry_requested(root):
         return False
 
 
-def telemetry_environment(environ, root, route, worker, worker_number):
+def telemetry_environment(environ, root, route, worker, worker_number, watcher=False):
     """Return a new environment for Claude Code, with telemetry for the local collector when opted in."""
     result = dict(environ)
     if not telemetry_requested(root):
@@ -193,7 +205,7 @@ def telemetry_environment(environ, root, route, worker, worker_number):
     for name in TELEMETRY_DROPPED:
         result.pop(name, None)
     attributes = ["mailbox.project=" + quote(route, safe=""),
-                  "mailbox.role=" + ("worker" if worker else "orchestrator")]
+                  "mailbox.role=" + ("watcher" if watcher else "worker" if worker else "orchestrator")]
     if worker:
         attributes.append("mailbox.worker=" + worker_number)
     result.update(TELEMETRY_SETTINGS, OTEL_RESOURCE_ATTRIBUTES=",".join(attributes))
@@ -261,6 +273,17 @@ class ParticipantParser(argparse.ArgumentParser):
         self.exit(2, "Invalid participant arguments. See --help.\n")
 
 
+ORCHESTRATOR_LOCK = ".copilot-mailbox-orchestrator.lock"
+WATCHER_LOCK = ".mailbox-watcher.lock"
+
+
+def hold_exclusive_lock(path):
+    """Hold an exclusive lock in this process through exec."""
+    lock = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.set_inheritable(lock, True)
+
+
 def launch_wakeable_codex(plugin, command, root, route, cwd):
     try:
         launch = runpy.run_path(str(plugin / "codex_wake.py"))["launch"]
@@ -274,7 +297,7 @@ def launch_wakeable_codex(plugin, command, root, route, cwd):
 def main(on_ready=None):
     parser = ParticipantParser(description="Start an orchestrator or worker with the selected harness.",
                                allow_abbrev=False)
-    parser.add_argument("role", choices=("orchestrator", "worker"))
+    parser.add_argument("role", choices=("orchestrator", "worker", "watcher"))
     parser.add_argument("project", nargs="?", help="registered project ID for the worker")
     parser.add_argument("--worker-number", help="worker number within the project")
     parser.add_argument("--objective", help="initial objective for the orchestrator")
@@ -291,8 +314,11 @@ def main(on_ready=None):
     parser.add_argument("--sync-session", choices=("on", "off"))
     args = parser.parse_intermixed_args()
     worker = args.role == "worker"
+    watcher = args.role == "watcher"
     if worker and (not args.project or args.objective is not None or args.access_projects):
         parser.exit(2, "Specify one registered project for this worker.\n")
+    if watcher and (args.objective is not None or args.access_projects or args.harness != "claude"):
+        parser.exit(2, "The factory watcher takes no objective or projects and requires --harness claude.\n")
     if not worker and (args.project is not None or args.worker_number is not None):
         parser.exit(2, "Use --project to specify the orchestrator's projects.\n")
     if args.worker_number is None:
@@ -304,26 +330,27 @@ def main(on_ready=None):
         parser.exit(2, "These Copilot options require --harness copilot.\n")
     plugin = Path(__file__).resolve().parent
     root = plugin.parent
-    route = args.project if worker else "orchestrator"
+    route = args.project if worker else args.role
     if worker and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", route) or route.casefold() == "orchestrator"):
         parser.exit(2, "Choose a project ID from projects.json.\n")
     if args.resume and not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", args.resume):
         parser.exit(2, "Enter the full Copilot session UUID.\n")
     try:
-        registry = read_registry(root)
-        cwd = working_directory(registry, route) if worker else root
-        extra_directories = [] if worker else [working_directory(registry, name) for name in args.access_projects]
-        ensure_route_directories(root, route)
+        extra_directories = []
+        if watcher:
+            cwd = root
+        else:
+            registry = read_registry(root)
+            cwd = working_directory(registry, route) if worker else root
+            extra_directories = [] if worker else [working_directory(registry, name) for name in args.access_projects]
+            ensure_route_directories(root, route)
         os.chdir(cwd)
         if not worker:
             # Keep the lock in the foreground CLI process through exec; the kernel
             # releases it on exit. Never delete the inode while a listener owns it.
-            lock = os.open(root / ".copilot-mailbox-orchestrator.lock",
-                           os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            os.set_inheritable(lock, True)
+            hold_exclusive_lock(root / (WATCHER_LOCK if watcher else ORCHESTRATOR_LOCK))
     except BlockingIOError:
-        parser.exit(1, "An orchestrator is already running in this mailbox.\n")
+        parser.exit(1, ("A factory watcher" if watcher else "An orchestrator") + " is already running in this mailbox.\n")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         parser.exit(1, "Could not open the mailbox or the registered project directory.\n")
     os.environ.update(HARNESS_MAILBOX_ROOT=str(root), HARNESS_MAILBOX_ROUTE=route,
@@ -333,7 +360,7 @@ def main(on_ready=None):
     else:
         os.environ.pop("HARNESS_MAILBOX_WORKER_NUMBER", None)
     if args.harness == "claude":
-        launch_environment = telemetry_environment(os.environ, root, route, worker, args.worker_number)
+        launch_environment = telemetry_environment(os.environ, root, route, worker, args.worker_number, watcher)
         os.environ.clear()
         os.environ.update(launch_environment)
     directories = [root] if worker else list(dict.fromkeys(extra_directories))
