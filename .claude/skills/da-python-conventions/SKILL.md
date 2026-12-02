@@ -5,7 +5,7 @@ user-invocable: false
 globs: []
 ---
 
-RULEBOOK: da-python@2026-12-02.3
+RULEBOOK: da-python@2026-12-02.4
 
 # Python production rules
 
@@ -57,6 +57,7 @@ Apply these rules to production code in this repository: root modules `server.py
 ## §K7. Secrets and repository hygiene
 - **§K7.1 (P1)** No credentials, tokens, `.env` files, private keys or real mailbox records in the repository; `projects.json`, `epics/`, `tasks/`, `inbox/`, `outbox/`, `archive/`, `decisions/`, `deliveries/`, `dispatch-gates/` and other runtime data stay ignored.
 - **§K7.2 (P1)** Demo and test fixtures are synthetic and clearly non-production. Do not commit coverage output, virtual environments, caches or local run evidence.
+- **§K7.3** (P2) When adding a .gitignore pattern for generated output, anchor it with a leading slash unless every match is generated, and confirm with `git status --ignored` that no source or test file of the change is excluded before review (K12).
 
 ## §K8. Workspace template
 - **§K8.1 (P1)** Changes to `workspace/` instructions or skills must not weaken the Jira read-only policy, the dependency gate, G1/G2 gates or the mandatory project-loop rule stated in the workspace `AGENTS.md`.
