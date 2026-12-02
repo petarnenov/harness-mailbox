@@ -19,6 +19,22 @@ jobs:
           python3 -m unittest discover -s tests -p test_workflow.py
           python3 -m unittest discover -s tests -p test_team_install.py
 
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run every test and syntax check in isolated containers
+        run: make check
+      - name: Measure Python coverage
+        run: make coverage
+      - name: Test the delivery hooks and check the rendered agent adapters
+        run: |
+          node --test .claude/skills/da.loop/scripts/*.test.mjs .claude/skills/da.sync/scripts/*.test.mjs
+          node .claude/skills/da.loop/scripts/render-agents.mjs --check
+
   windows:
     runs-on: windows-latest
     steps:
