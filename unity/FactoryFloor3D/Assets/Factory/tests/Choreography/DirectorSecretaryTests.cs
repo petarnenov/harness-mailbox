@@ -57,7 +57,7 @@ namespace Factory.Tests.Choreography
         void Frame()
         {
             DirectorHarness.Invoke(harness.Director, "Tick", FrameSeconds);
-            foreach (RobotActor robot in harness.Scene.Cast.All())
+            foreach (RobotActor robot in harness.Scene.Cast.All().Where(robot => robot.Root.gameObject.activeInHierarchy))
             {
                 robot.Root.GetComponent<RobotMotor>().Tick(FrameSeconds);
             }
@@ -125,7 +125,7 @@ namespace Factory.Tests.Choreography
             Assert.IsTrue(FramesUntil(() => Boss.PoseKey == SecretaryVisit.OilKey, 5f), "the boss oils its joints");
             Assert.IsTrue(FramesUntil(() => Visit.Can.parent == Secretary.RightGrip, 10f), "and gives the can back");
             Assert.IsTrue(FramesUntil(() => Boss.PoseKey == BossPatrol.KickKey, 15f), "the boss follows her out and kicks");
-            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == BossPatrol.KickedKey, 5f), "her in the bottom");
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.FlyingKey, 5f), "her in the bottom");
             Assert.IsTrue(FramesUntil(() => !Visit.Present, 30f), "she walks away");
             Assert.Less(Vector3.Distance(harness.Floor.Office.SecretaryStart.Position, Secretary.Root.position), 0.15f, "back at the far end");
             Assert.IsTrue(FramesUntil(() => !Visit.Busy, 5f));
@@ -284,7 +284,7 @@ namespace Factory.Tests.Choreography
             Assert.IsTrue(harness.Scene.Walks.IsFree(spot, Secretary), "the kick spot is free");
             Visit.Start();
 
-            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == BossPatrol.KickedKey, 60f), "she gets kicked");
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.FlyingKey, 60f), "she gets kicked");
 
             Assert.Less(Vector3.Distance(spot, Secretary.Root.position), 0.15f, "at the kick spot");
             Assert.Greater(Secretary.Root.position.x, harness.Floor.Office.Doorway.x, "outside the booth");
@@ -298,7 +298,7 @@ namespace Factory.Tests.Choreography
         {
             StartScene(0f);
             Visit.Start();
-            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == BossPatrol.KickedKey, 60f));
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.FlyingKey, 60f));
 
             Assert.IsTrue(FramesUntil(() => Boss.PoseKey == BossPatrol.RubKey, 10f), "it sits down rubbing its hands");
             Assert.AreEqual(0f, Vector3.Distance(Boss.Home, Boss.Root.position), 1e-4f, "in its armchair");
@@ -339,6 +339,159 @@ namespace Factory.Tests.Choreography
                 return false;
             }, 30f);
             Assert.IsFalse(stirred, "the called-off visit's remaining moments do nothing");
+        }
+
+        float HeadHeight(RobotActor robot)
+        {
+            return robot.Root.GetComponent<RobotMotor>().Rig.GetJoint(RobotJoint.Head).position.y;
+        }
+
+        float PelvisAhead(Vector3 from, Vector3 forward)
+        {
+            Vector3 pelvis = Secretary.Root.GetComponent<RobotMotor>().Rig.GetJoint(RobotJoint.Pelvis).position;
+            return Vector3.Dot(pelvis - from, forward);
+        }
+
+        static float AngleToward(RobotActor robot, Vector3 point)
+        {
+            Vector3 direction = point - robot.Root.position;
+            direction.y = 0f;
+            return Quaternion.Angle(robot.Root.rotation, Quaternion.LookRotation(direction));
+        }
+
+        [Test]
+        public void AfterTheKickSheFliesAheadAndFallsFlat()
+        {
+            StartScene(0f);
+            Vector3 spot = harness.Floor.Office.KickSpot.Position;
+            Vector3 forward = harness.Floor.Office.KickSpot.Rotation * Vector3.forward;
+            Vector3 landing = spot + forward * RobotPoses.FlightMetres;
+            Assert.AreEqual(0f, Vector3.Distance(landing, Visit.Landing), 1e-4f);
+            Visit.Start();
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.FlyingKey, 60f), "she is kicked off her feet");
+
+            float farthest = 0f;
+            Assert.IsTrue(FramesUntil(() =>
+            {
+                farthest = Mathf.Max(farthest, PelvisAhead(spot, forward));
+                return Secretary.PoseKey == SecretaryVisit.LyingKey;
+            }, 2f), "and lands");
+            Assert.Less(Vector3.Distance(landing, Secretary.Root.position), 0.15f, "a few metres ahead");
+            Frames(0.2f);
+            farthest = Mathf.Max(farthest, PelvisAhead(spot, forward));
+            Assert.LessOrEqual(farthest, RobotPoses.FlightMetres + 0.3f, "no jump beyond the landing point");
+            Assert.Less(HeadHeight(Secretary), 0.4f, "flat on the floor");
+
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.GettingUpKey, 2f), "she gets up");
+            Assert.IsTrue(FramesUntil(() => Secretary.IsMoving, 2f), "and walks away");
+            Assert.Greater(HeadHeight(Secretary), 1.2f, "upright");
+            Assert.IsTrue(FramesUntil(() => !Visit.Present, 30f));
+            Assert.Less(Vector3.Distance(harness.Floor.Office.SecretaryStart.Position, Secretary.Root.position), 0.15f, "back at the far end");
+        }
+
+        [Test]
+        public void HerBodyDoesNotJumpWhenSheLands()
+        {
+            StartScene(0f);
+            harness.Bridge.SetSpeed("1");
+            harness.ApplyClock();
+            Visit.Start();
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.FlyingKey, 240f));
+
+            Vector3 Pelvis() => Secretary.Root.GetComponent<RobotMotor>().Rig.GetJoint(RobotJoint.Pelvis).position;
+            Vector3 previous = Pelvis();
+            float landingStep = 0f;
+            Assert.IsTrue(FramesUntil(() =>
+            {
+                Vector3 now = Pelvis();
+                float step = Vector3.Distance(previous, now);
+                landingStep = step;
+                previous = now;
+                return Secretary.PoseKey == SecretaryVisit.LyingKey;
+            }, 3f));
+
+            float flightStep = RobotPoses.FlightMetres / RobotPoses.FlightSeconds * FrameSeconds;
+            Assert.Less(landingStep, flightStep * 1.5f, "the landing frame moves her body no more than a flight frame does");
+            Assert.Less(Vector3.Distance(Visit.Landing, Pelvis() - Vector3.up * Pelvis().y), 0.3f, "her body lies where she landed");
+        }
+
+        [Test]
+        public void TheWorkersTurnToWatchHerFallAndTurnBack()
+        {
+            StartScene(0f);
+            Frames(1f);
+            LaneCast lane = harness.Scene.Cast.Lanes[0];
+            RobotActor[] watchers = Visit.Watchers().ToArray();
+            CollectionAssert.Contains(watchers, lane.InspectorG1);
+            CollectionAssert.Contains(watchers, lane.ProductOwner);
+            CollectionAssert.Contains(watchers, lane.Lead(0));
+            CollectionAssert.DoesNotContain(watchers, lane.Driver);
+            CollectionAssert.DoesNotContain(watchers, Boss);
+            var before = watchers.ToDictionary(robot => robot, robot => robot.Root.rotation);
+            Quaternion driverBefore = lane.Driver.Root.rotation;
+            Visit.Start();
+
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.LyingKey, 60f));
+            Frames(0.3f);
+            foreach (RobotActor watcher in watchers)
+            {
+                Assert.Less(AngleToward(watcher, Visit.Landing), 30f, watcher.Root.name + " watches her");
+            }
+            Assert.AreEqual(0f, Quaternion.Angle(driverBefore, lane.Driver.Root.rotation), 1e-3f, "the driver does not");
+
+            Assert.IsTrue(FramesUntil(() => Secretary.IsMoving, 5f));
+            Frames(0.5f);
+            foreach (RobotActor watcher in watchers)
+            {
+                Assert.Less(Quaternion.Angle(before[watcher], watcher.Root.rotation), 10f, watcher.Root.name + " turns back");
+            }
+        }
+
+        [Test]
+        public void ACancelWhileSheLiesTurnsTheWorkersBack()
+        {
+            StartScene(0f);
+            Frames(1f);
+            RobotActor[] watchers = Visit.Watchers().ToArray();
+            var before = watchers.ToDictionary(robot => robot, robot => robot.Root.rotation);
+            Visit.Start();
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.LyingKey, 60f));
+            Frames(0.2f);
+
+            Visit.Cancel();
+            Frames(0.25f);
+
+            Assert.IsFalse(Visit.Present);
+            foreach (RobotActor watcher in watchers)
+            {
+                Assert.Less(Quaternion.Angle(before[watcher], watcher.Root.rotation), 10f, watcher.Root.name + " turns back within a second");
+            }
+        }
+
+        [Test]
+        public void HerNextVisitStartsUpright()
+        {
+            StartScene(0f);
+            Visit.Start();
+            Assert.IsTrue(FramesUntil(() => !Visit.Busy, 60f), "a full visit");
+            Visit.Start();
+            Assert.IsTrue(FramesUntil(() => Vector3.Distance(harness.Floor.Office.Visitor.Position, Secretary.Root.position) < 0.15f, 30f));
+            Frames(0.1f);
+            Assert.AreNotEqual(SecretaryVisit.GettingUpKey, Secretary.PoseKey);
+            Assert.Greater(HeadHeight(Secretary), 1.2f, "upright beside the owner after a full visit");
+
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.LyingKey, 60f));
+            Visit.Cancel();
+            Visit.Start();
+            Assert.AreNotEqual(SecretaryVisit.LyingKey, Secretary.PoseKey);
+            Assert.Greater(HeadHeight(Secretary), 1.2f, "upright the moment she reappears after a cancel while she lay");
+
+            Assert.IsTrue(FramesUntil(() => Secretary.PoseKey == SecretaryVisit.FlyingKey, 60f));
+            Frames(0.1f);
+            Visit.Cancel();
+            Visit.Start();
+            Assert.Greater(HeadHeight(Secretary), 1.2f, "upright the moment she reappears after a cancel in mid-flight");
+            Assert.Less(Vector3.Distance(Secretary.Root.position, Secretary.Root.GetComponent<RobotMotor>().Rig.GetJoint(RobotJoint.Pelvis).position - Vector3.up * 0.91f), 0.1f, "her body is where she stands");
         }
     }
 }

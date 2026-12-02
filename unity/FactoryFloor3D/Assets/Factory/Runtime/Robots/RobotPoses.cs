@@ -216,6 +216,58 @@ namespace Factory.Robots
             return pose;
         }
 
+        public const float FlightSeconds = 0.8f;
+        public const float FlightMetres = 2.5f;
+        public const float GetUpSeconds = 0.8f;
+        const float FlightHeight = 0.5f;
+        const float LyingPelvisDrop = -0.79f;
+
+        /// <summary>Kicked off her feet: flies forward FlightMetres in an arc, tipping over, and ends lying that far ahead.</summary>
+        public static RobotPose Flying(float time)
+        {
+            float progress = Mathf.Clamp01(time / FlightSeconds);
+            float tip = Mathf.SmoothStep(0f, 1f, progress);
+            RobotPose pose = RobotPose.Lerp(KickedOffFeet(time), Lying(0f), tip);
+            float arc = 4f * FlightHeight * progress * (1f - progress);
+            pose.PelvisOffset = new Vector3(0f, LyingPelvisDrop * tip + arc, FlightMetres * progress);
+            return pose;
+        }
+
+        /// <summary>Flat on the floor, face down, arms stretched ahead, now and then a feeble kick of the feet.</summary>
+        public static RobotPose Lying(float time)
+        {
+            var pose = new RobotPose();
+            float wiggle = Mathf.Sin(time * Tau * 1.5f);
+            pose.PelvisOffset = new Vector3(0f, LyingPelvisDrop, 0f);
+            pose.Set(RobotJoint.Pelvis, Quaternion.Euler(90f, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(-25f, 0f, 0f));
+            SetBothArms(pose, 160f, 10f, 10f);
+            SetBothGrips(pose, 20f);
+            SetLeg(pose, RobotSide.Left, 0f, 10f + 20f * Mathf.Max(0f, wiggle), 0f);
+            SetLeg(pose, RobotSide.Right, 0f, 10f + 20f * Mathf.Max(0f, -wiggle), 0f);
+            return pose;
+        }
+
+        /// <summary>Back up from the floor to standing over GetUpSeconds.</summary>
+        public static RobotPose GettingUp(float time)
+        {
+            float rise = Mathf.SmoothStep(0f, 1f, time / GetUpSeconds);
+            return RobotPose.Lerp(Lying(0f), Idle(0f), rise);
+        }
+
+        static RobotPose KickedOffFeet(float time)
+        {
+            var pose = new RobotPose();
+            float flail = Mathf.Sin(time * Tau * 5f);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(-15f, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(-20f, 0f, 0f));
+            SetArm(pose, RobotSide.Left, 140f + 20f * flail, 30f, 20f);
+            SetArm(pose, RobotSide.Right, 140f - 20f * flail, 30f, 20f);
+            SetBothGrips(pose, 30f);
+            SetBothLegs(pose, -20f, 30f, 0f);
+            return pose;
+        }
+
         public static RobotPose Work(float time, RobotStation station)
         {
             switch (station)

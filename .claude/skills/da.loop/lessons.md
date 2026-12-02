@@ -92,6 +92,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-02 | `lessons-ledger-approvals.md` | LOW | da.loop@2026-12-02.3 | 10,maxparallel10 | 0 | 0 | 0 | 0 | ≥348.8k | 300s | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `factory-buttons-busy-boss.md` | MEDIUM | da.loop@2026-12-02.3 | 3,maxparallel1 | 2 | 1 | 0 | 0 | ≥262k | 13m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `secretary-far-kick-outside.md` | MEDIUM | da.loop@2026-12-02.3 | 2,maxparallel1 | 0 | 0 | 0 | 0 | ≥163k | 11m | 0 / 0 / 0 / 0 | 0 |
+| 2026-12-02 | `secretary-flies-and-falls.md` | MEDIUM | da.loop@2026-12-02.3 | 2,maxparallel1 | 3 | 1 | 0 | 0 | ≥484k | 25m | 0 / 0 / 0 / 0 | 0 |
 
 ## Lessons
 

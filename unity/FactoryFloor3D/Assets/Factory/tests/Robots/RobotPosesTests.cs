@@ -14,6 +14,30 @@ namespace Factory.Tests.Robots
         }
 
         [Test]
+        public void TheFlightEndsExactlyInTheLyingPoseFlightMetresAhead()
+        {
+            RobotPose end = RobotPoses.Flying(RobotPoses.FlightSeconds);
+            RobotPose lying = RobotPoses.Lying(0f);
+
+            Assert.AreEqual(lying.PelvisOffset + Vector3.forward * RobotPoses.FlightMetres, end.PelvisOffset);
+            foreach (RobotJoint joint in Enum.GetValues(typeof(RobotJoint)))
+            {
+                Assert.AreEqual(0f, Quaternion.Angle(lying.Get(joint), end.Get(joint)), 1e-3f, joint.ToString());
+            }
+            Assert.Greater(RobotPoses.Flying(RobotPoses.FlightSeconds * 0.5f).PelvisOffset.y, lying.PelvisOffset.y + 0.3f, "an arc through the air");
+        }
+
+        [Test]
+        public void LyingPitchesTheBodyFlatAndGettingUpEndsStanding()
+        {
+            Assert.AreEqual(90f, Angle(RobotPoses.Lying(0f), RobotJoint.Pelvis), 1e-3f);
+            Assert.Less(RobotPoses.Lying(0f).PelvisOffset.y, -0.7f, "down on the floor");
+            RobotPose up = RobotPoses.GettingUp(RobotPoses.GetUpSeconds);
+            Assert.AreEqual(0f, Angle(up, RobotJoint.Pelvis), 1e-3f);
+            Assert.AreEqual(RobotPoses.Idle(0f).PelvisOffset, up.PelvisOffset);
+        }
+
+        [Test]
         public void SameTimeAlwaysGivesTheSamePose()
         {
             RobotPose first = RobotPoses.Idle(1.7f);

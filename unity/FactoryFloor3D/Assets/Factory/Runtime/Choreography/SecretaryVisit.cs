@@ -22,9 +22,12 @@ namespace Factory.Choreography
         public const float OilSeconds = 2f * RobotPoses.OilKneeSeconds;
         public const float StandUpSeconds = 0.4f;
         public const float KickSeconds = 1f;
-        public const float KickedSeconds = 1.2f;
         public const float OwnerWalkSpeed = BossPatrol.WalkSpeed;
+        public const float LieSeconds = 2f;
         public const string OilKey = "boss-oil";
+        public const string FlyingKey = "secretary-flying";
+        public const string LyingKey = "secretary-lying";
+        public const string GettingUpKey = "secretary-getting-up";
         public const string OilCanName = "OilCan";
 
         static readonly Vector3 CanInHand = new Vector3(0f, -0.05f, 0f);
@@ -51,6 +54,24 @@ namespace Factory.Choreography
         public Transform Can => can;
 
         FloorAnchor KickSpot => scene.Floor.Office.KickSpot;
+
+        /// <summary>Where she lands after the kick: FlightMetres ahead of the kick spot, along the aisle away from the office.</summary>
+        internal Vector3 Landing => KickSpot.Position + KickSpot.Rotation * Vector3.forward * RobotPoses.FlightMetres;
+
+        /// <summary>Everyone on the lanes who turns to watch her fall: every lane robot but the car drivers.</summary>
+        internal IEnumerable<RobotActor> Watchers()
+        {
+            foreach (LaneCast lane in scene.Cast.Lanes)
+            {
+                foreach (RobotActor robot in lane.All())
+                {
+                    if (robot != lane.Driver)
+                    {
+                        yield return robot;
+                    }
+                }
+            }
+        }
 
         /// <summary>Where the owner stands to kick her: behind her at the kick spot, against the way she faces.</summary>
         internal Vector3 OwnerKickStand => KickSpot.Position - KickSpot.Rotation * Vector3.forward * BossPatrol.KickSpotDistance;
@@ -101,6 +122,7 @@ namespace Factory.Choreography
             visit++;
             int id = visit;
             secretary.SnapHome();
+            secretary.RestAtOnce();
             HoldCan(secretary);
             secretary.Root.gameObject.SetActive(true);
 
@@ -133,8 +155,9 @@ namespace Factory.Choreography
         }
 
         /// <summary>
-        /// She walks out to the kick spot and stands facing away; the owner follows her out and kicks her there, then
-        /// both go back: she to the far end where she disappears, the owner to its armchair to rub its hands.
+        /// She walks out to the kick spot and stands facing away; the owner follows her out and kicks her there: she flies
+        /// ahead, falls flat and gets up while every worker turns to watch, then both go back: she to the far end where
+        /// she disappears, the owner to its armchair to rub its hands.
         /// </summary>
         float KickHerOutside(int id, float at)
         {
@@ -155,14 +178,10 @@ namespace Factory.Choreography
             timeline.Call(at, () => Run(id, () => boss.FaceToward(KickSpot.Position)));
             at += TurnSeconds;
             timeline.Call(at, () => Run(id, () => boss.Stand(BossPatrol.KickKey, RobotPoses.Kick)));
-            timeline.Call(at + RobotPoses.KickContactSeconds, () => Run(id, () =>
-            {
-                secretary.StandBriefly(BossPatrol.KickedKey, RobotPoses.Kicked, KickedSeconds);
-                BossPatrol.PlayKickSounds(scene);
-            }));
+            float contact = at + RobotPoses.KickContactSeconds;
+            float herWalkStarts = FlyAndFall(id, contact);
             float kickEnds = at + KickSeconds;
-            float herWalkStarts = at + RobotPoses.KickContactSeconds + KickedSeconds;
-            float herWalkEnds = Walk(id, herWalkStarts, secretary, PathOut(KickSpot.Position), WalkSpeed);
+            float herWalkEnds = Walk(id, herWalkStarts, secretary, PathOut(Landing), WalkSpeed);
             timeline.Call(herWalkEnds, () => Run(id, () => secretary.Root.gameObject.SetActive(false)));
 
             float ownerHome = Walk(id, kickEnds, boss, OwnerPathBack(ownerStand), OwnerWalkSpeed);
@@ -176,6 +195,41 @@ namespace Factory.Choreography
             return Mathf.Max(herWalkEnds, rubEnds);
         }
 
+        /// <summary>Kicked off her feet she flies ahead and falls flat while the workers watch, then gets up; returns when she can walk.</summary>
+        float FlyAndFall(int id, float contact)
+        {
+            Timeline timeline = scene.Ambient;
+            Vector3 landing = Landing;
+            timeline.Call(contact, () => Run(id, () =>
+            {
+                secretary.StandExactly(FlyingKey, RobotPoses.Flying);
+                BossPatrol.PlayKickSounds(scene);
+                foreach (RobotActor watcher in Watchers())
+                {
+                    watcher.Watch(landing);
+                }
+            }));
+            float landed = contact + RobotPoses.FlightSeconds;
+            timeline.Call(landed, () => Run(id, () => secretary.PlaceAt(landing, LyingKey, RobotPoses.Lying)));
+            float risesAt = landed + LieSeconds;
+            timeline.Call(risesAt, () => Run(id, () => secretary.Stand(GettingUpKey, RobotPoses.GettingUp)));
+            float upAt = risesAt + RobotPoses.GetUpSeconds;
+            timeline.Call(upAt, () => Run(id, () =>
+            {
+                StopWatching();
+                secretary.StandIdle();
+            }));
+            return upAt;
+        }
+
+        void StopWatching()
+        {
+            foreach (RobotActor watcher in Watchers())
+            {
+                watcher.StopWatching();
+            }
+        }
+
         /// <summary>Calls off a running visit: she is gone at once and the owner sits back down.</summary>
         public void Cancel()
         {
@@ -184,8 +238,10 @@ namespace Factory.Choreography
                 return;
             }
             visit++;
+            StopWatching();
             secretary.EndBriefPose();
             secretary.SnapHome();
+            secretary.RestAtOnce();
             HoldCan(secretary);
             secretary.Root.gameObject.SetActive(false);
             boss.SnapHome();

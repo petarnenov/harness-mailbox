@@ -93,7 +93,7 @@ namespace Factory.Tests.Choreography
             Assert.IsTrue(Visit.Busy, "she comes at once");
             Assert.IsTrue(Visit.Present);
             Assert.IsTrue(FramesUntil(() => Boss.PoseKey == SecretaryVisit.OilKey, 30f), "brings the oil");
-            Assert.IsTrue(FramesUntil(() => harness.Scene.Cast.Secretary.PoseKey == BossPatrol.KickedKey, 15f), "and gets kicked on her way out");
+            Assert.IsTrue(FramesUntil(() => harness.Scene.Cast.Secretary.PoseKey == SecretaryVisit.FlyingKey, 15f), "and gets kicked on her way out");
             Assert.IsTrue(FramesUntil(() => !Visit.Busy, 30f));
         }
 

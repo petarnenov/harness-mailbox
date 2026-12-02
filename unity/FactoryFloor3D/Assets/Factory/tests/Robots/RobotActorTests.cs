@@ -27,6 +27,55 @@ namespace Factory.Tests.Robots
         }
 
         [Test]
+        public void PlaceAtStopsTheWalkKeepsTheFacingAndAppliesThePoseAtOnce()
+        {
+            actor.WalkRoute(new[] { new Vector3(2f, 0f, 9f) }, 3f, false);
+            motor.Tick(0.2f);
+            Quaternion rotation = actor.Root.rotation;
+
+            actor.PlaceAt(new Vector3(5f, 0f, 3f), "lying", RobotPoses.Lying);
+
+            Assert.IsFalse(actor.IsMoving);
+            Assert.AreEqual(0f, Vector3.Distance(new Vector3(5f, 0f, 3f), actor.Root.position), 1e-5f);
+            Assert.AreEqual(0f, Quaternion.Angle(rotation, actor.Root.rotation), 1e-3f);
+            Assert.AreEqual("lying", actor.PoseKey);
+            Assert.AreEqual(0f, Quaternion.Angle(RobotPoses.Lying(0f).Get(RobotJoint.Pelvis), motor.Rig.Current.Get(RobotJoint.Pelvis)), 1e-3f, "no blend");
+            Assert.AreEqual(RobotPoses.Lying(0f).PelvisOffset, motor.Rig.Current.PelvisOffset);
+        }
+
+        [Test]
+        public void WatchTurnsTowardThePointAndStopWatchingTurnsBack()
+        {
+            Quaternion before = actor.Root.rotation;
+            actor.Watch(new Vector3(2f, 0f, 10f));
+            TickTurns(actor, 2f);
+            Assert.AreEqual(0f, Quaternion.Angle(Quaternion.Euler(0f, 0f, 0f), actor.Root.rotation), 1f, "faces the point");
+
+            actor.StopWatching();
+            TickTurns(actor, 2f);
+            Assert.AreEqual(0f, Quaternion.Angle(before, actor.Root.rotation), 1f, "faces its old way again, even with no facing set before");
+        }
+
+        [Test]
+        public void StopWatchingRestoresOnlyAnUntouchedFacing()
+        {
+            actor.Watch(new Vector3(2f, 0f, 10f));
+            actor.FaceToward(new Vector3(-5f, 0f, 3f));
+            actor.StopWatching();
+            TickTurns(actor, 2f);
+
+            Assert.AreEqual(0f, Quaternion.Angle(Quaternion.Euler(0f, -90f, 0f), actor.Root.rotation), 1f, "the newer facing wins");
+        }
+
+        static void TickTurns(RobotActor robot, float seconds)
+        {
+            for (float played = 0f; played < seconds; played += 0.05f)
+            {
+                robot.Tick(0.05f);
+            }
+        }
+
+        [Test]
         public void CreateStandsTheRobotAtItsPostFacingItsYaw()
         {
             Assert.AreEqual(RobotRole.Writer, actor.Role);

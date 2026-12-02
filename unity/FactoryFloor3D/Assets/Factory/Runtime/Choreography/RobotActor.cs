@@ -16,6 +16,8 @@ namespace Factory.Choreography
         readonly float idleOffset;
         Quaternion facing;
         bool hasFacing;
+        bool watching;
+        Quaternion facingBeforeWatch;
         float legScale = 1f;
         float speed = 1f;
         bool running = true;
@@ -93,6 +95,7 @@ namespace Factory.Choreography
         {
             motor.IsCarrying = carrying;
             hasFacing = false;
+            watching = false;
             float distance = StepTiming.PathLength(rig.Root.position, route);
             if (distance < StepTiming.MinimumWalkDistance)
             {
@@ -182,6 +185,72 @@ namespace Factory.Choreography
 
         public void FaceToward(Vector3 worldPoint)
         {
+            watching = false;
+            TurnToward(worldPoint);
+        }
+
+        public void FaceHome()
+        {
+            watching = false;
+            facing = HomeRotation;
+            hasFacing = true;
+        }
+
+        /// <summary>Turns to look at a point, remembering which way it faced so StopWatching can turn it back.</summary>
+        public void Watch(Vector3 worldPoint)
+        {
+            facingBeforeWatch = hasFacing ? facing : rig.Root.rotation;
+            watching = true;
+            TurnToward(worldPoint);
+        }
+
+        /// <summary>Turns back to the facing it had before Watch, unless it was told to face elsewhere meanwhile.</summary>
+        public void StopWatching()
+        {
+            if (!watching)
+            {
+                return;
+            }
+            watching = false;
+            facing = facingBeforeWatch;
+            hasFacing = true;
+        }
+
+        /// <summary>Takes a fast pose that the body follows exactly, frame by frame, with no smoothing lag.</summary>
+        public void StandExactly(string key, Func<float, RobotPose> pose)
+        {
+            briefSecondsLeft = 0f;
+            poseKey = key;
+            currentPose = pose;
+            motor.HoldPoseExactly(pose);
+        }
+
+        /// <summary>Takes the resting pose at once, body included, as after a reset.</summary>
+        public void RestAtOnce()
+        {
+            briefSecondsLeft = 0f;
+            poseKey = restKey;
+            currentPose = restPose;
+            motor.SetStationaryPose(restPose);
+            rig.Apply(restPose(0f));
+        }
+
+        /// <summary>Stops any walk and puts the robot at a point, keeping its rotation, in the given pose at once.</summary>
+        public void PlaceAt(Vector3 position, string key, Func<float, RobotPose> pose)
+        {
+            motor.MoveAlong(NoRoute);
+            legScale = 1f;
+            briefSecondsLeft = 0f;
+            rig.Root.position = position;
+            poseKey = key;
+            currentPose = pose;
+            motor.SetStationaryPose(pose);
+            rig.Apply(pose(0f));
+            ApplyClock();
+        }
+
+        void TurnToward(Vector3 worldPoint)
+        {
             Vector3 direction = worldPoint - rig.Root.position;
             direction.y = 0f;
             if (direction.sqrMagnitude < 1e-4f)
@@ -192,12 +261,6 @@ namespace Factory.Choreography
             hasFacing = true;
         }
 
-        public void FaceHome()
-        {
-            facing = HomeRotation;
-            hasFacing = true;
-        }
-
         /// <summary>Cancels any walk and puts the robot back at its post.</summary>
         public void SnapHome()
         {
@@ -205,6 +268,7 @@ namespace Factory.Choreography
             motor.IsCarrying = false;
             legScale = 1f;
             hasFacing = false;
+            watching = false;
             rig.Root.SetPositionAndRotation(Home, HomeRotation);
             ApplyClock();
         }

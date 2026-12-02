@@ -102,7 +102,7 @@ namespace Factory.Tests.Choreography
             RobotActor secretary = Scene.Cast.Secretary;
             Vector3[] pathIn = Scene.Visit.PathIn();
             Vector3[] toKickSpot = Scene.Visit.PathToKickSpot(pathIn[pathIn.Length - 1]);
-            Vector3[] pathOut = Scene.Visit.PathOut(toKickSpot[toKickSpot.Length - 1]);
+            Vector3[] pathOut = Scene.Visit.PathOut(Scene.Visit.Landing);
 
             Clearance.AssertWalkIsClear(pathIn, objects, PostsBut(secretary), "her walk in");
             Clearance.AssertWalkIsClear(toKickSpot, objects, PostsBut(secretary), "her walk out to the kick spot");
@@ -110,6 +110,18 @@ namespace Factory.Tests.Choreography
             Assert.Less(Vector3.Distance(Scene.Floor.Office.Visitor.Position, pathIn[pathIn.Length - 1]), 0.15f, "she reaches the owner's side");
             Assert.Less(Vector3.Distance(Scene.Floor.Office.KickSpot.Position, toKickSpot[toKickSpot.Length - 1]), 0.15f, "she reaches the kick spot");
             Assert.Less(Vector3.Distance(secretary.Home, pathOut[pathOut.Length - 1]), 0.15f, "she gets back to the far end");
+        }
+
+        [Test]
+        public void TheFlightAndTheFallKeepClear()
+        {
+            RobotActor secretary = Scene.Cast.Secretary;
+            OfficeAnchors office = Scene.Floor.Office;
+            Vector3 forward = office.KickSpot.Rotation * Vector3.forward;
+            Vector3 bodyEnd = Scene.Visit.Landing + forward * 0.8f;
+
+            Assert.IsTrue(Scene.Walks.IsFree(Scene.Visit.Landing, secretary), "she lands on free floor");
+            Clearance.AssertWalkIsClear(new[] { office.KickSpot.Position, bodyEnd }, objects, PostsBut(secretary), "her flight and her body lying");
         }
 
         [Test]

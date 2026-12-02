@@ -15,6 +15,7 @@ namespace Factory.Robots
         readonly List<Vector3> waypoints = new List<Vector3>();
         RobotRig rig;
         Func<float, RobotPose> stationaryPose;
+        bool holdsPoseExactly;
         int nextIndex;
         float gaitPhase;
         float stationaryTime;
@@ -56,6 +57,7 @@ namespace Factory.Robots
             nextIndex = 0;
             IsMoving = waypoints.Count > 0;
             stationaryTime = 0f;
+            holdsPoseExactly = false;
         }
 
         /// <summary>Pose to hold while not moving, as a function of seconds spent standing; null means idle.</summary>
@@ -63,6 +65,15 @@ namespace Factory.Robots
         {
             stationaryPose = poseAtTime;
             stationaryTime = 0f;
+            holdsPoseExactly = false;
+        }
+
+        /// <summary>Like SetStationaryPose, but the rig follows the pose frame by frame without smoothing, for fast moves.</summary>
+        public void HoldPoseExactly(Func<float, RobotPose> poseAtTime)
+        {
+            SetStationaryPose(poseAtTime);
+            holdsPoseExactly = true;
+            rig.Apply(poseAtTime(0f));
         }
 
         public void Tick(float deltaSeconds)
@@ -80,7 +91,14 @@ namespace Factory.Robots
             {
                 stationaryTime += dt;
             }
-            rig.BlendTo(TargetPose(), 1f - Mathf.Exp(-BlendRate * dt));
+            if (holdsPoseExactly && !IsMoving)
+            {
+                rig.Apply(TargetPose());
+            }
+            else
+            {
+                rig.BlendTo(TargetPose(), 1f - Mathf.Exp(-BlendRate * dt));
+            }
             RaiseArrival();
         }
 
