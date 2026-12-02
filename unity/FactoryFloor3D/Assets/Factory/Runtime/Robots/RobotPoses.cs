@@ -155,6 +155,30 @@ namespace Factory.Robots
             return pose;
         }
 
+        /// <summary>Seconds OilJoints spends on the knee before it moves on to the elbow.</summary>
+        public const float OilKneeSeconds = 1.6f;
+
+        /// <summary>Seated, oiling its joints with a can in the right hand: dabbing the right knee, then the raised left elbow.</summary>
+        public static RobotPose OilJoints(float time)
+        {
+            RobotPose pose = Sit(time);
+            float dab = Mathf.Sin(time * Tau * 3f);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(14f, 0f, 0f));
+            if (time < OilKneeSeconds)
+            {
+                pose.Set(RobotJoint.Head, Quaternion.Euler(25f, 0f, 0f));
+                SetArm(pose, RobotSide.Right, 50f + 8f * dab, -6f, 30f, 20f);
+            }
+            else
+            {
+                pose.Set(RobotJoint.Head, Quaternion.Euler(10f, -25f, 0f));
+                SetArm(pose, RobotSide.Left, 75f, 15f, 105f);
+                SetArm(pose, RobotSide.Right, 70f + 6f * dab, -45f, 55f, 20f);
+            }
+            SetGrip(pose, RobotSide.Right, 5f);
+            return pose;
+        }
+
         /// <summary>A footballer's kick with the right leg: wind-up back, swing through at KickContactSeconds, settle.</summary>
         public static RobotPose Kick(float time)
         {

@@ -141,14 +141,15 @@ namespace Factory.Tests.Floor
 
                 Assert.AreEqual("Car", lane.Car.Car.name);
                 Assert.AreEqual(FloorMetrics.RoadX, lane.Car.Parked.Position.x, 1e-4f);
-                Assert.Less(lane.Car.DriveFrom.Position.z, lane.Car.Parked.Position.z);
-                Assert.Greater(lane.Car.DriveTo.Position.z, lane.Car.Parked.Position.z);
+                Assert.Less(lane.Car.Arrive.Position.z, lane.Car.Parked.Position.z);
+                Assert.Greater(lane.Car.Depart.Position.z, lane.Car.Parked.Position.z);
             }
 
             OfficeAnchors office = fixture.Floor.Office;
             Assert.AreEqual("Office", office.Booth.name);
-            Assert.Less(office.Entrance.Position.z, office.Desk.Position.z, "the entrance is outside the booth door, the desk inside");
-            Assert.Less(office.Desk.Position.x, 0f, "the office is west of the belt start");
+            Assert.Greater(office.Entrance.Position.x, office.Doorway.x, "the entrance is outside the booth door, toward the lanes");
+            Assert.Greater(office.Doorway.x, office.Desk.Position.x, "the desk is inside");
+            Assert.Less(office.Entrance.Position.x, 0f, "the office is west of the belt start");
             Assert.Greater(office.MoneyBox.y, 0.5f);
         }
 
@@ -167,7 +168,7 @@ namespace Factory.Tests.Floor
             Assert.AreEqual(1, fixture.Root.GetComponentsInChildren<TextMesh>(true).Count(mesh => mesh.text == "OFFICE"), "one OFFICE sign");
             Transform booth = fixture.Floor.Office.Booth;
             Assert.AreSame(fixture.Floor.Lanes[0].Root, booth.parent, "the office stands beside the first lane");
-            Assert.AreEqual(new Vector3(-5.5f, 0f, 1f), booth.localPosition);
+            Assert.AreEqual(new Vector3(-6.6f, 0f, 1.35f), booth.localPosition);
         }
 
         [Test]
@@ -191,14 +192,43 @@ namespace Factory.Tests.Floor
             {
                 Assert.IsNotNull(chair.Find(part), part);
             }
-            Assert.Less(chair.position.z, office.Desk.Position.z, "the armchair is behind the owner's feet");
-            Assert.AreEqual(office.Desk.Position.x, chair.position.x, 1e-4f);
+            Assert.Less(chair.position.x, office.Desk.Position.x, "the armchair is behind the owner's feet, away from the door");
+            Assert.AreEqual(office.Desk.Position.z, chair.position.z, 1e-4f);
             Transform seat = chair.Find("SeatCushion");
             Assert.AreEqual(0.44f, seat.position.y + seat.lossyScale.y * 0.5f, 0.02f, "the seat top is at hip height of a seated robot");
 
-            Vector3[] path = office.DeskToEntrance;
-            Assert.AreEqual(office.Entrance.Position, path[path.Length - 1]);
-            Assert.Less(path[2].z, chair.Find("Backrest").position.z, "the walkway passes behind the backrest");
+            Vector3[] path = WalkGrid.Build(fixture.Floor).FindPath(office.Desk.Position, office.Entrance.Position, null);
+            Assert.Less(Vector3.Distance(office.Entrance.Position, path[path.Length - 1]), 0.15f, "the way out reaches the entrance");
+            Clearance.AssertWalkIsClear(path, Clearance.StandingObjects(fixture.Floor.Container.transform), new Vector3[0], "the way out");
+        }
+
+        [Test]
+        public void TheOfficeIsTwiceAsBigAndHasASlidingDoorTowardTheLanes()
+        {
+            fixture = new FloorFixture(2);
+            OfficeAnchors office = fixture.Floor.Office;
+            Transform floor = office.Booth.Find("BoothFloor");
+
+            Assert.AreEqual(2f * 2.4f * 2.0f, floor.localScale.x * floor.localScale.z, 0.05f, "twice the area of the old 2.4 m x 2.0 m booth");
+            Assert.AreEqual(2, office.DoorLeaves.Length);
+            foreach (Transform leaf in office.DoorLeaves)
+            {
+                Assert.AreEqual("OfficeDoorLeaf", leaf.name);
+                Assert.AreSame(office.Booth, leaf.parent);
+                Assert.AreEqual(office.Doorway.x, leaf.position.x, 0.1f, "closed in the east door gap");
+                Assert.Less(Mathf.Abs(leaf.position.z - office.Doorway.z), 0.7f);
+            }
+            Assert.AreEqual(1.4f, office.DoorOpenOffsets[0].z - office.DoorOpenOffsets[1].z, 1e-4f, "the leaves slide apart by the door width");
+            Assert.AreEqual(fixture.Root.position.z + FloorMetrics.AisleZ(0, AisleSide.North), office.Doorway.z, 1e-4f, "the door opens onto the first lane's north aisle");
+            Assert.IsTrue(fixture.Floor.Bounds.Contains(office.Booth.position + new Vector3(-1.7f, 0.5f, 0f)), "the office fits inside the hall");
+
+            Vector3[] toTheLane = WalkGrid.Build(fixture.Floor).FindPath(office.Entrance.Position, fixture.Floor.Lanes[0].InGate.Stand.Position, null);
+            float length = 0f;
+            for (int index = 1; index < toTheLane.Length; index++)
+            {
+                length += Vector3.Distance(toTheLane[index - 1], toTheLane[index]);
+            }
+            Assert.Less(length, 6f, "the way from the office to the first lane is short, not round the back of the office");
         }
 
         [Test]
@@ -252,6 +282,22 @@ namespace Factory.Tests.Floor
                     Assert.IsTrue(fixture.Floor.Bounds.Contains(slot), slot.ToString());
                 }
                 Assert.IsTrue(fixture.Floor.Bounds.Contains(lane.Car.Parked.Position));
+            }
+        }
+
+        [Test]
+        public void TheCarIsAwayAndComesFromTheSouthRoadEndAndLeavesBeforeTheNorthWall()
+        {
+            fixture = new FloorFixture(3, FloorTheme.Light, new Vector3(4f, 0f, -2f));
+            Bounds hall = fixture.Floor.Bounds;
+
+            foreach (LaneAnchors lane in fixture.Floor.Lanes)
+            {
+                Assert.IsFalse(lane.Car.Car.gameObject.activeSelf, "no car waits on the road");
+                Assert.Less(lane.Car.Arrive.Position.z, hall.min.z, "it comes from beyond the floor");
+                Assert.Less(lane.Car.Depart.Position.z, hall.max.z - 1.3f, "it is gone before its nose reaches the north wall");
+                Assert.AreEqual(lane.Car.Parked.Position.x, lane.Car.Arrive.Position.x, 1e-4f);
+                Assert.AreEqual(lane.Car.Parked.Position.x, lane.Car.Depart.Position.x, 1e-4f);
             }
         }
 

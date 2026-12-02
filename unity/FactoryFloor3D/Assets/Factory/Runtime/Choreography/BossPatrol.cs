@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using Factory.Data;
-using Factory.Floor;
 using Factory.Robots;
 using UnityEngine;
 
@@ -8,8 +7,9 @@ namespace Factory.Choreography
 {
     /// <summary>
     /// The office owner's kick tour on the scene's ambient timeline: up from the armchair, out of the office, behind
-    /// each listed lane's worker for a footballer's kick, back to the armchair to rub its hands. A step that starts
-    /// meanwhile wins: the tour is called off and the owner is put back in its chair.
+    /// each listed lane's worker for a footballer's kick, back to the armchair to rub its hands. Every walk goes around
+    /// objects and the other robots. A step that starts meanwhile wins: the tour is called off and the owner is put back
+    /// in its chair.
     /// </summary>
     internal sealed class BossPatrol
     {
@@ -57,34 +57,17 @@ namespace Factory.Choreography
             timeline.Call(at, () => Run(id, () => boss.Stand(StandingKey, RobotPoses.Idle)));
             at += StandUpSeconds;
 
-            Vector3 position = boss.Home;
-            var leave = new List<Vector3>(OfficePath());
-            Vector3[] previousLeg = null;
             foreach (int laneIndex in laneIndexes)
             {
-                RobotActor victim = VictimOf(laneIndex);
-                victims.Add(victim);
-                Vector3[] leg = LegTo(laneIndex, victim);
-                var route = new List<Vector3>();
-                if (previousLeg == null)
-                {
-                    route.AddRange(leave);
-                }
-                else
-                {
-                    route.AddRange(Reversed(previousLeg, 1));
-                }
-                route.AddRange(leg);
-                at = Walk(id, at, position, route);
-                at = KickAt(id, at, victim);
-                position = leg[leg.Length - 1];
-                previousLeg = leg;
+                victims.Add(VictimOf(laneIndex));
             }
-
-            var home = new List<Vector3>(Reversed(previousLeg, 1));
-            home.AddRange(Reversed(OfficePath(), 0));
-            home.Add(boss.Home);
-            at = Walk(id, at, position, home);
+            List<Vector3[]> legs = PlanTour(victims);
+            for (int index = 0; index < victims.Count; index++)
+            {
+                at = Walk(id, at, legs[index]);
+                at = KickAt(id, at, victims[index]);
+            }
+            at = Walk(id, at, legs[legs.Count - 1]);
             timeline.Call(at, () => Run(id, () =>
             {
                 boss.SnapHome();
@@ -125,10 +108,29 @@ namespace Factory.Choreography
             }
         }
 
-        float Walk(int id, float at, Vector3 from, List<Vector3> route)
+        /// <summary>
+        /// The walks of a tour: from the armchair to the kick spot behind the first victim, from there to the next, and
+        /// finally back to the armchair. Each goes around objects and every robot's post but the owner's own.
+        /// </summary>
+        internal List<Vector3[]> PlanTour(IReadOnlyList<RobotActor> tourVictims)
         {
-            Vector3[] path = route.ToArray();
-            float seconds = StepTiming.PathLength(from, path) / WalkSpeed;
+            var legs = new List<Vector3[]>();
+            Vector3 position = boss.Home;
+            foreach (RobotActor victim in tourVictims)
+            {
+                Vector3[] leg = scene.Walks.FindPath(position, BehindOf(victim), boss);
+                legs.Add(leg);
+                position = leg[leg.Length - 1];
+            }
+            Vector3[] home = scene.Walks.FindPath(position, boss.Home, boss);
+            var homeLeg = new List<Vector3>(home) { boss.Home };
+            legs.Add(homeLeg.ToArray());
+            return legs;
+        }
+
+        float Walk(int id, float at, Vector3[] path)
+        {
+            float seconds = StepTiming.PathLength(path[0], path) / WalkSpeed;
             scene.Ambient.Call(at, () => Run(id, () => boss.WalkRoute(path, seconds, false)));
             return at + seconds;
         }
@@ -144,26 +146,11 @@ namespace Factory.Choreography
             return at + KickSeconds;
         }
 
-        Vector3[] OfficePath()
-        {
-            return scene.Floor.Office.DeskToEntrance;
-        }
-
-        /// <summary>From the lane's belt-start crossing along the north aisle to the kick spot behind its worker.</summary>
-        Vector3[] LegTo(int laneIndex, RobotActor victim)
-        {
-            FloorLayoutResult floor = scene.Floor;
-            int station = StationOf(laneIndex);
-            Vector3 crossing = floor.GetCrossingPoints(laneIndex, BeltEnd.Start)[1];
-            Vector3[] aisle = floor.GetAisleRoute(laneIndex, 0, FloorMetrics.StationSlot(station), AisleSide.North);
-            var leg = new List<Vector3> { crossing };
-            leg.AddRange(aisle);
-            leg.Add(KickSpot(victim));
-            return leg.ToArray();
-        }
-
-        /// <summary>Where the kicker stands: behind the worker, against the way it faces at its post.</summary>
-        public static Vector3 KickSpot(RobotActor victim)
+        /// <summary>
+        /// The point behind the worker, against the way it faces at its post. The owner walks to the free spot nearest
+        /// to it, which is clear of the belt, the posts and the worker itself.
+        /// </summary>
+        public static Vector3 BehindOf(RobotActor victim)
         {
             Vector3 forward = victim.HomeRotation * Vector3.forward;
             forward.y = 0f;
@@ -187,14 +174,6 @@ namespace Factory.Choreography
                 }
             }
             return 0;
-        }
-
-        static IEnumerable<Vector3> Reversed(IReadOnlyList<Vector3> points, int skipLast)
-        {
-            for (int index = points.Count - 1 - skipLast; index >= 0; index--)
-            {
-                yield return points[index];
-            }
         }
     }
 }

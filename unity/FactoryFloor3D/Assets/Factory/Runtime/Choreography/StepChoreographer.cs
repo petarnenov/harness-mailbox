@@ -57,7 +57,7 @@ namespace Factory.Choreography
             int station = job.To.Station.Value;
             RobotActor owner = job.Lane.ProductOwner;
             BoxActor box = job.Box;
-            Vector3[] route = ChoreoRoutes.Entry(job.Floor, job.LaneIndex, station);
+            Vector3[] route = ChoreoRoutes.Walk(job.Scene.Walks, owner.Home, ChoreoRoutes.StationPost(job.Floor, job.LaneIndex, station), owner);
             Vector3[] back = ChoreoRoutes.Back(route, owner.Home);
             Vector3 gateSpot = BoxSpots.At(job.Lane.Anchors.InGate.Position, job.Floor.Root.right, 0);
             Vector3 spot = job.Scene.SpotFor(job.LaneIndex, station, job.To.Slot.Value);
@@ -86,7 +86,7 @@ namespace Factory.Choreography
             int to = job.To.Station.Value;
             RobotActor lead = job.Lane.Lead(from);
             BoxActor box = job.Box;
-            Vector3[] route = ChoreoRoutes.Aisle(job.Floor, job.LaneIndex, from, to);
+            Vector3[] route = ChoreoRoutes.Walk(job.Scene.Walks, lead.Home, ChoreoRoutes.StationPost(job.Floor, job.LaneIndex, to), lead);
             Vector3[] back = ChoreoRoutes.Back(route, lead.Home);
             Vector3 target = job.Scene.SpotFor(job.LaneIndex, to, job.To.Slot.Value);
 
@@ -154,27 +154,23 @@ namespace Factory.Choreography
             RobotActor owner = job.Scene.Cast.OfficeOwner;
             CarAnchors car = job.Lane.Anchors.Car;
             BoxActor box = job.Box;
-            Vector3[] route = ChoreoRoutes.Exit(job.Floor, job.LaneIndex, station, job.Lane.Anchors.OutDoor.Stand.Position);
+            Vector3[] route = ChoreoRoutes.Walk(job.Scene.Walks, robot.Home, job.Lane.Anchors.OutDoor.Stand.Position, robot);
             Vector3[] back = ChoreoRoutes.Back(route, robot.Home);
             Vector3 parked = car.Parked.Position;
-            LaneCast lane = job.Lane;
-            int motion = 0;
-            Vector3 carOrigin = parked;
 
             timeline.Call(0f, () =>
             {
-                motion = lane.NextCarMotion();
-                carOrigin = car.Car.position;
+                ShowCarAt(car, car.Arrive.Position);
                 robot.WalkRoute(route, ChoreographyPhases.ExitWalk.Duration, true);
             });
             timeline.Add(ChoreographyPhases.ExitCarCome.Start, ChoreographyPhases.ExitCarCome.Duration,
-                progress => MoveCar(lane, motion, car.Car, carOrigin, parked, progress));
+                progress => MoveCar(car.Car, car.Arrive.Position, parked, progress));
             PickUp(timeline, box, robot.CarryAnchor, ChoreographyPhases.ExitPick);
             ReleaseAndRide(timeline, box, () => car.Car.TransformPoint(CarCargoLocal), ChoreographyPhases.ExitHandoff, () => robot.SetCarrying(false));
             timeline.Call(ChoreographyPhases.ExitHandoff.End, () => box.AttachTo(car.Car, CarCargoLocal));
             timeline.Call(ChoreographyPhases.ExitReturn.Start, () => robot.WalkRoute(back, ChoreographyPhases.ExitReturn.Duration, false));
             timeline.Add(ChoreographyPhases.ExitCarLeave.Start, ChoreographyPhases.ExitCarLeave.Duration,
-                progress => MoveCar(lane, motion, car.Car, parked, car.DriveTo.Position, progress));
+                progress => MoveCar(car.Car, parked, car.Depart.Position, progress));
             timeline.Call(ChoreographyPhases.ExitCheer.Start, () => owner.Stand("cheer", RobotPoses.Cheer));
             job.Scene.GreenMoney.Schedule(timeline, ChoreographyPhases.ExitMoney, job.Scene.MoneyBox, false);
             timeline.Call(ChoreographyPhases.ExitCheer.End, owner.StandIdle);
@@ -184,26 +180,20 @@ namespace Factory.Choreography
                 robot.SnapHome();
                 box.Detach();
                 box.Show(false);
-                SendCarBack(job, car);
+                car.Car.position = car.Depart.Position;
+                car.Car.gameObject.SetActive(false);
             });
         }
 
-        static void SendCarBack(StepJob job, CarAnchors car)
+        static void ShowCarAt(CarAnchors car, Vector3 position)
         {
-            LaneCast lane = job.Lane;
-            int motion = lane.NextCarMotion();
-            Vector3 from = car.DriveFrom.Position;
-            Vector3 parked = car.Parked.Position;
-            car.Car.position = from;
-            job.Scene.Ambient.AddNow(ChoreographyPhases.CarReturnSeconds, progress => MoveCar(lane, motion, car.Car, from, parked, progress));
+            car.Car.position = position;
+            car.Car.gameObject.SetActive(true);
         }
 
-        static void MoveCar(LaneCast lane, int motion, Transform car, Vector3 from, Vector3 to, float progress)
+        static void MoveCar(Transform car, Vector3 from, Vector3 to, float progress)
         {
-            if (lane.CarMotion == motion)
-            {
-                car.position = Vector3.Lerp(from, to, StepTiming.Ease(progress));
-            }
+            car.position = Vector3.Lerp(from, to, StepTiming.Ease(progress));
         }
 
         /// <summary>The box rides from where it is to the target over the window.</summary>

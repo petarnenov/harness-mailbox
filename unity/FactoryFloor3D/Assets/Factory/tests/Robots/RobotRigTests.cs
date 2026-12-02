@@ -104,7 +104,7 @@ namespace Factory.Tests.Robots
             RobotRig built = RobotFactory.Build(role, parent.transform);
 
             Assert.AreEqual(role, built.Role);
-            Assert.AreEqual("Robot_" + role, built.Root.name);
+            Assert.AreEqual((role == RobotRole.Secretary ? "Person_" : "Robot_") + role, built.Root.name);
             Assert.IsNotNull(built.CarryAnchor);
             Assert.Greater(built.Root.GetComponentsInChildren<MeshRenderer>().Length, 20);
             Assert.AreEqual(role == RobotRole.Inspector, built.Clipboard != null, "only the inspector holds a clipboard");

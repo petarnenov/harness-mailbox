@@ -23,15 +23,6 @@ namespace Factory.Choreography
         public RobotActor ProductOwner { get; set; }
         public RobotActor Driver { get; set; }
 
-        /// <summary>Identifies the latest car movement; older car tweens see a different id and stop.</summary>
-        public int CarMotion { get; private set; }
-
-        public int NextCarMotion()
-        {
-            CarMotion++;
-            return CarMotion;
-        }
-
         public RobotActor Lead(int station)
         {
             return StationRobots[station][0];
@@ -53,7 +44,7 @@ namespace Factory.Choreography
         }
     }
 
-    /// <summary>Every robot of the floor: one cast per lane and the shared office owner.</summary>
+    /// <summary>Everyone on the floor: one cast per lane, the shared office owner and its secretary.</summary>
     internal sealed class FactoryCast
     {
         /// <summary>Pose key of the office owner resting in its armchair.</summary>
@@ -61,6 +52,20 @@ namespace Factory.Choreography
 
         public List<LaneCast> Lanes { get; } = new List<LaneCast>();
         public RobotActor OfficeOwner { get; set; }
+        /// <summary>The owner's human secretary; she has no post and is only on the floor during a visit.</summary>
+        public RobotActor Secretary { get; set; }
+
+        /// <summary>Everyone who stands at a post when not walking: all but the secretary.</summary>
+        public IEnumerable<RobotActor> Posted()
+        {
+            foreach (RobotActor robot in All())
+            {
+                if (robot != Secretary)
+                {
+                    yield return robot;
+                }
+            }
+        }
 
         public IEnumerable<RobotActor> All()
         {
@@ -74,6 +79,10 @@ namespace Factory.Choreography
             if (OfficeOwner != null)
             {
                 yield return OfficeOwner;
+            }
+            if (Secretary != null)
+            {
+                yield return Secretary;
             }
         }
 
@@ -112,6 +121,8 @@ namespace Factory.Choreography
                 FloorAnchor desk = floor.Office.Desk;
                 cast.OfficeOwner = RobotActor.Create(RobotRole.OfficeOwner, parent, desk.Position, desk.YawDegrees, OfficeDetail);
                 cast.OfficeOwner.SetRestPose(FactoryCast.SeatedKey, RobotPoses.Sit);
+                FloorAnchor entrance = floor.Office.Entrance;
+                cast.Secretary = RobotActor.Create(RobotRole.Secretary, parent, entrance.Position, entrance.YawDegrees, OfficeDetail);
             }
             return cast;
         }

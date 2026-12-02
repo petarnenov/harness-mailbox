@@ -87,6 +87,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-02 | `factory-camera-boss-kick.md` | MEDIUM | da.loop@2026-12-02.3 | 6,maxparallel2inclroot | 0 | 0 | 1 resolved | 0 | ≥195.4k | 5530s | 0 / 0 / 0 / 0 | 2 |
 | 2026-12-02 | `single-office.md` | MEDIUM | da.loop@2026-12-02.3 | 2,maxparallel1 | 0 | 0 | 0 | 0 | ≥138.8k | 780s | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `repo-guard-mailbox-exception.md` | HIGH | da.loop@2026-12-02.3 | 1 (reviewer, 4 rounds),maxparallel1 | 1 | 0 | 5 resolved, 1 accepted by user | 0 | ≥294.9k | 1080s | 0 / 0 / 0 / 0 | 4 |
+| 2026-12-02 | `car-and-robot-collisions.md` | MEDIUM | da.loop@2026-12-02.3 | 3,maxparallel1 | 0 | 0 | 0 | 0 | ≥179.9k | 2700s | 0 / 0 / 0 / 0 | 1 |
 
 ## Lessons
 

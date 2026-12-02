@@ -87,16 +87,19 @@ namespace Factory.Tests.Choreography
             Assert.AreEqual(office.MoneyBox, harness.Scene.MoneyBox, "the money box is the one office's");
 
             RobotMotor bossMotor = Boss.Root.GetComponent<RobotMotor>();
-            float closestToEntrance = float.MaxValue;
+            float closestToDoorway = float.MaxValue;
+            float widestOpen = 0f;
             bool kicked = FramesUntil(() =>
             {
                 bossMotor.Tick(FrameSeconds);
-                closestToEntrance = Mathf.Min(closestToEntrance, Vector3.Distance(Boss.Root.position, office.Entrance.Position));
+                closestToDoorway = Mathf.Min(closestToDoorway, Vector3.Distance(Boss.Root.position, office.Doorway));
+                widestOpen = Mathf.Max(widestOpen, harness.Scene.Door.Openness);
                 return secondLaneWorker.PoseKey == BossPatrol.KickedKey;
             }, 60f);
 
             Assert.IsTrue(kicked, "the worker of the second lane is kicked");
-            Assert.Less(closestToEntrance, 0.3f, "the tour leaves through the one office's door");
+            Assert.Less(closestToDoorway, 0.5f, "the tour leaves through the one office's door");
+            Assert.AreEqual(1f, widestOpen, 1e-4f, "the door slides open for the boss");
         }
 
         [Test]
@@ -128,7 +131,7 @@ namespace Factory.Tests.Choreography
             harness = new DirectorHarness();
             harness.Adopt(Payload("false"));
 
-            Vector3 spot = BossPatrol.KickSpot(Victim);
+            Vector3 spot = BossPatrol.BehindOf(Victim);
 
             Vector3 forward = Victim.HomeRotation * Vector3.forward;
             Assert.AreEqual(BossPatrol.KickSpotDistance, Vector3.Distance(Victim.Home, spot), 1e-4f);

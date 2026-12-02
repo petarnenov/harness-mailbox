@@ -19,6 +19,8 @@ namespace Factory.Choreography
         [SerializeField] string editorBaseUrl = string.Empty;
 
         readonly FactoryPlayback playback = new FactoryPlayback();
+        static readonly System.Random Dice = new System.Random();
+
         readonly BossKickSchedule kickSchedule = new BossKickSchedule();
         FactoryBridge bridge;
         FactoryApiClient client;
@@ -48,6 +50,9 @@ namespace Factory.Choreography
         internal FactoryPlan FullPlan => fullPlan;
         internal bool Shown => shown;
         internal int FetchTicket => fetchTicket;
+
+        /// <summary>When the secretary drops by next; tests replace it to control the wait.</summary>
+        internal SecretarySchedule VisitSchedule { get; set; } = new SecretarySchedule(() => (float)Dice.NextDouble());
 
         /// <summary>Runs a fetch routine; tests replace it to drive the routine synchronously.</summary>
         internal Action<IEnumerator> RoutineRunner { get; set; }
@@ -93,6 +98,7 @@ namespace Factory.Choreography
             float delta = StepTiming.ChoreoDelta(deltaSeconds, bridge.Speed, Running);
             scene.Tick(delta, cameraRig != null ? cameraRig.Yaw : 0f);
             SendBossToUnresponsiveWorkers(deltaSeconds);
+            SendSecretaryToTheBoss(deltaSeconds);
         }
 
         /// <summary>In the current state, once a minute per unresponsive lane, the office owner goes to kick its worker.</summary>
@@ -103,13 +109,31 @@ namespace Factory.Choreography
                 return;
             }
             kickSchedule.Advance(realSeconds);
-            if (scene.Boss.Busy || scene.Player.Busy)
+            if (scene.Boss.Busy || scene.Player.Busy || scene.Visit.Busy)
             {
                 return;
             }
             List<string> due = kickSchedule.TakeDue(UnresponsiveLaneIds(scene.Plan));
             var laneIndexes = due.ConvertAll(laneId => scene.LaneIndex(laneId));
             scene.Boss.Start(laneIndexes);
+        }
+
+        /// <summary>In the current state, now and then at random, the secretary brings the office owner its machine oil.</summary>
+        void SendSecretaryToTheBoss(float realSeconds)
+        {
+            if (!Running || scene.Replaying || scene.Visit == null)
+            {
+                return;
+            }
+            VisitSchedule.Advance(realSeconds);
+            if (scene.Visit.Busy || scene.Boss.Busy || scene.Player.Busy)
+            {
+                return;
+            }
+            if (VisitSchedule.TakeDue())
+            {
+                scene.Visit.Start();
+            }
         }
 
         static List<string> UnresponsiveLaneIds(FactoryPlan plan)

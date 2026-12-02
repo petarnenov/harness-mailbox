@@ -36,7 +36,20 @@ namespace Factory.Choreography
             Player = new StepPlayer(this);
             Player.Started += step => Status.Refresh(Player.State, step.TaskId);
             Player.Finished += HandleStepFinished;
+            Walks = BuildWalks(floor, Cast);
             Boss = Cast.OfficeOwner != null ? new BossPatrol(this, Cast.OfficeOwner) : null;
+            Door = floor.Office != null ? new OfficeDoor(floor.Office) : null;
+            Visit = Cast.Secretary != null ? new SecretaryVisit(this, Cast.OfficeOwner, Cast.Secretary) : null;
+        }
+
+        static WalkGrid BuildWalks(FloorLayoutResult floor, FactoryCast cast)
+        {
+            WalkGrid walks = WalkGrid.Build(floor);
+            foreach (RobotActor robot in cast.Posted())
+            {
+                walks.AddPost(robot, robot.Home);
+            }
+            return walks;
         }
 
         public FactoryPlan Plan { get; set; }
@@ -47,6 +60,12 @@ namespace Factory.Choreography
         public StepPlayer Player { get; }
         /// <summary>The office owner's kick tours; null when the floor has no lanes.</summary>
         public BossPatrol Boss { get; }
+        /// <summary>Where everyone may walk: around the floor's objects and every robot's post.</summary>
+        public WalkGrid Walks { get; }
+        /// <summary>The office's sliding door; null when the floor has no lanes.</summary>
+        public OfficeDoor Door { get; }
+        /// <summary>The secretary's visits to the office owner; null when the floor has no lanes.</summary>
+        public SecretaryVisit Visit { get; }
         public Timeline Ambient { get; } = new Timeline(0f);
         public RefuseMarker Marker { get; }
         public MoneyBurst RedMoney { get; }
@@ -170,7 +189,18 @@ namespace Factory.Choreography
             Player.Tick(deltaSeconds);
             Ambient.Tick(deltaSeconds);
             Cast.Tick(deltaSeconds);
+            Door?.Tick(deltaSeconds, DoorWalkers());
             Status.Tick(deltaSeconds, cameraYawDegrees);
+        }
+
+        /// <summary>Who may come through the office door: the owner, and the secretary while she is visiting.</summary>
+        IEnumerable<Vector3> DoorWalkers()
+        {
+            yield return Cast.OfficeOwner.Root.position;
+            if (Visit.Present)
+            {
+                yield return Cast.Secretary.Root.position;
+            }
         }
 
         /// <summary>Shows the state before the unplayed steps and queues those steps.</summary>

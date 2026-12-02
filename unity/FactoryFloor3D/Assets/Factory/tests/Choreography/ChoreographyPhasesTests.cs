@@ -67,11 +67,5 @@ namespace Factory.Tests.Choreography
             Assert.GreaterOrEqual(ChoreographyPhases.RefuseMoney.Start, ChoreographyPhases.RefuseRage.Start);
             Assert.LessOrEqual(ChoreographyPhases.RefuseMoney.End, ChoreographyPhases.RefuseRage.End);
         }
-
-        [Test]
-        public void TheCarNeedsSixTenthsOfAChoreographySecondToRollBack()
-        {
-            Assert.AreEqual(0.6f, ChoreographyPhases.CarReturnSeconds);
-        }
     }
 }

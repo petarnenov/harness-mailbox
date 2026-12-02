@@ -5,7 +5,7 @@ namespace Factory.Floor
     /// <summary>Concrete floor, back and side walls and the road beyond the OUT doors.</summary>
     internal static class EnvironmentBuilder
     {
-        const float MarginWest = 9f;
+        const float MarginWest = 10.5f;
         const float MarginEast = 3f;
         const float MarginSouth = 4.5f;
         const float MarginNorth = 4.5f;

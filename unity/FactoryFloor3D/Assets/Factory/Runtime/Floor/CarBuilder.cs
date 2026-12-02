@@ -2,12 +2,18 @@ using UnityEngine;
 
 namespace Factory.Floor
 {
-    /// <summary>A procedural car parked on the road beyond the OUT door, long axis along Z.</summary>
+    /// <summary>
+    /// A procedural car on the road beyond the OUT door, long axis along Z. It is away (hidden) until a box is ready to
+    /// leave: then it comes from the road's south end, stops beside the OUT door and drives off north.
+    /// </summary>
     internal static class CarBuilder
     {
-        const float DriveDistance = 8f;
+        /// <summary>How far beyond the floor's south edge the car starts, out of sight.</summary>
+        const float ArriveBeyondFloor = 3f;
+        /// <summary>How far short of the north wall the car disappears.</summary>
+        const float DepartShortOfWall = 2f;
 
-        public static CarAnchors Build(LaneContext lane)
+        public static CarAnchors Build(LaneContext lane, Bounds floorLocal)
         {
             FloorMaterials materials = lane.Materials;
             Transform car = new GameObject("Car").transform;
@@ -18,13 +24,14 @@ namespace Factory.Floor
             Shapes.Box(car, "Cabin", new Vector3(0f, 0.98f, -0.1f), new Vector3(1.15f, 0.42f, 1.4f), materials.CarPaint);
             BuildWindows(car, materials);
             BuildWheels(car, materials);
+            car.gameObject.SetActive(false);
 
             return new CarAnchors
             {
                 Car = car,
                 Parked = lane.Anchor(FloorMetrics.RoadX, 0f, 0f),
-                DriveFrom = lane.Anchor(FloorMetrics.RoadX, -DriveDistance, 0f),
-                DriveTo = lane.Anchor(FloorMetrics.RoadX, DriveDistance, 0f)
+                Arrive = lane.Space.Anchor(new Vector3(FloorMetrics.RoadX, 0f, floorLocal.min.z - ArriveBeyondFloor), 0f),
+                Depart = lane.Space.Anchor(new Vector3(FloorMetrics.RoadX, 0f, floorLocal.max.z - DepartShortOfWall), 0f)
             };
         }
 

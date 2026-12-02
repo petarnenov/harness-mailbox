@@ -53,6 +53,7 @@ namespace Factory.Choreography
                 case RobotRole.Inspector: return "Inspector";
                 case RobotRole.ProductOwner: return "Product owner";
                 case RobotRole.Driver: return "Driver";
+                case RobotRole.Secretary: return "Secretary";
                 default: return "Office owner";
             }
         }

@@ -13,7 +13,9 @@ namespace Factory.Robots
         Inspector,
         ProductOwner,
         Driver,
-        OfficeOwner
+        OfficeOwner,
+        /// <summary>The office owner's human secretary; built with a person's look, not a robot's.</summary>
+        Secretary
     }
 
     public enum RobotSide

@@ -41,9 +41,6 @@ namespace Factory.Choreography
         public static readonly TimeWindow ExitCheer = new TimeWindow(0.5f, 0.95f);
         public static readonly TimeWindow ExitMoney = new TimeWindow(0.6f, 0.95f);
 
-        /// <summary>Choreography seconds the car needs to roll back to its parking spot after leaving.</summary>
-        public const float CarReturnSeconds = 0.6f;
-
         static readonly Phase[] Enter =
         {
             new Phase("carry", EnterCarry), new Phase("place", EnterPlace), new Phase("return", EnterReturn)

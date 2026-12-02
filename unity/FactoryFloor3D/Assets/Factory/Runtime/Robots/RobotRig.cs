@@ -38,6 +38,9 @@ namespace Factory.Robots
         /// <summary>The pose last written to the joints.</summary>
         public RobotPose Current => current;
 
+        /// <summary>Where the right hand holds a small prop.</summary>
+        public Transform RightGrip => rightGrip;
+
         public Transform GetJoint(RobotJoint joint)
         {
             return joints[(int)joint];

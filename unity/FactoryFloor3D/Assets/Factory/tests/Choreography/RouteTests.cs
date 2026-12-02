@@ -11,11 +11,13 @@ namespace Factory.Tests.Choreography
         const int LaneCount = 3;
         const int SamplesPerSegment = 24;
         FloorFixture fixture;
+        WalkGrid walks;
 
         [SetUp]
         public void BuildFloor()
         {
             fixture = new FloorFixture(LaneCount, FloorTheme.Light, new Vector3(12f, 0f, -4f));
+            walks = WalkGrid.Build(fixture.Floor);
         }
 
         [TearDown]
@@ -39,35 +41,15 @@ namespace Factory.Tests.Choreography
             return false;
         }
 
-        void AssertWalkAvoidsTheBelts(Vector3 start, IReadOnlyList<Vector3> route, string what)
+        void AssertWalkAvoidsTheBelts(IReadOnlyList<Vector3> route, string what)
         {
-            Vector3 previous = start;
-            foreach (Vector3 point in route)
+            for (int index = 1; index < route.Count; index++)
             {
                 for (int sample = 0; sample <= SamplesPerSegment; sample++)
                 {
-                    Vector3 onSegment = Vector3.Lerp(previous, point, sample / (float)SamplesPerSegment);
+                    Vector3 onSegment = Vector3.Lerp(route[index - 1], route[index], sample / (float)SamplesPerSegment);
                     Assert.IsFalse(InsideAnyBelt(onSegment), what + " runs over a belt at " + onSegment);
                 }
-                previous = point;
-            }
-        }
-
-        void AssertSideStepsHappenBeyondTheBeltEnds(Vector3 start, IReadOnlyList<Vector3> route, string what)
-        {
-            Vector3 previous = start;
-            foreach (Vector3 point in route)
-            {
-                bool crossesAisles = Mathf.Abs(point.z - previous.z) > 0.2f;
-                if (crossesAisles)
-                {
-                    float fromX = previous.x - fixture.Root.position.x;
-                    float toX = point.x - fixture.Root.position.x;
-                    bool beforeStart = fromX < 0f && toX < 0f;
-                    bool beyondEnd = fromX > FloorMetrics.BeltLength && toX > FloorMetrics.BeltLength;
-                    Assert.IsTrue(beforeStart || beyondEnd, what + " changes aisle in the middle of the belt");
-                }
-                previous = point;
             }
         }
 
@@ -82,25 +64,14 @@ namespace Factory.Tests.Choreography
                     Vector3 stationStart = anchors.GetStationAnchor(from).Position;
                     for (int to = 0; to < FloorMetrics.StationCount; to++)
                     {
-                        Vector3[] aisle = ChoreoRoutes.Aisle(fixture.Floor, lane, from, to);
-                        string name = "lane " + lane + " aisle " + from + "->" + to;
-                        AssertWalkAvoidsTheBelts(stationStart, aisle, name);
-                        AssertSideStepsHappenBeyondTheBeltEnds(stationStart, aisle, name);
-                        foreach (Vector3 point in aisle)
-                        {
-                            Assert.AreEqual(fixture.Root.position.z + FloorMetrics.AisleZ(lane, AisleSide.North), point.z, 1e-4f, name + " stays in the north aisle");
-                        }
+                        Vector3 target = ChoreoRoutes.StationPost(fixture.Floor, lane, to);
+                        AssertWalkAvoidsTheBelts(ChoreoRoutes.Walk(walks, stationStart, target, null), "lane " + lane + " move " + from + "->" + to);
                     }
 
-                    Vector3[] entry = ChoreoRoutes.Entry(fixture.Floor, lane, from);
                     Vector3 gateStand = anchors.InGate.Stand.Position;
-                    AssertWalkAvoidsTheBelts(gateStand, entry, "lane " + lane + " entry to " + from);
-                    AssertSideStepsHappenBeyondTheBeltEnds(gateStand, entry, "lane " + lane + " entry to " + from);
-
+                    AssertWalkAvoidsTheBelts(ChoreoRoutes.Walk(walks, gateStand, stationStart, null), "lane " + lane + " entry to " + from);
                     Vector3 doorStand = anchors.OutDoor.Stand.Position;
-                    Vector3[] exit = ChoreoRoutes.Exit(fixture.Floor, lane, from, doorStand);
-                    AssertWalkAvoidsTheBelts(stationStart, exit, "lane " + lane + " exit from " + from);
-                    AssertSideStepsHappenBeyondTheBeltEnds(stationStart, exit, "lane " + lane + " exit from " + from);
+                    AssertWalkAvoidsTheBelts(ChoreoRoutes.Walk(walks, stationStart, doorStand, null), "lane " + lane + " exit from " + from);
                 }
             }
         }
@@ -114,30 +85,13 @@ namespace Factory.Tests.Choreography
 
             Assert.IsTrue(InsideAnyBelt(Vector3.Lerp(northStation, new Vector3(northStation.x, 0f, southSide.z), 0.5f)),
                 "a straight line from the north aisle to the south aisle goes through the belt");
-            Vector3[] around = fixture.Floor.GetCrossingRoute(1, 2, AisleSide.North, 3, AisleSide.South);
-            AssertWalkAvoidsTheBelts(northStation, around, "the crossing route");
+            AssertWalkAvoidsTheBelts(ChoreoRoutes.Walk(walks, northStation, new Vector3(northStation.x, 0f, southSide.z), null), "the walk to the south aisle");
         }
 
         [Test]
-        public void EntryStartsAtTheNorthCrossingBeforeTheGateAndEndsAtTheStationSlot()
+        public void AStationPostIsWhereItsCrewStands()
         {
-            Vector3[] entry = ChoreoRoutes.Entry(fixture.Floor, 0, 2);
-            Vector3 crossing = fixture.Floor.GetCrossingPoints(0, BeltEnd.Start)[1];
-
-            Assert.AreEqual(0f, Vector3.Distance(crossing, entry[0]), 1e-4f);
-            Assert.AreEqual(fixture.Root.position.x + FloorMetrics.SlotX(FloorMetrics.StationSlot(2)), entry[entry.Length - 1].x, 1e-4f);
-            Assert.AreEqual(1 + FloorMetrics.StationSlot(2) + 1, entry.Length);
-        }
-
-        [Test]
-        public void ExitEndsAtTheDoorStandAfterTheNorthCrossingBeyondTheBeltEnd()
-        {
-            Vector3 doorStand = fixture.Floor.Lanes[0].OutDoor.Stand.Position;
-
-            Vector3[] exit = ChoreoRoutes.Exit(fixture.Floor, 0, 1, doorStand);
-
-            Assert.AreEqual(0f, Vector3.Distance(doorStand, exit[exit.Length - 1]), 1e-4f);
-            Assert.AreEqual(0f, Vector3.Distance(fixture.Floor.GetCrossingPoints(0, BeltEnd.End)[1], exit[exit.Length - 2]), 1e-4f);
+            Assert.AreEqual(fixture.Floor.Lanes[1].GetStationAnchor(2).Position, ChoreoRoutes.StationPost(fixture.Floor, 1, 2));
         }
 
         [Test]

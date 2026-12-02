@@ -53,13 +53,16 @@ namespace Factory.Floor
         public Transform Panel { get; internal set; }
     }
 
+    /// <summary>The lane's car: away (hidden) until a box is ready to leave, then it comes along the road to the OUT door.</summary>
     public sealed class CarAnchors
     {
         public Transform Car { get; internal set; }
-        /// <summary>Parked beside the OUT door, facing +Z along the road.</summary>
+        /// <summary>Where the car stops beside the OUT door to take a box, facing +Z along the road.</summary>
         public FloorAnchor Parked { get; internal set; }
-        public FloorAnchor DriveFrom { get; internal set; }
-        public FloorAnchor DriveTo { get; internal set; }
+        /// <summary>Where the car comes from: the road's south end, beyond the floor.</summary>
+        public FloorAnchor Arrive { get; internal set; }
+        /// <summary>Where the car drives off to and disappears: the road's north end, short of the north wall.</summary>
+        public FloorAnchor Depart { get; internal set; }
     }
 
     public sealed class OfficeAnchors
@@ -71,8 +74,14 @@ namespace Factory.Floor
         public FloorAnchor Desk { get; internal set; }
         /// <summary>The big armchair behind the desk that the office owner sits in.</summary>
         public Transform Armchair { get; internal set; }
-        /// <summary>World waypoints from the desk round the armchair and out of the door to the entrance (entrance last).</summary>
-        public Vector3[] DeskToEntrance { get; internal set; }
+        /// <summary>Beside the seated owner, facing it: where a visitor stands.</summary>
+        public FloorAnchor Visitor { get; internal set; }
+        /// <summary>World centre of the door gap, at floor level.</summary>
+        public Vector3 Doorway { get; internal set; }
+        /// <summary>The sliding door leaves, closed in the gap.</summary>
+        public Transform[] DoorLeaves { get; internal set; }
+        /// <summary>Per leaf, the local offset from closed to fully open.</summary>
+        public Vector3[] DoorOpenOffsets { get; internal set; }
         public Vector3 MoneyBox { get; internal set; }
     }
 

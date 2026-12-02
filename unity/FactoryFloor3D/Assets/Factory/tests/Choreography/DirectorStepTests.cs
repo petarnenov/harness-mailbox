@@ -172,15 +172,36 @@ namespace Factory.Tests.Choreography
         }
 
         [Test]
-        public void TheCarRollsBackToItsParkingSpotAfterTheExit()
+        public void TheCarIsAwayUntilABoxIsReadyToLeave()
         {
             Replay(Payload(ClimbTo("investigating").Concat(new[] { TestData.EventJson("e2", "t1", "exit", "verification") }).ToArray()), "t1");
-            Assert.IsTrue(harness.PumpUntil(() => harness.FinishedSteps == 2, 6f));
             CarAnchors car = harness.Floor.Lanes[0].Car;
+            Transform box = harness.Find("Box_t1");
+            bool awayDuringEntry = true;
+            Assert.IsTrue(harness.PumpUntil(() =>
+            {
+                awayDuringEntry &= !car.Car.gameObject.activeSelf;
+                return harness.FinishedSteps == 1;
+            }, 3f));
 
-            harness.Pump(1f);
+            Vector3? firstSeen = null;
+            bool parkedForTheHandoff = false;
+            Assert.IsTrue(harness.PumpUntil(() =>
+            {
+                if (car.Car.gameObject.activeSelf && firstSeen == null)
+                {
+                    firstSeen = car.Car.position;
+                }
+                parkedForTheHandoff |= box.parent == car.Car && Vector3.Distance(car.Parked.Position, car.Car.position) < 0.05f;
+                return harness.FinishedSteps == 2;
+            }, 3f));
 
-            Assert.AreEqual(0f, Vector3.Distance(car.Parked.Position, car.Car.position), 1e-3f);
+            Assert.IsTrue(awayDuringEntry, "no car while nothing is ready to leave");
+            Assert.IsTrue(firstSeen.HasValue, "the car comes for the exit");
+            Assert.Less(firstSeen.Value.z, car.Parked.Position.z - 5f, "from the south end of the road");
+            Assert.IsTrue(parkedForTheHandoff, "it stands beside the OUT door when the box is handed over");
+            Assert.IsFalse(car.Car.gameObject.activeSelf, "and is gone after it drove off");
+            Assert.AreEqual(0f, Vector3.Distance(car.Depart.Position, car.Car.position), 1e-3f);
         }
 
         [Test]

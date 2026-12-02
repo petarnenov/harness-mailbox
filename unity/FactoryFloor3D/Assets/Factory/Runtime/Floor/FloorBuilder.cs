@@ -35,7 +35,7 @@ namespace Factory.Floor
             for (int index = 0; index < layout.Lanes.Count; index++)
             {
                 var lane = new LaneContext(CreateLaneRoot(container.transform, index), space, materials, index);
-                result.AddLane(BuildLane(lane, layout.Lanes[index]));
+                result.AddLane(BuildLane(lane, layout.Lanes[index], local));
                 firstLane = firstLane ?? lane;
             }
             result.Office = BuildOffice(firstLane);
@@ -52,7 +52,7 @@ namespace Factory.Floor
             return laneRoot;
         }
 
-        static LaneAnchors BuildLane(LaneContext lane, LaneSpec spec)
+        static LaneAnchors BuildLane(LaneContext lane, LaneSpec spec, Bounds floorLocal)
         {
             var anchors = new LaneAnchors(lane.Index, spec.Id, spec.Label)
             {
@@ -64,7 +64,7 @@ namespace Factory.Floor
                 G2 = GateBuilder.BuildCheckpoint(lane, FloorMetrics.G2Slot, "G2"),
                 InGate = GateBuilder.BuildInGate(lane),
                 OutDoor = GateBuilder.BuildOutDoor(lane),
-                Car = CarBuilder.Build(lane),
+                Car = CarBuilder.Build(lane, floorLocal),
                 LabelText = BuildLabel(lane, spec)
             };
             BeltBuilder.BuildAisleLines(lane);

@@ -4,29 +4,19 @@ using UnityEngine;
 
 namespace Factory.Choreography
 {
-    /// <summary>Walking routes that stay in the aisles and cross the belt only beyond the IN gate or the OUT door.</summary>
+    /// <summary>Walking routes that go around every object and every other robot's post.</summary>
     public static class ChoreoRoutes
     {
-        /// <summary>North-aisle route between two station slots.</summary>
-        public static Vector3[] Aisle(FloorLayoutResult floor, int laneIndex, int fromStation, int toStation)
+        /// <summary>From where the walker stands to the free spot nearest to the target, around objects and other robots.</summary>
+        public static Vector3[] Walk(WalkGrid walks, Vector3 from, Vector3 to, object walker)
         {
-            return floor.GetAisleRoute(laneIndex, FloorMetrics.StationSlot(fromStation), FloorMetrics.StationSlot(toStation), AisleSide.North);
+            return walks.FindPath(from, to, walker);
         }
 
-        /// <summary>From the IN gate to a station: around the belt start into the north aisle, then along it.</summary>
-        public static Vector3[] Entry(FloorLayoutResult floor, int laneIndex, int station)
+        /// <summary>Where a station's crew stands in the north aisle; a visitor ends beside the crew, never on it.</summary>
+        public static Vector3 StationPost(FloorLayoutResult floor, int laneIndex, int station)
         {
-            Vector3 crossing = floor.GetCrossingPoints(laneIndex, BeltEnd.Start)[1];
-            Vector3[] aisle = floor.GetAisleRoute(laneIndex, 0, FloorMetrics.StationSlot(station), AisleSide.North);
-            return Join(new[] { crossing }, aisle);
-        }
-
-        /// <summary>From a station to the OUT door: along the north aisle, around the belt end, to the door stand.</summary>
-        public static Vector3[] Exit(FloorLayoutResult floor, int laneIndex, int station, Vector3 doorStand)
-        {
-            Vector3 crossing = floor.GetCrossingPoints(laneIndex, BeltEnd.End)[1];
-            Vector3[] aisle = floor.GetAisleRoute(laneIndex, FloorMetrics.StationSlot(station), FloorMetrics.SlotCount - 1, AisleSide.North);
-            return Join(aisle, new[] { crossing, doorStand });
+            return floor.Lanes[laneIndex].GetStationAnchor(station).Position;
         }
 
         /// <summary>The same route walked backwards and ending exactly at the destination.</summary>
@@ -39,14 +29,6 @@ namespace Factory.Choreography
             }
             back.Add(destination);
             return back.ToArray();
-        }
-
-        static Vector3[] Join(Vector3[] first, Vector3[] second)
-        {
-            var joined = new Vector3[first.Length + second.Length];
-            first.CopyTo(joined, 0);
-            second.CopyTo(joined, first.Length);
-            return joined;
         }
     }
 }

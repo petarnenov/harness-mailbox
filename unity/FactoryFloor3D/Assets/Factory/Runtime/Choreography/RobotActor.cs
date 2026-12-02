@@ -42,6 +42,7 @@ namespace Factory.Choreography
         public RobotRole Role => rig.Role;
         public Transform Root => rig.Root;
         public Transform CarryAnchor => rig.CarryAnchor;
+        public Transform RightGrip => rig.RightGrip;
         public bool IsMoving => motor.IsMoving;
         /// <summary>Key of the pose the robot holds while standing still.</summary>
         public string PoseKey => poseKey;
