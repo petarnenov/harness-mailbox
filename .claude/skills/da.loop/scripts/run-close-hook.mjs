@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // da.loop hook: a run never ends before its closing steps — step 9 report and step 10 retro and ledger — are done.
 //
-// Hosts: Claude Code (skill frontmatter) and Codex (`.codex/hooks.json`) call it on Stop. Copilot has no Stop
+// Hosts: Claude Code (`.claude/settings.json` and skill frontmatter) and Codex (`.codex/hooks.json`) call it on Stop. Copilot has no Stop
 // event; there pre-flight reports the same gaps through `closingGaps()` at the next start.
 // - The run is the run log under `.claude/goal-runs/` modified last, and only when modified within
 //   RECENT_MS, so a session that is not driving a run is never gated by an old log.

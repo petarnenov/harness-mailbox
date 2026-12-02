@@ -8,22 +8,22 @@ hooks:
     - matcher: "AskUserQuestion"
       hooks:
         - type: command
-          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs"; [ ! -f "$f" ] || ! command -v node >/dev/null || node "$f"'
+          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
     - matcher: "Agent|AskUserQuestion"
       hooks:
         - type: command
-          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ ! -f "$f" ] || ! command -v node >/dev/null || node "$f"'
+          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
   Stop:
     - hooks:
         - type: command
-          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs"; [ ! -f "$f" ] || ! command -v node >/dev/null || node "$f"'
+          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
         - type: command
-          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/run-close-hook.mjs"; [ ! -f "$f" ] || ! command -v node >/dev/null || node "$f"'
+          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/run-close-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
         - type: command
-          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ ! -f "$f" ] || ! command -v node >/dev/null || node "$f"'
+          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-02.1
+LOOP: da.loop@2026-12-02.2
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -80,13 +80,13 @@ Pre-flight, on every start and resume: run `sh <this skill's dir>/scripts/da-nod
 first line in Evidence. The wrapper resolves a `node` even when the non-interactive shell has none on `PATH`. Anything but `PREFLIGHT=OK` is an
 environment blocker for the listed agents/books/toolchain: report the lines, never delegate to a missing or
 stale agent, and fix it only as authorized maintenance (the files are in this repository and go through review
-like code). Pre-flight runs `node --test` on `scripts/learn.test.mjs`, `scripts/run-close-hook.test.mjs` and
-`scripts/adr-gate-hook.test.mjs` using its resolved Node executable on **every host**; any regression failure blocks
+like code). Pre-flight runs `node --test` on `scripts/learn.test.mjs`, `scripts/run-close-hook.test.mjs`,
+`scripts/adr-gate-hook.test.mjs`, `scripts/g1-spec-review-hook.test.mjs` and `scripts/hook-wiring.test.mjs` using its resolved Node executable on **every host**; any regression failure blocks
 preflight. One `TESTS=OK <file>` line per file records success. Pre-flight also reports every run log since
 `da.loop@2026-11-20.1` that broke the closing contract (below) as `stale`: close that run before starting new work.
 Pre-flight also runs `learn.mjs check`, so a lesson that was filed but never applied, an applied
 rule missing from its book, or a run log without a ledger row shows up as `stale` here. A preflight that cannot
-launch means `node` is missing: the G1 hook is then silently disabled, so
+launch means `node` is missing: the hooks then do not run and each reports `da.loop hook not run: node is not on PATH`, so
 record that as an environment blocker rather than proceeding to G1.
 After a successful pre-flight, run `sh <this skill's dir>/scripts/da-node.sh learn.mjs validate` and record
 the result. Retirement failures persist `blocked@<date>` with the reason and recurrence source; subsequent
@@ -213,7 +213,7 @@ turn. `escalated` and `stopped` runs close the same way. Never end a turn with `
 work, or set `waiting-user` when a user decision is needed.
 
 Enforcement:
-- `scripts/run-close-hook.mjs` runs on Stop (Claude skill frontmatter, `.codex/hooks.json`). It checks the run log
+- `scripts/run-close-hook.mjs` runs on Stop (Claude `.claude/settings.json` and skill frontmatter, `.codex/hooks.json`). It checks the run log
   modified last, if that was within the last two hours. A turn cannot end while that log is `running`, or while it
   has a final status with closing gaps, a dirty working tree included. The hook blocks at most three times per log; the counter is
   `<log>.closehook`, which is gitignored.
@@ -320,7 +320,7 @@ G1 spec review — before asking for G1 approval, always: brief `da-python-revie
 the G1 package (frozen criteria, T1..Tn, plan, verification plan/AC matrix, tier, rule exceptions). Log
 `G1-spec-review: PASS|BLOCK <report path>` under `## Review`, fix the findings in the specs or list them as
 open questions, and include the verdict in the G1 package. Present G1 with the host's question tool (header `G1`; on Copilot, whose
-`ask_user` has no header, start the question text with `G1`) when available. The G1 hook (Claude frontmatter, `.codex/hooks.json`, `.github/hooks/da-loop.json`) denies a G1
+`ask_user` has no header, start the question text with `G1`) when available. The G1 hook (Claude `.claude/settings.json` and frontmatter, `.codex/hooks.json`, `.github/hooks/da-loop.json`) denies a G1
 question — and on Claude/Codex a turn ending at G1 — until that line exists; on Codex the hook must have been
 trusted once with `/hooks`, and on a host where the hook is not active this text is the rule.
 

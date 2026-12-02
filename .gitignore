@@ -64,6 +64,7 @@ htmlcov/
 !/.claude/skills/
 !/.claude/agents/
 !/.claude/hooks/
+!/.claude/settings.json
 /.claude/agents/*
 !/.claude/agents/da-*.md
 /.claude/hooks/*

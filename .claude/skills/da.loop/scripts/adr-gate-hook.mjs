@@ -4,9 +4,9 @@
 // Applies only when the repository tracks a directory named `adr` (any case, any depth).
 // - `--event writer-done` (Stop hook in `.claude/agents/da-python-writer.md`, run as SubagentStop): marks the
 //   active run log as waiting for an ADR review in a `<log>.adrpending` side file. It never blocks the writer.
-// - PreToolUse (skill frontmatter, matcher `Agent|AskUserQuestion`): while the review is pending, denies every
+// - PreToolUse (`.claude/settings.json` and skill frontmatter, matcher `Agent|AskUserQuestion`): while the review is pending, denies every
 //   agent launch except `da-python-reviewer` and every user question.
-// - Stop (skill frontmatter): while the review is pending, blocks the end of the turn, at most MAX_STOP_BLOCKS
+// - Stop (`.claude/settings.json` and skill frontmatter): while the review is pending, blocks the end of the turn, at most MAX_STOP_BLOCKS
 //   times per run log (`<log>.adrhook` counter).
 // The review is pending until the run log holds more `ADR-review: PASS|BLOCK <report path>` lines than when the
 // writer finished. Claude Code only: Codex and Copilot have no per-agent hook, so there the closing contract
