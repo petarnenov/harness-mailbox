@@ -1,0 +1,197 @@
+using System;
+using System.Collections.Generic;
+using Factory.Data;
+using Factory.Floor;
+using UnityEngine;
+
+namespace Factory.Choreography
+{
+    /// <summary>Everything built for one visible plan: floor, lighting, cast, boxes, props and the step player. Disposed on rebuild.</summary>
+    internal sealed class FactoryScene : IDisposable
+    {
+        const float MarkerLift = 1.1f;
+
+        readonly FloorLightingRig lighting;
+        readonly GameObject castRoot;
+        readonly Dictionary<string, BoxActor> boxes = new Dictionary<string, BoxActor>();
+        readonly Dictionary<string, FactoryBox> records = new Dictionary<string, FactoryBox>();
+        readonly Dictionary<string, int> laneIndexes = new Dictionary<string, int>();
+
+        FactoryScene(FactoryPlan plan, Transform root, FloorLayoutResult floor, FloorLightingRig lighting, bool replaying)
+        {
+            Plan = plan;
+            Floor = floor;
+            this.lighting = lighting;
+            Replaying = replaying;
+
+            castRoot = new GameObject("Cast");
+            castRoot.transform.SetParent(root, false);
+            Cast = CastBuilder.Build(plan.Lanes, floor, castRoot.transform);
+            IndexPlan(plan);
+            Marker = RefuseMarker.Create(castRoot.transform);
+            RedMoney = MoneyBurst.Create(castRoot.transform, "RedMoney", new Color(1f, 0.2f, 0.15f));
+            GreenMoney = MoneyBurst.Create(castRoot.transform, "GreenMoney", new Color(0.2f, 0.9f, 0.3f));
+
+            Status = new StatusPresenter(this);
+            Player = new StepPlayer(this);
+            Player.Started += step => Status.Refresh(Player.State, step.TaskId);
+            Player.Finished += HandleStepFinished;
+        }
+
+        public FactoryPlan Plan { get; set; }
+        public bool Replaying { get; }
+        public FloorLayoutResult Floor { get; }
+        public FactoryCast Cast { get; }
+        public StatusPresenter Status { get; }
+        public StepPlayer Player { get; }
+        public Timeline Ambient { get; } = new Timeline(0f);
+        public RefuseMarker Marker { get; }
+        public MoneyBurst RedMoney { get; }
+        public MoneyBurst GreenMoney { get; }
+        public Transform CastRoot => castRoot.transform;
+
+        /// <summary>The money box the shared office owner guards.</summary>
+        public Vector3 MoneyBox => Floor.Lanes[0].Office.MoneyBox;
+
+        public event Action<FactoryStep> StepFinished;
+
+        public static FactoryScene Build(FactoryPlan plan, Transform root, FloorTheme theme, bool replaying)
+        {
+            var specs = new List<LaneSpec>();
+            foreach (FactoryLane lane in plan.Lanes)
+            {
+                specs.Add(new LaneSpec(lane.SessionId, CastRoles.LaneLabel(lane)));
+            }
+            FloorLayoutResult floor = FloorBuilder.Build(new FloorLayout(specs, theme), root);
+            FloorLightingRig lighting = FloorLighting.Build(floor, root);
+            try
+            {
+                return new FactoryScene(plan, root, floor, lighting, replaying);
+            }
+            catch
+            {
+                lighting.Dispose();
+                floor.Dispose();
+                throw;
+            }
+        }
+
+        void IndexPlan(FactoryPlan plan)
+        {
+            for (int index = 0; index < plan.Lanes.Count; index++)
+            {
+                laneIndexes[plan.Lanes[index].SessionId] = index;
+            }
+            foreach (FactoryBox record in plan.Boxes)
+            {
+                if (!laneIndexes.TryGetValue(record.LaneId, out int laneIndex))
+                {
+                    continue;
+                }
+                records[record.TaskId] = record;
+                boxes[record.TaskId] = BoxActor.Create(record, CastRoles.LaneLabel(plan.Lanes[laneIndex]), castRoot.transform);
+            }
+        }
+
+        public BoxActor Box(string taskId)
+        {
+            return boxes.TryGetValue(taskId, out BoxActor box) ? box : null;
+        }
+
+        public FactoryBox Record(string taskId)
+        {
+            return records.TryGetValue(taskId, out FactoryBox record) ? record : null;
+        }
+
+        public int LaneIndex(string laneId)
+        {
+            return laneIndexes.TryGetValue(laneId, out int index) ? index : -1;
+        }
+
+        public Vector3 SpotFor(int laneIndex, int station, int stackIndex)
+        {
+            Vector3 surface = Floor.GetSlotPosition(laneIndex, FloorMetrics.StationSlot(station));
+            return BoxSpots.At(surface, Floor.Root.right, stackIndex);
+        }
+
+        public Vector3 GateSpot(GateAnchors gate)
+        {
+            return BoxSpots.At(gate.Position, Floor.Root.right, 0);
+        }
+
+        public Vector3 MarkerSpot(GateAnchors gate)
+        {
+            return GateSpot(gate) + Vector3.up * MarkerLift;
+        }
+
+        /// <summary>Puts every box that is on the belts at its resting spot and hides the others.</summary>
+        public void PlaceBoxes(IReadOnlyList<FactoryBoxState> state)
+        {
+            foreach (FactoryBoxState entry in state)
+            {
+                BoxActor box = Box(entry.TaskId);
+                if (box == null)
+                {
+                    continue;
+                }
+                bool onBelt = entry.Station.HasValue && entry.Slot.HasValue;
+                box.Show(onBelt);
+                if (onBelt)
+                {
+                    box.SetWorld(SpotFor(LaneIndex(entry.LaneId), entry.Station.Value, entry.Slot.Value));
+                }
+            }
+        }
+
+        public void ApplyTheme(FloorTheme theme)
+        {
+            Floor.ApplyTheme(theme);
+            lighting.ApplyTheme(theme);
+        }
+
+        public void ApplyClock(float speed, bool running)
+        {
+            Cast.SetClock(speed, running);
+            foreach (LaneAnchors lane in Floor.Lanes)
+            {
+                if (lane.Scroller != null)
+                {
+                    lane.Scroller.TimeScale = running ? speed : 0f;
+                }
+            }
+        }
+
+        /// <summary>Advances everything by choreography seconds.</summary>
+        public void Tick(float deltaSeconds, float cameraYawDegrees)
+        {
+            Player.Tick(deltaSeconds);
+            Ambient.Tick(deltaSeconds);
+            Cast.Tick(deltaSeconds);
+            Status.Tick(deltaSeconds, cameraYawDegrees);
+        }
+
+        /// <summary>Shows the state before the unplayed steps and queues those steps.</summary>
+        public void Start(List<FactoryBoxState> state, IEnumerable<FactoryStep> freshSteps, int alreadyPlayed)
+        {
+            PlaceBoxes(state);
+            Player.Reset(state, alreadyPlayed);
+            Player.Enqueue(freshSteps);
+            Status.Refresh(state, null);
+        }
+
+        void HandleStepFinished(FactoryStep step)
+        {
+            Status.Refresh(Player.State, null);
+            StepFinished?.Invoke(step);
+        }
+
+        public void Dispose()
+        {
+            Status.Dispose();
+            castRoot.SetActive(false);
+            ChoreoShapes.Dispose(castRoot);
+            lighting.Dispose();
+            Floor.Dispose();
+        }
+    }
+}

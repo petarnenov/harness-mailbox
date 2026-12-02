@@ -47,5 +47,8 @@ watch-runs
 incidents
 .watch-factory.lock
 telemetry
+unity
+static/unity/index.html
+static/unity/TemplateData
 
 .coverage-output

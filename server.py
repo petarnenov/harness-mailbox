@@ -15,8 +15,10 @@ from dependency_graph import build_graph
 from delivery_process import CLOSED_TASK_STATUSES, STAGES, project_delivery
 
 ROOT = Path(__file__).parent
-VENDORED_SCRIPTS = {f'/vendor/{name}': (f'vendor/{name}', 'text/javascript; charset=utf-8')
-                    for name in ('pixi-8.23.0.min.js', 'pixi-unsafe-eval-8.23.0.min.js', 'gsap-3.15.1.min.js')}
+UNITY_BUILD_FILES = {'/unity/Build/unity.loader.js': ('unity/Build/unity.loader.js', 'text/javascript; charset=utf-8'),
+                     '/unity/Build/unity.framework.js': ('unity/Build/unity.framework.js', 'text/javascript; charset=utf-8'),
+                     '/unity/Build/unity.wasm': ('unity/Build/unity.wasm', 'application/wasm'),
+                     '/unity/Build/unity.data': ('unity/Build/unity.data', 'application/octet-stream')}
 STATUSES = ('pending', 'in_progress', 'blocked', 'awaiting_verification', 'verified_done', 'deferred')
 
 
@@ -1228,7 +1230,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'")
         if self.close_connection:
             self.send_header('Connection', 'close')
         self.end_headers()
@@ -1312,7 +1314,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_factory(parse_qs(parsed.query))
         if parsed.path == '/api/governance':
             return self.reply_governance(parse_qs(parsed.query))
-        files = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/theme.js': ('theme.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8'), '/factory.js': ('factory.js', 'text/javascript; charset=utf-8'), '/governance.js': ('governance.js', 'text/javascript; charset=utf-8'), **VENDORED_SCRIPTS}
+        files = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/theme.js': ('theme.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8'), '/factory3d.js': ('factory3d.js', 'text/javascript; charset=utf-8'), '/governance.js': ('governance.js', 'text/javascript; charset=utf-8'), **UNITY_BUILD_FILES}
         if parsed.path in files:
             filename, mime = files[parsed.path]
             return self.reply(200, (ROOT / 'static' / filename).read_bytes(), mime)

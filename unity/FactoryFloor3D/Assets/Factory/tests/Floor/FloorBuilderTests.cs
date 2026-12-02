@@ -1,0 +1,352 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Factory.Floor;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace Factory.Tests.Floor
+{
+    public sealed class FloorBuilderTests
+    {
+        FloorFixture fixture;
+
+        [TearDown]
+        public void DestroyFloor()
+        {
+            if (fixture != null)
+            {
+                fixture.Dispose();
+                fixture = null;
+            }
+        }
+
+        static TextMesh FindText(Transform root, string text)
+        {
+            return root.GetComponentsInChildren<TextMesh>(true).FirstOrDefault(mesh => mesh.text == text);
+        }
+
+        [Test]
+        public void BuildsBeltPerLane()
+        {
+            fixture = new FloorFixture(3);
+
+            Assert.AreEqual(3, fixture.Floor.Lanes.Count);
+            var scrollers = new HashSet<BeltScroller>();
+            for (int index = 0; index < 3; index++)
+            {
+                LaneAnchors lane = fixture.Floor.Lanes[index];
+                Transform belt = lane.Root.Find("Belt");
+                Assert.IsNotNull(belt, "lane " + index + " has a belt");
+                Transform surface = belt.Find("BeltSurface");
+                Assert.IsNotNull(surface);
+                Assert.AreSame(surface.GetComponent<BeltScroller>(), lane.Scroller);
+                Assert.AreEqual(FloorMetrics.BeltLength, belt.Find("BeltBody").localScale.x, 1e-4f);
+                Assert.AreEqual("Lane_" + index, lane.Root.name);
+                Assert.AreEqual(FloorMetrics.LaneZ(index), lane.Root.localPosition.z, 1e-4f);
+                scrollers.Add(lane.Scroller);
+            }
+            Assert.AreEqual(3, scrollers.Count, "each lane scrolls on its own");
+        }
+
+        [Test]
+        public void EachLaneHasSixSlotsOnTopOfItsBeltAndAisleLines()
+        {
+            fixture = new FloorFixture(2, FloorTheme.Light, new Vector3(10f, 0f, 5f));
+
+            for (int index = 0; index < 2; index++)
+            {
+                LaneAnchors lane = fixture.Floor.Lanes[index];
+                Assert.AreEqual(FloorMetrics.SlotCount, lane.SlotPositions.Length);
+                for (int slot = 0; slot < FloorMetrics.SlotCount; slot++)
+                {
+                    Vector3 expected = fixture.Root.TransformPoint(FloorMetrics.SlotPosition(index, slot));
+                    Assert.AreEqual(0f, Vector3.Distance(expected, lane.SlotPositions[slot]), 1e-4f);
+                    Assert.AreEqual(0f, Vector3.Distance(expected, fixture.Floor.GetSlotPosition(index, slot)), 1e-4f);
+                }
+                Assert.AreEqual(4, lane.Root.Find("AisleLines").childCount);
+            }
+        }
+
+        [Test]
+        public void SlotLookupClampsTheSlotToTheBelt()
+        {
+            fixture = new FloorFixture(1);
+
+            Assert.AreEqual(fixture.Floor.GetSlotPosition(0, 5), fixture.Floor.GetSlotPosition(0, 40));
+            Assert.AreEqual(fixture.Floor.GetSlotPosition(0, 0), fixture.Floor.GetSlotPosition(0, -2));
+        }
+
+        [Test]
+        public void BuildsStationsAndCheckpoints()
+        {
+            fixture = new FloorFixture(2);
+
+            foreach (LaneAnchors lane in fixture.Floor.Lanes)
+            {
+                Assert.AreEqual(FloorMetrics.StationCount, lane.StationAnchors.Length);
+                for (int station = 0; station < FloorMetrics.StationCount; station++)
+                {
+                    Vector3 expected = FloorMetrics.StationPosition(lane.Index, station);
+                    Assert.AreEqual(0f, Vector3.Distance(expected, lane.GetStationAnchor(station).Position), 1e-4f, "station " + station);
+                    Assert.IsNotNull(lane.Root.Find("Stations/Pad" + station), "pad " + station);
+                }
+                AssertCheckpoint(lane, lane.G1, FloorMetrics.G1Slot);
+                AssertCheckpoint(lane, lane.G2, FloorMetrics.G2Slot);
+            }
+        }
+
+        static void AssertCheckpoint(LaneAnchors lane, GateAnchors gate, int slot)
+        {
+            Assert.AreEqual(FloorMetrics.SlotX(slot), gate.Position.x, 1e-4f);
+            Assert.AreEqual(FloorMetrics.LaneZ(lane.Index), gate.Position.z, 1e-4f);
+            Assert.AreEqual(FloorMetrics.BeltTopHeight, gate.Position.y, 1e-4f);
+            Assert.IsNotNull(gate.Arm);
+            Assert.IsNotNull(gate.RedLight);
+            Assert.IsNotNull(gate.RedLamp);
+            Assert.AreEqual(FloorMetrics.AisleZ(lane.Index, AisleSide.North), gate.Inspector.Position.z, 1e-4f);
+            Assert.AreEqual(180f, gate.Inspector.YawDegrees, 1e-3f, "the inspector faces the belt");
+        }
+
+        [Test]
+        public void CheckpointAlarmSwitchesTheRedLightOnAndOff()
+        {
+            fixture = new FloorFixture(1);
+            GateAnchors gate = fixture.Floor.Lanes[0].G1;
+
+            Assert.IsFalse(gate.RedLight.enabled);
+            gate.SetAlarm(true);
+            Assert.IsTrue(gate.RedLight.enabled);
+            gate.SetAlarm(false);
+            Assert.IsFalse(gate.RedLight.enabled);
+        }
+
+        [Test]
+        public void BuildsGateDoorCarOffice()
+        {
+            fixture = new FloorFixture(2);
+
+            foreach (LaneAnchors lane in fixture.Floor.Lanes)
+            {
+                float laneZ = FloorMetrics.LaneZ(lane.Index);
+                Assert.AreEqual("Curtain", lane.InGate.Panel.name);
+                Assert.AreEqual(FloorMetrics.InGateX, lane.InGate.Position.x, 1e-4f);
+                Assert.AreEqual(laneZ, lane.InGate.Position.z, 1e-4f);
+                Assert.AreEqual(90f, lane.InGate.Stand.YawDegrees, 1e-3f);
+                Assert.Less(lane.InGate.Stand.Position.x, 0f, "the stand is outside the belt start");
+
+                Assert.AreEqual("DoorLeaf", lane.OutDoor.Panel.name);
+                Assert.AreEqual(FloorMetrics.OutDoorX, lane.OutDoor.Position.x, 1e-4f);
+                Assert.Greater(lane.OutDoor.Stand.Position.x, FloorMetrics.BeltLength, "the stand is outside the belt end");
+
+                Assert.AreEqual("Car", lane.Car.Car.name);
+                Assert.AreEqual(FloorMetrics.RoadX, lane.Car.Parked.Position.x, 1e-4f);
+                Assert.Less(lane.Car.DriveFrom.Position.z, lane.Car.Parked.Position.z);
+                Assert.Greater(lane.Car.DriveTo.Position.z, lane.Car.Parked.Position.z);
+
+                Assert.AreEqual("Office", lane.Office.Booth.name);
+                Assert.Less(lane.Office.Entrance.Position.z, lane.Office.Desk.Position.z, "the entrance is outside the booth door, the desk inside");
+                Assert.Less(lane.Office.Desk.Position.x, 0f, "the office is west of the belt start");
+                Assert.Greater(lane.Office.MoneyBox.y, 0.5f);
+            }
+        }
+
+        [Test]
+        public void SignsNameTheGatesTheDoorAndTheOffice()
+        {
+            fixture = new FloorFixture(1);
+
+            foreach (string text in new[] { "G1", "G2", "IN", "OUT", "OFFICE", "$" })
+            {
+                Assert.IsNotNull(FindText(fixture.Root, text), text);
+            }
+        }
+
+        [Test]
+        public void LaneLabelShowsTheSessionLabel()
+        {
+            fixture = new FloorFixture(1);
+
+            Assert.AreEqual("Lane 1", fixture.Floor.Lanes[0].LabelText.text);
+        }
+
+        [Test]
+        public void LongLaneLabelIsTrimmedToTwentyFourCharactersWithAnEllipsis()
+        {
+            var holder = new GameObject("LongLabelRoot");
+            var lanes = new List<LaneSpec> { new LaneSpec("s1", new string('x', 40)) };
+            FloorLayoutResult floor = FloorBuilder.Build(new FloorLayout(lanes, FloorTheme.Light), holder.transform);
+            try
+            {
+                string shown = floor.Lanes[0].LabelText.text;
+
+                Assert.AreEqual(24, shown.Length);
+                Assert.IsTrue(shown.EndsWith("..."));
+            }
+            finally
+            {
+                floor.Dispose();
+                UnityEngine.Object.DestroyImmediate(holder);
+            }
+        }
+
+        [Test]
+        public void FloorBoundsCoverEverySlotAndTheRoad()
+        {
+            fixture = new FloorFixture(3, FloorTheme.Light, new Vector3(4f, 0f, -2f));
+
+            foreach (LaneAnchors lane in fixture.Floor.Lanes)
+            {
+                foreach (Vector3 slot in lane.SlotPositions)
+                {
+                    Assert.IsTrue(fixture.Floor.Bounds.Contains(slot), slot.ToString());
+                }
+                Assert.IsTrue(fixture.Floor.Bounds.Contains(lane.Car.Parked.Position));
+            }
+        }
+
+        [Test]
+        public void TheHallIsEightMetresHigh()
+        {
+            fixture = new FloorFixture(2);
+
+            Assert.AreEqual(8f, fixture.Floor.Bounds.size.y, 1e-4f);
+        }
+
+        [Test]
+        public void WorkBoundsCoverEverySlotAndAisleRouteOfTheWorkArea()
+        {
+            fixture = new FloorFixture(3, FloorTheme.Light, new Vector3(4f, 0f, -2f));
+
+            for (int laneIndex = 0; laneIndex < fixture.Floor.Lanes.Count; laneIndex++)
+            {
+                foreach (Vector3 slot in fixture.Floor.Lanes[laneIndex].SlotPositions)
+                {
+                    Assert.IsTrue(fixture.Floor.WorkBounds.Contains(slot), slot.ToString());
+                }
+                foreach (AisleSide side in new[] { AisleSide.North, AisleSide.South })
+                {
+                    foreach (Vector3 point in fixture.Floor.GetAisleRoute(laneIndex, 0, FloorMetrics.SlotCount - 1, side))
+                    {
+                        Assert.IsTrue(fixture.Floor.WorkBounds.Contains(new Vector3(point.x, 0.5f, point.z)), point.ToString());
+                    }
+                }
+            }
+        }
+
+        [Test]
+        public void WorkBoundsLeaveOutTheRoadTheCarsAndTheWalls()
+        {
+            fixture = new FloorFixture(3, FloorTheme.Light, new Vector3(4f, 0f, -2f));
+
+            foreach (LaneAnchors lane in fixture.Floor.Lanes)
+            {
+                Assert.IsFalse(fixture.Floor.WorkBounds.Contains(lane.Car.Parked.Position), "the parked car is on the road");
+            }
+            Assert.Less(fixture.Floor.WorkBounds.max.x, 4f + FloorMetrics.RoadX, "ends before the middle of the road");
+            Assert.Less(fixture.Floor.WorkBounds.size.y, fixture.Floor.Bounds.size.y, "no walls");
+        }
+
+        [Test]
+        public void WorkBoundsAreInsideTheFloorBounds()
+        {
+            fixture = new FloorFixture(2, FloorTheme.Light, new Vector3(10f, 0f, 5f));
+
+            Assert.IsTrue(fixture.Floor.Bounds.Contains(fixture.Floor.WorkBounds.min));
+            Assert.IsTrue(fixture.Floor.Bounds.Contains(fixture.Floor.WorkBounds.max));
+        }
+
+        [Test]
+        public void TheDarkThemeUsesAMidGreyConcreteAndSlateWalls()
+        {
+            fixture = new FloorFixture(1, FloorTheme.Dark);
+
+            Color concrete = BaseColorOf("ConcreteFloor");
+            Color wall = BaseColorOf("NorthWall");
+
+            Assert.AreEqual(0.55f, concrete.r, 1e-3f);
+            Assert.AreEqual(0.30f, wall.r, 1e-3f);
+        }
+
+        [Test]
+        public void SwitchingToTheLightThemeBrightensTheConcreteAndTheWalls()
+        {
+            fixture = new FloorFixture(1, FloorTheme.Dark);
+            float darkConcrete = BaseColorOf("ConcreteFloor").grayscale;
+            float darkWall = BaseColorOf("NorthWall").grayscale;
+
+            fixture.Floor.ApplyTheme(FloorTheme.Light);
+
+            Assert.Greater(BaseColorOf("ConcreteFloor").grayscale, darkConcrete);
+            Assert.Greater(BaseColorOf("NorthWall").grayscale, darkWall);
+        }
+
+        Color BaseColorOf(string objectName)
+        {
+            Transform part = fixture.RootObject.GetComponentsInChildren<Transform>(true).First(item => item.name == objectName);
+            return part.GetComponent<Renderer>().sharedMaterial.GetColor("_BaseColor");
+        }
+
+        [Test]
+        public void ApplyThemeChangesTheFloorTheme()
+        {
+            fixture = new FloorFixture(1);
+
+            fixture.Floor.ApplyTheme(FloorTheme.Dark);
+
+            Assert.AreEqual(FloorTheme.Dark, fixture.Floor.Theme);
+        }
+
+        [Test]
+        public void DisposeDestroysEverythingTheBuilderCreated()
+        {
+            fixture = new FloorFixture(1);
+            GameObject container = fixture.Floor.Container;
+            Assert.IsNotNull(container);
+
+            fixture.Floor.Dispose();
+
+            Assert.IsTrue(container == null, "the floor container is destroyed");
+            Assert.AreEqual(0, fixture.Root.childCount);
+        }
+
+        [Test]
+        public void BuildRejectsAMissingLayoutOrRoot()
+        {
+            var holder = new GameObject("NullArgRoot");
+            try
+            {
+                Assert.Throws<ArgumentNullException>(() => FloorBuilder.Build(null, holder.transform));
+                Assert.Throws<ArgumentNullException>(() => FloorBuilder.Build(new FloorLayout(new List<LaneSpec>(), FloorTheme.Light), null));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(holder);
+            }
+        }
+
+        [Test]
+        public void RoutesRejectALaneThatDoesNotExist()
+        {
+            fixture = new FloorFixture(1);
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => fixture.Floor.GetAisleRoute(1, 0, 1, AisleSide.North));
+            Assert.Throws<ArgumentOutOfRangeException>(() => fixture.Floor.GetCrossingRoute(-1, 0, AisleSide.North, 1, AisleSide.South));
+            Assert.Throws<ArgumentOutOfRangeException>(() => fixture.Floor.GetCrossingPoints(2, BeltEnd.Start));
+        }
+
+        [Test]
+        public void RoutesAreReturnedInWorldSpace()
+        {
+            fixture = new FloorFixture(1, FloorTheme.Light, new Vector3(20f, 0f, 7f));
+
+            Vector3[] route = fixture.Floor.GetAisleRoute(0, 0, 2, AisleSide.North);
+            Vector3[] points = fixture.Floor.GetCrossingPoints(0, BeltEnd.End);
+
+            Assert.AreEqual(20f + FloorMetrics.SlotX(0), route[0].x, 1e-4f);
+            Assert.AreEqual(7f + FloorMetrics.AisleZ(0, AisleSide.North), route[0].z, 1e-4f);
+            Assert.AreEqual(20f + FloorMetrics.CrossingX(BeltEnd.End), points[0].x, 1e-4f);
+            Assert.AreEqual(7f + FloorMetrics.AisleZ(0, AisleSide.South), points[0].z, 1e-4f);
+        }
+    }
+}

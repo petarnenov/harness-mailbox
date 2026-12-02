@@ -1,166 +1,11 @@
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 
-const TWEEN_SETTINGS = new Set(['duration', 'repeat', 'yoyo', 'ease']);
-
 export const flush = () => new Promise(resolve => setImmediate(resolve));
 
 export function okResponse(body) {
   const text = JSON.stringify(body);
   return { ok: true, status: 200, text: () => Promise.resolve(text), json: () => Promise.resolve(JSON.parse(text)) };
-}
-
-// ---- PIXI stand-ins: they record what was drawn, added and listened to ----
-
-class DisplayDouble {
-  constructor(kind, registry) {
-    this.kind = kind;
-    this.children = [];
-    this.parent = null;
-    this.x = 0;
-    this.y = 0;
-    this.visible = true;
-    this.alpha = 1;
-    this.rotation = 0;
-    this.eventMode = null;
-    this.listeners = {};
-    this.destroyed = false;
-    registry.push(this);
-  }
-
-  addChild(child) {
-    child.parent = this;
-    this.children.push(child);
-    return child;
-  }
-
-  on(name, handler) {
-    (this.listeners[name] = this.listeners[name] || []).push(handler);
-    return this;
-  }
-
-  emit(name, event) {
-    (this.listeners[name] || []).forEach(handler => handler(event));
-  }
-
-  destroy(options) {
-    this.destroyed = true;
-    if (options && options.children) this.children.forEach(child => child.destroy(options));
-  }
-
-  descendants() {
-    return this.children.flatMap(child => [child, ...child.descendants()]);
-  }
-}
-
-export function createPixiDouble() {
-  const created = { containers: [], graphics: [], texts: [], applications: [] };
-
-  class Container extends DisplayDouble {
-    constructor() { super('container', created.containers); }
-  }
-
-  class Graphics extends DisplayDouble {
-    constructor() {
-      super('graphics', created.graphics);
-      this.ops = [];
-    }
-  }
-  ['roundRect', 'rect', 'circle', 'moveTo', 'lineTo', 'fill', 'stroke'].forEach(op => {
-    Graphics.prototype[op] = function record(...args) {
-      this.ops.push({ op, args });
-      return this;
-    };
-  });
-
-  class Text extends DisplayDouble {
-    constructor(options) {
-      super('text', created.texts);
-      this.text = options.text;
-      this.style = options.style;
-      this.anchorCalls = [];
-      this.anchor = { set: (...args) => this.anchorCalls.push(args) };
-    }
-  }
-
-  class Application {
-    constructor() {
-      this.stage = new Container();
-      this.canvas = { tag: 'canvas' };
-      this.initOptions = null;
-      this.resizes = [];
-      this.ticker = { running: true, calls: [], start: () => { this.ticker.running = true; this.ticker.calls.push('start'); }, stop: () => { this.ticker.running = false; this.ticker.calls.push('stop'); } };
-      this.renderer = { resize: (width, height) => this.resizes.push({ width, height }) };
-      created.applications.push(this);
-    }
-
-    init(options) {
-      this.initOptions = options;
-      return Promise.resolve();
-    }
-  }
-
-  return { PIXI: { Application, Container, Graphics, Text }, created };
-}
-
-// ---- gsap stand-ins: timelines record to/set/call/add with positions and can replay them ----
-
-class TweenDouble {
-  constructor(target, vars) {
-    this.target = target;
-    this.vars = vars;
-    this.killed = false;
-    this.paused = false;
-    this.timeScales = [];
-  }
-
-  kill() { this.killed = true; return this; }
-  timeScale(value) { this.timeScales.push(value); return this; }
-  pause() { this.paused = true; return this; }
-  resume() { this.paused = false; return this; }
-}
-
-class TimelineDouble extends TweenDouble {
-  constructor() {
-    super(null, null);
-    this.entries = [];
-  }
-
-  to(target, vars, position) { this.entries.push({ kind: 'to', target, vars, position }); return this; }
-  set(target, vars, position) { this.entries.push({ kind: 'set', target, vars, position }); return this; }
-  call(fn, params, position) { this.entries.push({ kind: 'call', fn, position }); return this; }
-  add(child) { this.entries.push({ kind: 'add', child }); return this; }
-
-  recorded(kind) { return this.entries.filter(entry => entry.kind === kind); }
-  children() { return this.recorded('add').map(entry => entry.child); }
-
-  // Runs the recorded calls and applies the final values of to/set, children first, in position order.
-  finish() {
-    this.children().forEach(child => child.finish());
-    const timed = this.entries.map((entry, index) => ({ entry, index })).filter(({ entry }) => entry.kind !== 'add');
-    timed.sort((a, b) => (a.entry.position || 0) - (b.entry.position || 0) || a.index - b.index);
-    timed.forEach(({ entry }) => {
-      if (entry.kind === 'call') entry.fn();
-      else Object.entries(entry.vars).filter(([key]) => !TWEEN_SETTINGS.has(key)).forEach(([key, value]) => { entry.target[key] = value; });
-    });
-  }
-}
-
-export function createGsapDouble() {
-  const created = { timelines: [], tweens: [] };
-  const gsap = {
-    timeline() {
-      const timeline = new TimelineDouble();
-      created.timelines.push(timeline);
-      return timeline;
-    },
-    to(target, vars) {
-      const tween = new TweenDouble(target, vars);
-      created.tweens.push(tween);
-      return tween;
-    }
-  };
-  return { gsap, created };
 }
 
 // ---- inert page: elements by id, listeners a test can fire, a fetch the test settles ----
@@ -216,10 +61,7 @@ export function createPage() {
     windowListeners: {},
     location: { search: '', hash: '', href: 'http://dashboard.test/' }
   };
-  const pixi = createPixiDouble();
-  const gsapDouble = createGsapDouble();
-  page.pixi = pixi.created;
-  page.gsap = gsapDouble.created;
+  page.warnings = [];
   page.sink = new ElementDouble(page, 'sink');
   page.element = id => {
     if (!page.elements.has(id)) page.elements.set(id, new ElementDouble(page, 'div'));
@@ -255,8 +97,7 @@ export function createPage() {
     clearTimeout() {},
     URL,
     URLSearchParams,
-    PIXI: pixi.PIXI,
-    gsap: gsapDouble.gsap
+    console: { warn: (...args) => page.warnings.push(args.map(String).join(' ')) }
   });
   page.runScript = url => vm.runInContext(readFileSync(url, 'utf8'), page.context, { filename: url.href });
   page.eval = code => vm.runInContext(code, page.context);
@@ -269,4 +110,34 @@ export function createPage() {
   page.requestTo = prefix => page.requests.filter(request => request.url.startsWith(prefix));
   page.elementTexts = () => [...page.elements.values()].flatMap(element => [element.textContent, ...element.children.map(child => child.textContent)]);
   return page;
+}
+
+// ---- Unity WebGL stand-in: records the canvas, the loader script, the config and every SendMessage ----
+
+export function installUnity(page, { webgl = true } = {}) {
+  const unity = { calls: [], creates: [], failure: null };
+  const makeElement = page.document.createElement;
+  page.document.createElement = tag => {
+    const element = makeElement(tag);
+    if (tag === 'canvas') {
+      element.contextRequests = [];
+      element.getContext = name => {
+        element.contextRequests.push(name);
+        return webgl && name === 'webgl2' ? {} : null;
+      };
+    }
+    return element;
+  };
+  unity.instance = { SendMessage: (...args) => unity.calls.push(args) };
+  page.window.createUnityInstance = (canvas, config) => {
+    unity.creates.push({ canvas, config });
+    return unity.failure ? Promise.reject(unity.failure) : Promise.resolve(unity.instance);
+  };
+  unity.methods = () => unity.calls.map(call => call[1]);
+  unity.loaderLoaded = async () => {
+    await flush();
+    page.scripts.at(-1).onload();
+    await flush();
+  };
+  return unity;
 }

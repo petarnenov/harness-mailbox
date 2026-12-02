@@ -22,7 +22,7 @@ HUGE_RANGE = {'low': HUGE, 'likely': HUGE, 'high': HUGE}
 SMALL_RANGE = {'low': 1, 'likely': 2, 'high': 3}
 SMALL_RANGE_FLOATS = {'low': 1.0, 'likely': 2.0, 'high': 3.0}
 OVERFLOW_WARNING = 'Estimate or measured-hour totals exceed the supported number range; the affected totals are unavailable'
-CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
 UNPARSABLE_REQUESTS = ('malformed request line', 'unsupported protocol version')
 MODEL_RANGE_MESSAGE = 'Model requires 0 ≤ low ≤ likely ≤ high ≤ 1000 and 1 ≤ review multiplier ≤ 1000'
 
@@ -1024,7 +1024,6 @@ class FactoryApiTests(Fixture):
     LANE_KEYS = {'session_id', 'project', 'session_name', 'registered_status', 'last_seen_at', 'last_status', 'incidents'}
     BOX_KEYS = {'task_id', 'title', 'project', 'session_id', 'stage'}
     EVENT_KEYS = {'id', 'at', 'task_id', 'kind', 'stage', 'gate'}
-    VENDORED_FILES = ('pixi-8.23.0.min.js', 'pixi-unsafe-eval-8.23.0.min.js', 'gsap-3.15.1.min.js')
     RAW_FAILURE = ('Traceback (most recent call last):\n  File "/app/factory_floor.py", line 88, in build_factory\n'
                    "PermissionError: [Errno 13] Permission denied: '/data/deliveries/T-STATION-1.json'")
     RAW_FRAGMENTS = ('Traceback', '/app/factory_floor.py', '/data/deliveries', 'Permission denied', 'PermissionError', 'Errno')
@@ -1208,31 +1207,70 @@ class FactoryApiTests(Fixture):
             status, body, _ = self.get('/api/factory')
         self.assertEqual((500, self.FIXED_FAILURE), (status, json.loads(body)))
 
-    def test_vendored_scripts_are_served_as_javascript_with_the_security_headers(self):
-        self.assertEqual({f'/vendor/{name}' for name in self.VENDORED_FILES}, set(server.VENDORED_SCRIPTS))
-        for name in self.VENDORED_FILES:
-            with self.subTest(name):
-                status, body, headers = self.get(f'/vendor/{name}')
-                self.assertEqual(200, status)
-                self.assert_security_headers(headers, 'text/javascript; charset=utf-8')
-                self.assertEqual((server.ROOT / 'static' / 'vendor' / name).read_bytes(), body)
-                self.assertTrue(body)
+    UNITY_ROUTES = {'/unity/Build/unity.loader.js': 'text/javascript; charset=utf-8',
+                    '/unity/Build/unity.framework.js': 'text/javascript; charset=utf-8',
+                    '/unity/Build/unity.wasm': 'application/wasm',
+                    '/unity/Build/unity.data': 'application/octet-stream'}
 
-    def test_the_vendor_record_the_licence_text_and_other_vendor_paths_are_not_served(self):
-        for path in ('/vendor/VENDOR.md', '/vendor/LICENSE-pixi.txt', '/vendor/', '/vendor/pixi-9.0.0.min.js',
-                     '/static/vendor/gsap-3.15.1.min.js', '/vendor/../server.py'):
-            with self.subTest(path):
-                status, body, headers = self.get(path)
-                self.assertEqual((404, {'error': {'code': 'not_found', 'message': 'Not found'}}), (status, json.loads(body)))
-                self.assert_security_headers(headers, 'application/json; charset=utf-8')
+    def checkout_with_unity_build(self):
+        checkout = Path(self.temp.name) / 'checkout'
+        (checkout / 'static' / 'unity' / 'Build').mkdir(parents=True)
+        contents = {}
+        for path in self.UNITY_ROUTES:
+            contents[path] = b'\x00asm\xff' + path.encode()
+            (checkout / 'static' / path.lstrip('/')).write_bytes(contents[path])
+        return checkout, contents
 
-    def test_the_factory_script_is_served_as_javascript_with_the_security_headers(self):
+    def test_unity_build_routes_and_mime(self):
+        checkout, contents = self.checkout_with_unity_build()
+        self.assertEqual(set(self.UNITY_ROUTES), set(server.UNITY_BUILD_FILES))
+        with patch.object(server, 'ROOT', checkout):
+            for path, mime in self.UNITY_ROUTES.items():
+                with self.subTest(path):
+                    status, body, headers = self.get(path)
+                    self.assertEqual((200, contents[path]), (status, body))
+                    self.assert_security_headers(headers, mime)
+
+    def test_csp_adds_only_wasm_unsafe_eval(self):
+        old = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+        self.assertEqual(old.replace("script-src 'self';", "script-src 'self' 'wasm-unsafe-eval';"), CSP)
+        self.assertEqual("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'", CSP)
+        self.assertEqual(CSP, self.get('/healthz')[2]['Content-Security-Policy'])
+        self.assertEqual(CSP, self.get('/api/factory?mode=wat')[2]['Content-Security-Policy'])
+
+    def test_unity_routes_reject_mutating_methods_and_write_nothing(self):
+        checkout, contents = self.checkout_with_unity_build()
+        with patch.object(server, 'ROOT', checkout):
+            for path in self.UNITY_ROUTES:
+                for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+                    with self.subTest(path=path, method=method):
+                        self.conn.request(method, path, body=b'overwrite')
+                        response = self.conn.getresponse()
+                        body = json.loads(response.read())
+                        self.assertEqual((405, 'read_only'), (response.status, body['error']['code']))
+            for path, content in contents.items():
+                self.assertEqual(content, (checkout / 'static' / path.lstrip('/')).read_bytes())
+
+    def test_other_unity_paths_and_traversal_are_not_found(self):
+        checkout, _ = self.checkout_with_unity_build()
+        (checkout / 'static' / 'unity' / 'index.html').write_text('template')
+        (checkout / 'server.py').write_text('secret')
+        with patch.object(server, 'ROOT', checkout):
+            for path in ('/unity/Build/../../server.py', '/unity/Build/%2e%2e/%2e%2e/server.py', '/unity/index.html',
+                         '/unity/Build/', '/unity/Build/unity.loader.js.map', '/unity/StreamingAssets/x', '/unity/TemplateData/style.css',
+                         '/factory.js', '/vendor/pixi-8.23.0.min.js', '/vendor/gsap-3.15.1.min.js', '/vendor/VENDOR.md'):
+                with self.subTest(path):
+                    status, body, headers = self.get(path)
+                    self.assertEqual((404, {'error': {'code': 'not_found', 'message': 'Not found'}}), (status, json.loads(body)))
+                    self.assert_security_headers(headers, 'application/json; charset=utf-8')
+
+    def test_the_factory_host_script_is_served_as_javascript_with_the_security_headers(self):
         checkout = Path(self.temp.name) / 'checkout'
         (checkout / 'static').mkdir(parents=True)
-        (checkout / 'static' / 'factory.js').write_text('// factory')
+        (checkout / 'static' / 'factory3d.js').write_text('// factory3d')
         with patch.object(server, 'ROOT', checkout):
-            status, body, headers = self.get('/factory.js')
-        self.assertEqual((200, b'// factory'), (status, body))
+            status, body, headers = self.get('/factory3d.js')
+        self.assertEqual((200, b'// factory3d'), (status, body))
         self.assert_security_headers(headers, 'text/javascript; charset=utf-8')
 
     def test_index_lists_eight_tabs_and_the_factory_panel(self):
@@ -1250,13 +1288,14 @@ class FactoryApiTests(Fixture):
         health_panel = page[page.index('<section id="view-health"'):]
         self.assertEqual(1, health_panel.count('id="health-heartbeats"'))
         self.assertEqual(1, page.count('id="health-heartbeats"'))
-        for element_id in ('factory-pause', 'factory-speed', 'factory-replay', 'factory-status', 'factory-stage', 'factory-tooltip'):
+        for element_id in ('factory-pause', 'factory-speed', 'factory-replay', 'factory-status', 'factory-stage', 'factory-content'):
             with self.subTest(element_id):
                 self.assertEqual(1, page.count('id="' + element_id + '"'))
         pause_button = re.search(r'<button[^>]*id="factory-pause"[^>]*>', page).group(0)
         self.assertRegex(pause_button, r'\sdisabled(\s|>|=)')
         self.assertRegex(page, r'<select[^>]*id="factory-replay"[^>]*>\s*<option value="">Current state</option>')
-        self.assertLess(page.index('<script src="/factory.js"></script>'), page.index('<script src="/app.js"></script>'))
+        self.assertNotIn('factory-tooltip', page)
+        self.assertLess(page.index('<script src="/factory3d.js"></script>'), page.index('<script src="/app.js"></script>'))
 
 
 class FactoryCompositionTests(unittest.TestCase):

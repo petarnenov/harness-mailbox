@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createPage, flush, okResponse } from './factory_doubles.mjs';
+import { createPage, flush, installUnity, okResponse } from './factory_doubles.mjs';
 
 const APP_URL = new URL('../../static/app.js', import.meta.url);
-const FACTORY_URL = new URL('../../static/factory.js', import.meta.url);
+const FACTORY_URL = new URL('../../static/factory3d.js', import.meta.url);
 const KEYS = ['overview', 'dependencies', 'tasks', 'estimates', 'sources', 'factory'];
 const EXISTING_TITLES = {
   overview: ['A clear view of the work.', 'Dependencies, verified progress and agent effort in one place.'],
@@ -13,7 +13,6 @@ const EXISTING_TITLES = {
   sources: ['Know where the numbers come from.', 'Reported snapshots, provenance and data-quality warnings.']
 };
 const FACTORY_TITLE = ['Watch the work move.', 'Each task rides its worker session lane from station to station until it is delivered.'];
-const LIBRARY_COUNT = 3;
 
 function dashboardPayload() {
   return {
@@ -25,6 +24,7 @@ function dashboardPayload() {
 
 function newDashboard({ withFactory }) {
   const page = createPage();
+  const unity = installUnity(page);
   const make = (tag, properties) => Object.assign(page.document.createElement(tag), properties);
   const tabs = KEYS.map(key => make('a', { id: 'tab-' + key, tabIndex: 0 }));
   const views = KEYS.map(key => make('section', { id: 'view-' + key, hidden: false }));
@@ -41,7 +41,7 @@ function newDashboard({ withFactory }) {
   };
   const shownViews = () => views.filter(view => !view.hidden).map(view => view.id);
   const selectedTabs = () => tabs.filter(item => item.getAttribute('aria-selected') === 'true').map(item => item.id);
-  return { page, show, shownViews, selectedTabs, heading, views, tabs };
+  return { page, unity, show, shownViews, selectedTabs, heading, views, tabs };
 }
 
 async function loadDashboard(page, settle) {
@@ -49,18 +49,13 @@ async function loadDashboard(page, settle) {
   await flush();
 }
 
-async function openFactoryFromTab({ page, show }, factoryPayload = { lanes: [], boxes: [], events: [] }) {
-  Object.assign(page.element('factory-stage'), { clientWidth: 900, clientHeight: 650 });
+async function openFactoryFromTab({ show, unity }) {
   show('#factory');
-  for (let index = 0; index < LIBRARY_COUNT; index += 1) {
-    await flush();
-    page.scripts[index].onload();
-  }
-  await flush();
-  page.requestTo('/api/factory')[0].resolve(okResponse(factoryPayload));
-  await flush();
-  return page.eval('factoryView');
+  await unity.loaderLoaded();
+  return unity;
 }
+
+const sentOf = (unity, method) => unity.calls.filter(call => call[1] === method).map(call => call[2]);
 
 test('factory is a known view and unknown hashes still fall back to overview', () => {
   for (const withFactory of [false, true]) {
@@ -80,20 +75,28 @@ test('factory is a known view and unknown hashes still fall back to overview', (
   }
 });
 
-test('selecting another tab hides the factory and pauses it', async () => {
+test('selecting another tab hides the factory and showing it again shows it', async () => {
   const dashboard = newDashboard({ withFactory: true });
-  const { page, show, shownViews } = dashboard;
-  const factory = await openFactoryFromTab(dashboard);
-  assert.deepEqual([factory.shown, factory.opened, factory.master.paused], [true, true, false]);
+  const { show, shownViews, unity } = dashboard;
+  assert.deepEqual(sentOf(unity, 'SetShown'), [], 'the hidden state before the first show is only queued');
+  await openFactoryFromTab(dashboard);
+  assert.equal(sentOf(unity, 'SetShown').at(-1), '1');
 
   show('#tasks');
 
-  assert.deepEqual([factory.shown, factory.master.paused], [false, true]);
+  assert.equal(sentOf(unity, 'SetShown').at(-1), '0');
   assert.deepEqual(shownViews(), ['view-tasks']);
   assert.equal(dashboard.views.find(view => view.id === 'view-factory').hidden, true);
-  assert.equal(page.element('factory-pause').textContent, 'Pause', 'the user pause state is not touched');
   show('#factory');
-  assert.deepEqual([factory.shown, factory.master.paused], [true, false]);
+  assert.equal(sentOf(unity, 'SetShown').at(-1), '1');
+  assert.equal(unity.creates.length, 1, 'the build starts once');
+});
+
+test('the build is not started until the factory tab is first shown', async () => {
+  const { page, show, unity } = newDashboard({ withFactory: true });
+  show('#tasks');
+  await flush();
+  assert.deepEqual([page.scripts.length, unity.creates.length], [0, 0]);
 });
 
 test('the five existing views keep their titles and panels', () => {
@@ -114,14 +117,16 @@ test('the five existing views keep their titles and panels', () => {
 test('load refreshes the factory only after a successful load', async () => {
   const failing = newDashboard({ withFactory: true });
   await openFactoryFromTab(failing);
+  const refreshes = dashboard => sentOf(dashboard.unity, 'Refresh').length;
+  const failingBefore = refreshes(failing);
   await loadDashboard(failing.page, request => request.reject(new TypeError('Failed to fetch')));
-  assert.equal(failing.page.requestTo('/api/factory').length, 1);
+  assert.equal(refreshes(failing), failingBefore);
 
   const succeeding = newDashboard({ withFactory: true });
   await openFactoryFromTab(succeeding);
+  const succeedingBefore = refreshes(succeeding);
   await loadDashboard(succeeding.page, request => request.resolve(okResponse(dashboardPayload())));
-  assert.equal(succeeding.page.requestTo('/api/factory').length, 2);
-  assert.equal(succeeding.page.requestTo('/api/factory')[1].url, '/api/factory?mode=live');
+  assert.equal(refreshes(succeeding), succeedingBefore + 1);
 });
 
 test('app.js alone still selects views and loads without error', async () => {
@@ -137,7 +142,7 @@ test('app.js alone still selects views and loads without error', async () => {
 
   assert.equal(page.element('error').hidden, true);
   assert.equal(page.eval('data.mode'), 'live');
-  assert.equal(page.requestTo('/api/factory').length, 0);
+  assert.equal(page.requestTo('/api/factory').length, 0, 'the page itself never requests the factory data');
   page.element('project').fire('change');
   assert.equal(page.element('error').hidden, true, 'a filter change renders without the factory');
 });
@@ -156,24 +161,15 @@ function filterableDashboard() {
   return { ...dashboardPayload(), tasks, projects: [{ id: 'proj-a', name: 'A' }, { id: 'proj-b', name: 'B' }] };
 }
 
-function factoryOfTasks() {
-  const at = index => '2026-11-28T10:0' + index + ':00Z';
-  return {
-    mode: 'live',
-    lanes: [{ session_id: 's1', project: 'proj-a', session_name: 'Ada', last_status: null }],
-    boxes: FACTORY_TASKS.map(item => ({ task_id: item.id, title: 'Title of ' + item.id, project: item.project, session_id: 's1', stage: 'investigating' })),
-    events: FACTORY_TASKS.map((item, index) => ({ id: item.id + '/e', at: at(index), task_id: item.id, kind: 'enter', stage: 'investigating', gate: null }))
-  };
-}
-
 async function openFilteredFactory(change) {
   const dashboard = newDashboard({ withFactory: true });
-  const { page } = dashboard;
-  await openFactoryFromTab(dashboard, factoryOfTasks());
+  const { page, unity } = dashboard;
+  await openFactoryFromTab(dashboard);
   await loadDashboard(page, request => request.resolve(okResponse(filterableDashboard())));
-  assert.deepEqual(page.eval('factoryView').plan.boxes.map(item => item.taskId), ['ta', 'tb', 'tc'], 'nothing is selected yet');
+  const scope = () => JSON.parse(sentOf(unity, 'SetScope').at(-1));
+  assert.deepEqual(scope(), { limited: false, taskIds: ['ta', 'tb', 'tc'], key: 'open' }, 'nothing is selected yet');
   change(page);
-  return page.eval('factoryView');
+  return scope();
 }
 
 test('changing the team, project or task filter limits the factory', async t => {
@@ -185,22 +181,20 @@ test('changing the team, project or task filter limits the factory', async t => 
   };
   for (const [name, [change, expected]] of Object.entries(changes)) {
     await t.test(name, async () => {
-      const current = await openFilteredFactory(change);
+      const scope = await openFilteredFactory(change);
 
-      assert.deepEqual(current.plan.boxes.map(item => item.taskId), expected);
-      assert.deepEqual(Object.keys(current.scene.boxes), expected);
+      assert.deepEqual(scope, { limited: true, taskIds: expected, key: JSON.stringify(expected) });
     });
   }
 });
 
 test('hide completed does not limit the factory', async () => {
-  const current = await openFilteredFactory(page => {
+  const scope = await openFilteredFactory(page => {
     page.eval('data.tasks[0].evidenced = true');
     page.element('hide-completed').checked = true;
     page.element('hide-completed').fire('change');
     assert.deepEqual(page.eval('selection().tasks.map(task => task.id)').join(), 'tb,tc', 'the other views hide the settled task');
   });
 
-  assert.deepEqual(current.plan.boxes.map(item => item.taskId), ['ta', 'tb', 'tc']);
-  assert.deepEqual(Object.keys(current.scene.boxes), ['ta', 'tb', 'tc']);
+  assert.deepEqual(scope, { limited: false, taskIds: ['ta', 'tb', 'tc'], key: 'open' });
 });

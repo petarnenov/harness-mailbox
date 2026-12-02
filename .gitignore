@@ -49,6 +49,10 @@ htmlcov/
 /.watch-factory.lock
 /telemetry/
 
+# Unity WebGL template output that the dashboard does not serve
+static/unity/index.html
+static/unity/TemplateData/
+
 # The workspace template holds no gate records
 /workspace/dispatch-gates/
 

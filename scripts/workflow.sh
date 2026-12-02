@@ -331,7 +331,7 @@ case "${1:-help}" in
         sh -n workspace/install-team.sh
         "$DOCKER" run --rm --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev \
             --mount "type=bind,source=$APP_DIR,target=/workspace,readonly" \
-            --workdir /workspace "$NODE_IMAGE" sh -c 'node --check static/app.js && node --check static/theme.js && node --check static/factory.js && node --check static/governance.js'
+            --workdir /workspace "$NODE_IMAGE" sh -c 'node --check static/app.js && node --check static/theme.js && node --check static/factory3d.js && node --check static/governance.js'
         ;;
     coverage)
         doctor_deps

@@ -1,0 +1,16 @@
+Library/
+Temp/
+Logs/
+obj/
+UserSettings/
+Build/
+Builds/
+*.csproj
+*.sln
+.vs/
+.idea/
+CodeCoverage/
+TestResults*.xml
+.vscode/
+/Data/
+*.slnx

@@ -1,12 +1,9 @@
-import hashlib
 import re
 import unittest
-from collections import namedtuple
 from pathlib import Path
 
 STATIC = Path(__file__).resolve().parent.parent / 'static'
-VENDOR = STATIC / 'vendor'
-OWN_FILES = ('index.html', 'app.js', 'theme.js', 'factory.js', 'style.css')
+OWN_FILES = ('index.html', 'app.js', 'theme.js', 'factory3d.js', 'governance.js', 'style.css')
 NAMESPACE_IDENTIFIERS = {'http://www.w3.org/2000/svg'}
 REMOTE_ADDRESS = re.compile(r'^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//')
 QUOTE = r'''["']'''
@@ -26,25 +23,6 @@ LOAD_PATTERNS = (
     r'\bimportScripts\(\s*' + QUOTED,
 )
 STRING_LITERAL = re.compile(QUOTED)
-VendorRow = namedtuple('VendorRow', 'file package version tarball_path sha256 licence')
-
-
-def recorded_rows():
-    """The rows of the file table in VENDOR.md; a missing table or an empty one fails the test."""
-    lines = (VENDOR / 'VENDOR.md').read_text(encoding='utf-8').splitlines()
-    starts = [index for index, line in enumerate(lines) if line.startswith('| File |')]
-    if len(starts) != 1:
-        raise AssertionError('VENDOR.md must hold exactly one file table')
-    rows = []
-    for line in lines[starts[0] + 2:]:
-        if not line.startswith('|'):
-            break
-        rows.append(VendorRow(*[cell.strip().strip('`') for cell in line.strip().strip('|').split('|')]))
-    if not rows:
-        raise AssertionError('The file table of VENDOR.md has no row')
-    return rows
-
-
 def load_targets(text):
     """Every address a source file hands to the browser to load, as the load patterns find it."""
     return [match.group('target').strip() for pattern in LOAD_PATTERNS for match in re.finditer(pattern, text)]
@@ -56,43 +34,10 @@ def remote_literals(text):
     return [literal for literal in literals if REMOTE_ADDRESS.match(literal) and literal not in NAMESPACE_IDENTIFIERS]
 
 
-class VendoredFileTests(unittest.TestCase):
-    def test_each_vendored_file_matches_the_recorded_sha256(self):
-        for row in recorded_rows():
-            with self.subTest(row.file):
-                self.assertRegex(row.sha256, r'^[0-9a-f]{64}$')
-                self.assertEqual(row.sha256, hashlib.sha256((VENDOR / row.file).read_bytes()).hexdigest())
-
-    def test_each_vendored_file_header_names_the_recorded_version(self):
-        for row in recorded_rows():
-            with self.subTest(row.file):
-                text = (VENDOR / row.file).read_text(encoding='utf-8')
-                self.assertTrue(row.file.endswith(f'-{row.version}.min.js'))
-                if row.package == 'pixi.js':
-                    self.assertIn(f'PixiJS - v{row.version}', text)
-                elif row.package == 'gsap':
-                    header = text[:600]
-                    self.assertTrue(text.startswith('/*!'))
-                    self.assertIn(f'GSAP {row.version}', header)
-                    self.assertIn('https://gsap.com/standard-license', header)
-                else:
-                    self.fail(f'no version check for package {row.package}')
-
-    def test_vendor_record_names_licence_and_source_of_every_file(self):
-        rows, record = recorded_rows(), (VENDOR / 'VENDOR.md').read_text(encoding='utf-8')
-        self.assertEqual(sorted(path.name for path in VENDOR.glob('*.min.js')), sorted(row.file for row in rows))
-        for row in rows:
-            with self.subTest(row.file):
-                self.assertTrue(row.tarball_path.startswith('package/'))
-                self.assertTrue(row.licence)
-                tarball = f'https://registry.npmjs.org/{row.package}/-/{row.package}-{row.version}.tgz'
-                sources = [line for line in record.splitlines() if tarball in line and re.search(r'sha512-[A-Za-z0-9+/]+={0,2}', line)]
-                self.assertEqual(1, len(sources))
-        licences = {row.package: row.licence for row in rows}
-        self.assertIn('LICENSE-pixi.txt', licences['pixi.js'])
-        self.assertIn('MIT License', (VENDOR / 'LICENSE-pixi.txt').read_text(encoding='utf-8'))
-        self.assertIn('https://gsap.com/standard-license', licences['gsap'])
-
+class UnityBuildTests(unittest.TestCase):
+    def test_the_static_tree_holds_no_vendored_library_and_the_old_scene_script(self):
+        self.assertFalse((STATIC / 'vendor').exists())
+        self.assertFalse((STATIC / 'factory.js').exists())
 
 class OwnStaticFileTests(unittest.TestCase):
     def test_the_dashboard_own_static_files_name_no_remote_address(self):

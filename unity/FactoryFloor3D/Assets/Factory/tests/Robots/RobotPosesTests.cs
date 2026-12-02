@@ -1,0 +1,169 @@
+using System;
+using System.Linq;
+using Factory.Robots;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace Factory.Tests.Robots
+{
+    public sealed class RobotPosesTests
+    {
+        static float Angle(RobotPose pose, RobotJoint joint)
+        {
+            return Quaternion.Angle(Quaternion.identity, pose.Get(joint));
+        }
+
+        [Test]
+        public void SameTimeAlwaysGivesTheSamePose()
+        {
+            RobotPose first = RobotPoses.Idle(1.7f);
+            RobotPose second = RobotPoses.Idle(1.7f);
+
+            foreach (RobotJoint joint in Enum.GetValues(typeof(RobotJoint)))
+            {
+                Assert.AreEqual(0f, Quaternion.Angle(first.Get(joint), second.Get(joint)), 1e-4f, joint.ToString());
+            }
+            Assert.AreEqual(first.TorsoOffset, second.TorsoOffset);
+        }
+
+        [Test]
+        public void IdleBreathesAndLooksAroundOverTime()
+        {
+            Assert.AreNotEqual(RobotPoses.Idle(0.4f).TorsoOffset.y, RobotPoses.Idle(1.0f).TorsoOffset.y);
+            Assert.Greater(Quaternion.Angle(RobotPoses.Idle(0.4f).Get(RobotJoint.Head), RobotPoses.Idle(1.5f).Get(RobotJoint.Head)), 1f);
+        }
+
+        [TestCase(-1f, 0f)]
+        [TestCase(0f, 0f)]
+        [TestCase(0.6f, 0.8f)]
+        [TestCase(1.2f, 1f)]
+        [TestCase(5f, 1f)]
+        public void WalkAmplitudeGrowsWithSpeedAndSaturatesAtTheReferenceSpeed(float speed, float expected)
+        {
+            Assert.AreEqual(expected, RobotPoses.WalkAmplitude(speed), 1e-5f);
+        }
+
+        [Test]
+        public void WalkSwingsOppositeArmsAndLegsTogether()
+        {
+            RobotPose pose = RobotPoses.Walk(0.25f, RobotPoses.ReferenceWalkSpeed);
+
+            Assert.Greater(Quaternion.Angle(pose.Get(RobotJoint.ShoulderL), pose.Get(RobotJoint.ShoulderR)), 30f);
+            Assert.Greater(Quaternion.Angle(pose.Get(RobotJoint.HipL), pose.Get(RobotJoint.HipR)), 40f);
+        }
+
+        [Test]
+        public void CarryDefaultsToTheReferenceWalkSpeed()
+        {
+            RobotPose defaulted = RobotPoses.Carry(0.3f);
+            RobotPose explicitSpeed = RobotPoses.Carry(0.3f, RobotPoses.ReferenceWalkSpeed);
+
+            Assert.AreEqual(0f, Quaternion.Angle(defaulted.Get(RobotJoint.HipL), explicitSpeed.Get(RobotJoint.HipL)), 1e-4f);
+        }
+
+        [Test]
+        public void CarryHoldsBothArmsForwardAndTheGrippersClosed()
+        {
+            RobotPose pose = RobotPoses.Carry(0f, 0f);
+
+            Assert.That(Angle(pose, RobotJoint.ShoulderL), Is.InRange(65f, 80f));
+            Assert.That(Angle(pose, RobotJoint.ShoulderR), Is.InRange(65f, 80f));
+            Assert.AreEqual(0f, Angle(pose, RobotJoint.FingerLA), 1e-3f);
+            Assert.AreEqual(0f, Angle(pose, RobotJoint.FingerRB), 1e-3f);
+        }
+
+        [Test]
+        public void CarryStandingStillKeepsTheLegsStraight()
+        {
+            RobotPose pose = RobotPoses.Carry(0.25f, 0f);
+
+            Assert.AreEqual(0f, Angle(pose, RobotJoint.HipL), 1e-3f);
+            Assert.AreEqual(0f, Angle(pose, RobotJoint.HipR), 1e-3f);
+        }
+
+        [Test]
+        public void InspectRaisesTheRightArmOnceTheRampIsOver()
+        {
+            Assert.Less(Angle(RobotPoses.Inspect(0f), RobotJoint.ShoulderR), 10f);
+            Assert.Greater(Angle(RobotPoses.Inspect(1f), RobotJoint.ShoulderR), 40f);
+        }
+
+        [Test]
+        public void RefuseShakeTurnsTheHeadFromSideToSide()
+        {
+            Assert.AreEqual(0f, Angle(RobotPoses.RefuseShake(0f), RobotJoint.Head), 1e-3f);
+            float left = RobotPoses.RefuseShake(0.25f).Get(RobotJoint.Head).eulerAngles.y;
+            float right = RobotPoses.RefuseShake(0.4f).Get(RobotJoint.Head).eulerAngles.y;
+            Assert.AreNotEqual(Mathf.Round(left), Mathf.Round(right));
+        }
+
+        [Test]
+        public void CheerRaisesBothArmsAndHopsTheOwner()
+        {
+            RobotPose pose = RobotPoses.Cheer(0.2f);
+
+            Assert.Greater(Angle(RobotPoses.Cheer(1f), RobotJoint.ShoulderL), 120f);
+            Assert.Greater(Angle(RobotPoses.Cheer(1f), RobotJoint.ShoulderR), 120f);
+            Assert.GreaterOrEqual(pose.PelvisOffset.y, 0f);
+            Assert.Greater(Enumerable.Range(1, 40).Max(step => RobotPoses.Cheer(step * 0.05f).PelvisOffset.y), 0.02f);
+        }
+
+        [Test]
+        public void RageShakesTheArmsAndTheAntenna()
+        {
+            Assert.Greater(Angle(RobotPoses.Rage(1f), RobotJoint.ShoulderL), 80f);
+            Assert.Greater(Enumerable.Range(1, 40).Max(step => Angle(RobotPoses.Rage(step * 0.03f), RobotJoint.Antenna)), 5f);
+        }
+
+        [Test]
+        public void EachStationHasItsOwnWorkingMotion()
+        {
+            RobotStation[] stations = (RobotStation[])Enum.GetValues(typeof(RobotStation));
+            float[] times = { 0.3f, 0.7f, 1.1f };
+
+            for (int first = 0; first < stations.Length; first++)
+            {
+                for (int second = first + 1; second < stations.Length; second++)
+                {
+                    bool differ = times.Any(time => Quaternion.Angle(
+                        RobotPoses.Work(time, stations[first]).Get(RobotJoint.ShoulderR),
+                        RobotPoses.Work(time, stations[second]).Get(RobotJoint.ShoulderR)) > 1f);
+                    Assert.IsTrue(differ, stations[first] + " and " + stations[second] + " must not move alike");
+                }
+            }
+        }
+
+        [Test]
+        public void LerpBlendsRotationsAndOffsetsAndClampsTheWeight()
+        {
+            var start = new RobotPose { PelvisOffset = Vector3.zero };
+            RobotPose target = RobotPoses.Cheer(1f);
+
+            Assert.AreEqual(0f, Quaternion.Angle(RobotPose.Lerp(start, target, -2f).Get(RobotJoint.ShoulderL), Quaternion.identity), 1e-3f);
+            Assert.AreEqual(0f, Quaternion.Angle(RobotPose.Lerp(start, target, 7f).Get(RobotJoint.ShoulderL), target.Get(RobotJoint.ShoulderL)), 1e-3f);
+            Assert.AreEqual(target.PelvisOffset.y * 0.5f, RobotPose.Lerp(start, target, 0.5f).PelvisOffset.y, 1e-5f);
+        }
+
+        [Test]
+        public void CloneIsIndependentOfTheOriginal()
+        {
+            RobotPose original = RobotPoses.Cheer(1f);
+
+            RobotPose copy = original.Clone();
+            copy.Set(RobotJoint.Head, Quaternion.Euler(0f, 90f, 0f));
+
+            Assert.AreNotEqual(Angle(original, RobotJoint.Head), Angle(copy, RobotJoint.Head));
+            Assert.AreEqual(original.PelvisOffset, original.Clone().PelvisOffset);
+        }
+
+        [Test]
+        public void JointTablesMapEachSideToItsOwnJoints()
+        {
+            Assert.AreEqual(RobotJoint.ShoulderL, RobotJoints.Arm(RobotSide.Left).Shoulder);
+            Assert.AreEqual(RobotJoint.FingerRB, RobotJoints.Arm(RobotSide.Right).FingerB);
+            Assert.AreEqual(RobotJoint.KneeL, RobotJoints.Leg(RobotSide.Left).Knee);
+            Assert.AreEqual(RobotJoint.AnkleR, RobotJoints.Leg(RobotSide.Right).Ankle);
+            Assert.AreEqual(Enum.GetValues(typeof(RobotJoint)).Length, RobotJoints.Count);
+        }
+    }
+}

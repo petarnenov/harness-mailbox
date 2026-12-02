@@ -12,7 +12,7 @@ from unittest.mock import patch
 import governance
 import server
 
-CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
 GATE_SOURCE = Path(__file__).resolve().parent.parent / 'dispatch_gate.py'
 TASK_UUID = '7c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f'
 SECRETS = ('SENTINEL_RATIONALE', 'SENTINEL_CONDITION', 'SENTINEL_EVIDENCE', 'SENTINEL_BINDING', 'SENTINEL_SUFFIX',

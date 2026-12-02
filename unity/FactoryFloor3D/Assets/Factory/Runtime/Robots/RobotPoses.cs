@@ -1,0 +1,276 @@
+using UnityEngine;
+
+namespace Factory.Robots
+{
+    /// <summary>Deterministic pose functions: the same time or phase always gives the same pose.</summary>
+    public static class RobotPoses
+    {
+        public const float ReferenceWalkSpeed = 1.2f;
+        public const float CarryShoulderFlexDegrees = 70f;
+        public const float CarryRollInwardDegrees = 5f;
+
+        const float Tau = Mathf.PI * 2f;
+        const float HipAmplitudeDegrees = 28f;
+        const float KneePeakDegrees = 60f;
+        const float KneeStanceDegrees = 3f;
+        const float ShoulderSwingDegrees = 20f;
+        const float ElbowWalkMinDegrees = 10f;
+        const float ElbowWalkMaxDegrees = 35f;
+
+        public static RobotPose Idle(float time)
+        {
+            var pose = new RobotPose();
+            float breath = Mathf.Sin(time * Tau / 3.2f);
+            float look = Mathf.Sin(time * Tau / 6f);
+            pose.TorsoOffset = new Vector3(0f, 0.008f * breath, 0f);
+            pose.PelvisOffset = new Vector3(0.01f * Mathf.Sin(time * Tau / 7f), 0f, 0f);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(1.5f * breath, 0f, 0f));
+            pose.Set(RobotJoint.Neck, Quaternion.Euler(0f, 8f * look, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(2f * breath, 22f * look, 0f));
+            pose.Set(RobotJoint.Antenna, Quaternion.Euler(0f, 0f, 6f * Mathf.Sin(time * Tau / 2.3f)));
+            SetBothArms(pose, 4f + 2f * breath, 5f, 12f);
+            SetBothGrips(pose, 15f);
+            SetBothLegs(pose, 0f, KneeStanceDegrees, 0f);
+            return pose;
+        }
+
+        public static RobotPose Walk(float phase, float speed)
+        {
+            RobotPose pose = WalkLegsAndBody(phase, speed);
+            float amplitude = WalkAmplitude(speed);
+            float theta = Tau * phase;
+            float leftSwing = Mathf.Sin(theta);
+            SetWalkArm(pose, RobotSide.Left, -leftSwing, amplitude);
+            SetWalkArm(pose, RobotSide.Right, leftSwing, amplitude);
+            SetBothGrips(pose, 15f);
+            return pose;
+        }
+
+        public static RobotPose Carry(float phase)
+        {
+            return Carry(phase, ReferenceWalkSpeed);
+        }
+
+        public static RobotPose Carry(float phase, float speed)
+        {
+            RobotPose pose = WalkLegsAndBody(phase, speed);
+            float amplitude = WalkAmplitude(speed);
+            float armBob = 1.5f * amplitude * Mathf.Sin(2f * Tau * phase);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(-3f, 0f, 0f));
+            pose.Set(RobotJoint.Neck, Quaternion.identity);
+            SetBothArms(pose, CarryShoulderFlexDegrees + armBob, -CarryRollInwardDegrees, 30f);
+            SetBothGrips(pose, 0f);
+            return pose;
+        }
+
+        public static RobotPose Inspect(float time)
+        {
+            var pose = Idle(time);
+            float raise = Mathf.SmoothStep(0f, 1f, time / 0.6f);
+            float scan = Mathf.Sin(time * Tau / 2.4f);
+            SetArm(pose, RobotSide.Right, 50f * raise, -10f * raise, 95f * raise);
+            SetGrip(pose, RobotSide.Right, 0f);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(0f, 8f * scan * raise, 0f));
+            pose.Set(RobotJoint.Neck, Quaternion.Euler(4f * raise, 10f * scan, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(6f * raise, 35f * scan, 0f));
+            return pose;
+        }
+
+        public static RobotPose RefuseShake(float time)
+        {
+            var pose = new RobotPose();
+            float ramp = Mathf.SmoothStep(0f, 1f, time / 0.25f);
+            float shake = Mathf.Sin(time * Tau * 3f) * ramp;
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(-4f * ramp, 0f, 0f));
+            pose.Set(RobotJoint.Neck, Quaternion.Euler(0f, 10f * shake, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(0f, 32f * shake, 0f));
+            SetBothArms(pose, 35f * ramp, -25f * ramp, 105f * ramp);
+            SetBothGrips(pose, 0f);
+            SetBothLegs(pose, 0f, KneeStanceDegrees, 0f);
+            return pose;
+        }
+
+        public static RobotPose Cheer(float time)
+        {
+            var pose = new RobotPose();
+            float ramp = Mathf.SmoothStep(0f, 1f, time / 0.3f);
+            float hop = Mathf.Abs(Mathf.Sin(time * Tau * 1.5f)) * ramp;
+            float wave = Mathf.Sin(time * Tau * 2f);
+            pose.PelvisOffset = new Vector3(0f, 0.05f * hop, 0f);
+            pose.Set(RobotJoint.Head, Quaternion.Euler(-10f * ramp, 0f, 0f));
+            SetArm(pose, RobotSide.Left, (150f + 10f * wave) * ramp, 15f * ramp, (10f + 10f * (0.5f + 0.5f * wave)) * ramp);
+            SetArm(pose, RobotSide.Right, (150f - 10f * wave) * ramp, 15f * ramp, (10f + 10f * (0.5f - 0.5f * wave)) * ramp);
+            SetBothGrips(pose, 25f * ramp);
+            SetBothLegs(pose, 0f, KneeStanceDegrees + 15f * (1f - hop) * ramp, 0f);
+            return pose;
+        }
+
+        public static RobotPose Rage(float time)
+        {
+            var pose = new RobotPose();
+            float ramp = Mathf.SmoothStep(0f, 1f, time / 0.2f);
+            float wave = Mathf.Sin(time * Tau * 4f);
+            float stomp = Mathf.Max(0f, Mathf.Sin(time * Tau * 2f));
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(8f * ramp, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(0f, 15f * Mathf.Sin(time * Tau * 6f) * ramp, 0f));
+            pose.Set(RobotJoint.Antenna, Quaternion.Euler(0f, 0f, 14f * Mathf.Sin(time * Tau * 9f) * ramp));
+            SetArm(pose, RobotSide.Left, (130f + 35f * wave) * ramp, 25f * ramp, (40f + 25f * wave) * ramp);
+            SetArm(pose, RobotSide.Right, (130f - 35f * wave) * ramp, 25f * ramp, (40f - 25f * wave) * ramp);
+            SetBothGrips(pose, 0f);
+            SetLeg(pose, RobotSide.Left, 0f, KneeStanceDegrees + 10f * stomp * ramp, 0f);
+            SetLeg(pose, RobotSide.Right, 0f, KneeStanceDegrees + 10f * (1f - stomp) * ramp, 0f);
+            return pose;
+        }
+
+        public static RobotPose Work(float time, RobotStation station)
+        {
+            switch (station)
+            {
+                case RobotStation.Implementation:
+                    return WorkTyping(time);
+                case RobotStation.Review:
+                    return WorkHammering(time);
+                case RobotStation.Verification:
+                    return WorkPressing(time);
+                default:
+                    return WorkReaching(time);
+            }
+        }
+
+        public static float WalkAmplitude(float speed)
+        {
+            if (speed <= 0f)
+            {
+                return 0f;
+            }
+            return Mathf.Lerp(0.6f, 1f, Mathf.Clamp01(speed / ReferenceWalkSpeed));
+        }
+
+        static RobotPose WorkReaching(float time)
+        {
+            var pose = Idle(time);
+            float reach = Mathf.Sin(time * Tau * 0.5f);
+            SetArm(pose, RobotSide.Right, 55f + 25f * reach, 8f, 20f + 10f * reach);
+            SetArm(pose, RobotSide.Left, 35f, 5f, 80f);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(6f, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(12f, 20f * Mathf.Sin(time * Tau / 3f), 0f));
+            return pose;
+        }
+
+        static RobotPose WorkTyping(float time)
+        {
+            var pose = Idle(time);
+            SetArm(pose, RobotSide.Left, 40f + 3f * Mathf.Sin(time * Tau * 6f), 0f, 85f, 12f * Mathf.Sin(time * Tau * 8f));
+            SetArm(pose, RobotSide.Right, 40f + 3f * Mathf.Sin(time * Tau * 6f + Mathf.PI), 0f, 85f, 12f * Mathf.Sin(time * Tau * 8f + Mathf.PI));
+            SetBothGrips(pose, 8f + 6f * Mathf.Sin(time * Tau * 10f));
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(5f, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(10f, 0f, 0f));
+            return pose;
+        }
+
+        static RobotPose WorkHammering(float time)
+        {
+            var pose = Idle(time);
+            float strike = Mathf.Pow(0.5f + 0.5f * Mathf.Sin(time * Tau * 1.5f), 3f);
+            SetArm(pose, RobotSide.Right, 30f + 80f * strike, 5f, 60f - 50f * strike);
+            SetGrip(pose, RobotSide.Right, 0f);
+            SetArm(pose, RobotSide.Left, 35f, 5f, 80f);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(5f * strike, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(8f, 0f, 0f));
+            return pose;
+        }
+
+        static RobotPose WorkPressing(float time)
+        {
+            var pose = Idle(time);
+            float press = Mathf.Sin(time * Tau * 2f);
+            SetArm(pose, RobotSide.Right, 70f, 5f, 15f + 15f * press, 8f * press);
+            SetGrip(pose, RobotSide.Right, 0f);
+            SetArm(pose, RobotSide.Left, 5f, 20f, 60f);
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(4f, 0f, 0f));
+            pose.Set(RobotJoint.Head, Quaternion.Euler(8f * Mathf.Sin(time * Tau), 0f, 0f));
+            return pose;
+        }
+
+        static RobotPose WalkLegsAndBody(float phase, float speed)
+        {
+            var pose = new RobotPose();
+            float amplitude = WalkAmplitude(speed);
+            float theta = Tau * phase;
+            SetWalkLeg(pose, RobotSide.Left, theta, amplitude);
+            SetWalkLeg(pose, RobotSide.Right, theta + Mathf.PI, amplitude);
+            float leftSwing = Mathf.Sin(theta);
+            pose.PelvisOffset = new Vector3(0.025f * amplitude * Mathf.Cos(theta), 0.02f * amplitude * Mathf.Cos(2f * theta), 0f);
+            pose.Set(RobotJoint.Pelvis, Quaternion.Euler(0f, 6f * amplitude * leftSwing, 0f));
+            pose.Set(RobotJoint.Torso, Quaternion.Euler(3f * amplitude, -10f * amplitude * leftSwing, 0f));
+            pose.Set(RobotJoint.Neck, Quaternion.Euler(0f, 4f * amplitude * leftSwing, 0f));
+            pose.Set(RobotJoint.Antenna, Quaternion.Euler(0f, 0f, 8f * amplitude * Mathf.Cos(2f * theta)));
+            return pose;
+        }
+
+        static void SetWalkLeg(RobotPose pose, RobotSide side, float theta, float amplitude)
+        {
+            float hipFlex = HipAmplitudeDegrees * amplitude * Mathf.Sin(theta);
+            float swing = Mathf.Max(0f, Mathf.Cos(theta));
+            float knee = KneeStanceDegrees + (KneePeakDegrees - KneeStanceDegrees) * amplitude * swing * swing;
+            float dorsi = amplitude * (4f * Mathf.Cos(theta) - 12f * Mathf.Max(0f, -Mathf.Sin(theta)));
+            SetLeg(pose, side, hipFlex, knee, dorsi);
+        }
+
+        static void SetWalkArm(RobotPose pose, RobotSide side, float forwardSwing, float amplitude)
+        {
+            float elbow = ElbowWalkMinDegrees + (ElbowWalkMaxDegrees - ElbowWalkMinDegrees) * amplitude * (0.5f + 0.5f * forwardSwing);
+            SetArm(pose, side, ShoulderSwingDegrees * amplitude * forwardSwing, 4f, elbow);
+        }
+
+        static float OutwardSign(RobotSide side)
+        {
+            return side == RobotSide.Left ? -1f : 1f;
+        }
+
+        // Positive flex swings the arm forward, positive outward roll swings it away from the body.
+        static void SetArm(RobotPose pose, RobotSide side, float flexDegrees, float outwardRollDegrees, float elbowDegrees, float wristPitchDegrees = 0f)
+        {
+            ArmJoints arm = RobotJoints.Arm(side);
+            pose.Set(arm.Shoulder, Quaternion.Euler(-flexDegrees, 0f, OutwardSign(side) * outwardRollDegrees));
+            pose.Set(arm.Elbow, Quaternion.Euler(-elbowDegrees, 0f, 0f));
+            pose.Set(arm.Wrist, Quaternion.Euler(wristPitchDegrees, 0f, 0f));
+        }
+
+        static void SetBothArms(RobotPose pose, float flexDegrees, float outwardRollDegrees, float elbowDegrees)
+        {
+            SetArm(pose, RobotSide.Left, flexDegrees, outwardRollDegrees, elbowDegrees);
+            SetArm(pose, RobotSide.Right, flexDegrees, outwardRollDegrees, elbowDegrees);
+        }
+
+        // Positive hip flexion swings the leg forward, positive knee flexion bends the shin backward,
+        // positive dorsiflexion lifts the toes.
+        static void SetLeg(RobotPose pose, RobotSide side, float hipFlexDegrees, float kneeDegrees, float dorsiflexionDegrees)
+        {
+            LegJoints leg = RobotJoints.Leg(side);
+            pose.Set(leg.Hip, Quaternion.Euler(-hipFlexDegrees, 0f, 0f));
+            pose.Set(leg.Knee, Quaternion.Euler(kneeDegrees, 0f, 0f));
+            pose.Set(leg.Ankle, Quaternion.Euler(-dorsiflexionDegrees, 0f, 0f));
+        }
+
+        static void SetBothLegs(RobotPose pose, float hipFlexDegrees, float kneeDegrees, float dorsiflexionDegrees)
+        {
+            SetLeg(pose, RobotSide.Left, hipFlexDegrees, kneeDegrees, dorsiflexionDegrees);
+            SetLeg(pose, RobotSide.Right, hipFlexDegrees, kneeDegrees, dorsiflexionDegrees);
+        }
+
+        // The two gripper fingers sit at -Z (A) and +Z (B) of the wrist; 0 degrees means closed.
+        static void SetGrip(RobotPose pose, RobotSide side, float openDegrees)
+        {
+            ArmJoints arm = RobotJoints.Arm(side);
+            pose.Set(arm.FingerA, Quaternion.Euler(openDegrees, 0f, 0f));
+            pose.Set(arm.FingerB, Quaternion.Euler(-openDegrees, 0f, 0f));
+        }
+
+        static void SetBothGrips(RobotPose pose, float openDegrees)
+        {
+            SetGrip(pose, RobotSide.Left, openDegrees);
+            SetGrip(pose, RobotSide.Right, openDegrees);
+        }
+    }
+}
