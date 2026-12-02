@@ -105,7 +105,7 @@ for file in AGENTS.md CLAUDE.md templates/*.json .github/agents/*.agent.md \
 done
 for host in .claude .github; do
     ensure_dir "$host/skills"
-    for skill in mailbox-orchestrator mailbox-register-sessions; do
+    for skill in mailbox-orchestrator mailbox-register-sessions mailbox-watcher; do
         link="$root/$host/skills/$skill"
         if ! present "$link"; then ln -s "../../.agents/skills/$skill" "$link"; fi
     done

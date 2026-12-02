@@ -1,11 +1,13 @@
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -1016,7 +1018,7 @@ except ModuleNotFoundError:  # run as tests.test_server from the repository root
 
 class FactoryApiTests(Fixture):
     FACTORY_KEYS = {'generated_at', 'mode', 'warnings', 'stations', 'lanes', 'boxes', 'events'}
-    LANE_KEYS = {'session_id', 'project', 'session_name', 'registered_status', 'last_seen_at', 'last_status'}
+    LANE_KEYS = {'session_id', 'project', 'session_name', 'registered_status', 'last_seen_at', 'last_status', 'incidents'}
     BOX_KEYS = {'task_id', 'title', 'project', 'session_id', 'stage'}
     EVENT_KEYS = {'id', 'at', 'task_id', 'kind', 'stage', 'gate'}
     VENDORED_FILES = ('pixi-8.23.0.min.js', 'pixi-unsafe-eval-8.23.0.min.js', 'gsap-3.15.1.min.js')
@@ -1120,6 +1122,72 @@ class FactoryApiTests(Fixture):
         self.conn.request('POST', '/api/factory', body=b'{}')
         self.conn.getresponse().read()
         self.assertEqual(before, self.tree_state())
+
+
+    def put_worker_incident(self, number, detector='worker_unresponsive', subject='proj-alpha/sess-alpha', **changes):
+        incident_id = incident_uuid(number)
+        self.put(f'incidents/{incident_id}/opened.json', incident_record(incident_id, detector=detector, subject=subject, **changes))
+        return incident_id
+
+    def lane_incidents(self):
+        lanes = json.loads(self.get('/api/factory')[1])['lanes']
+        return {lane['session_id']: lane['incidents'] for lane in lanes}
+
+    def test_lanes_without_incident_records_carry_an_empty_list(self):
+        self.assertEqual({'sess-alpha': [], 'sess-beta': []}, self.lane_incidents())
+
+    def test_open_worker_incidents_are_listed_on_the_lane_with_the_exact_subject(self):
+        unresponsive = self.put_worker_incident(1, first_seen='2026-12-01T10:00:00Z')
+        blocked = self.put_worker_incident(2, detector='worker_blocked', first_seen='2026-12-01T11:00:00Z')
+        other_lane = self.put_worker_incident(3, subject='proj-beta/sess-beta')
+        self.assertEqual({'sess-alpha': [blocked, unresponsive], 'sess-beta': [other_lane]}, self.lane_incidents())
+
+    def test_near_miss_subjects_and_other_detectors_never_mark_a_lane(self):
+        near_misses = {'other project': 'proj-beta/sess-alpha', 'other session': 'proj-alpha/sess-gamma', 'session only': 'sess-alpha',
+                       'trailing space': 'proj-alpha/sess-alpha ', 'prefix': 'proj-alpha/sess-alph', 'suffix': 'proj-alpha/sess-alpha2',
+                       'upper case': 'PROJ-ALPHA/sess-alpha', 'reversed': 'sess-alpha/proj-alpha'}
+        for number, subject in enumerate(near_misses.values(), start=1):
+            self.put_worker_incident(number, subject=subject)
+        for number, detector in enumerate(('task_orphaned', 'dispatch_refused', 'status_runner_stale', 'dashboard_unreachable'), start=50):
+            self.put_worker_incident(number, detector=detector)
+        self.assertEqual({'sess-alpha': [], 'sess-beta': []}, self.lane_incidents())
+
+    def test_resolved_incidents_do_not_mark_a_lane(self):
+        incident_id = incident_uuid(1)
+        self.put(f'incidents/{incident_id}/opened.json', incident_record(incident_id))
+        self.put(f'incidents/{incident_id}/resolved.json', resolved_record(incident_id))
+        self.assertEqual({'sess-alpha': [], 'sess-beta': []}, self.lane_incidents())
+
+    def test_the_factory_route_with_incidents_stays_read_only(self):
+        self.put_worker_incident(1)
+        (self.root / 'incidents' / '.lock').write_text('')
+        before = self.tree_state()
+        self.assertEqual(200, self.get('/api/factory')[0])
+        for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            with self.subTest(method=method):
+                self.conn.request(method, '/api/factory', body=b'{}')
+                response = self.conn.getresponse()
+                response.read()
+                self.assertEqual(405, response.status)
+        self.assertEqual(before, self.tree_state())
+
+    def test_the_dashboard_route_serves_the_incident_lists(self):
+        incident_id = self.put_worker_incident(1)
+        body = json.loads(self.get('/api/dashboard')[1])
+        self.assertEqual([incident_id], [item['id'] for item in body['factory_health']['incidents']['open']])
+
+    def test_the_served_page_holds_both_incident_panels_inside_the_health_view(self):
+        status, body, _ = self.get('/')
+        page = body.decode()
+        health_view = page[page.index('id="view-health"'):]
+        health_view = health_view[:health_view.index('</section>\n<section id="view-')] if '</section>\n<section id="view-' in health_view else health_view
+        self.assertEqual(200, status)
+        for panel in ('id="health-incidents-active"', 'id="health-incidents-resolved"'):
+            with self.subTest(panel):
+                self.assertEqual(1, page.count(panel))
+                self.assertIn(panel, health_view)
+        self.assertEqual({'Active incidents', 'Resolved — temporary problems'},
+                         {text for text in ('Active incidents', 'Resolved — temporary problems') if f'<h2>{text}</h2>' in health_view})
 
     def test_factory_failure_answers_the_fixed_message_without_the_exception_text(self):
         failures = {'the projection raises': patch.object(server, 'factory_for', side_effect=RuntimeError(self.RAW_FAILURE)),
@@ -1594,6 +1662,12 @@ class FactoryHealthTests(OrphanRiskFixture):
     def watch_run(self, slot, name):
         self.put(f'watch-runs/{name}.json', {'slot': slot})
 
+    def test_watcher_reports_the_newest_slot_among_more_than_the_read_limit_of_slot_named_runs(self):
+        for steps_back in range(120):
+            slot = self.slot(steps_back)
+            self.watch_run(slot, datetime.strptime(slot, '%Y-%m-%dT%H:%M:00Z').strftime('%Y%m%dT%H%M00Z'))
+        self.assertEqual({'state': 'fresh', 'newest_slot': self.slot(0)}, self.health()['watcher'])
+
     def serve(self):
         quiet_log = patch.object(server.Handler, 'log_message')
         quiet_log.start()
@@ -1613,7 +1687,7 @@ class FactoryHealthTests(OrphanRiskFixture):
 
     def test_health_is_absent_for_both_heartbeats_without_records(self):
         self.assertEqual({'status_runner': {'state': 'absent', 'newest_slot': None}, 'watcher': {'state': 'absent', 'newest_slot': None},
-                          'unresponsive_workers': [], 'orphaned_tasks': []}, self.health())
+                          'unresponsive_workers': [], 'orphaned_tasks': [], 'incidents': {'open': [], 'resolved': []}}, self.health())
 
     def test_status_runner_is_fresh_with_the_newest_slot_formatted(self):
         self.tick(self.slot(1))
@@ -1758,7 +1832,8 @@ class FactoryHealthTests(OrphanRiskFixture):
 
     def test_demo_mode_dashboard_has_factory_health(self):
         data = server.build_dashboard(self.root, MODEL, mode='demo')
-        self.assertEqual({'status_runner', 'watcher', 'unresponsive_workers', 'orphaned_tasks'}, set(data['factory_health']))
+        self.assertEqual({'status_runner', 'watcher', 'unresponsive_workers', 'orphaned_tasks', 'incidents'}, set(data['factory_health']))
+        self.assertEqual({'open': [], 'resolved': []}, data['factory_health']['incidents'])
 
     def test_dashboard_endpoint_serves_factory_health_in_live_and_demo_modes(self):
         conn = self.serve()
@@ -1786,6 +1861,225 @@ class FactoryHealthTests(OrphanRiskFixture):
         before = sorted((str(p), p.read_bytes()) for p in self.root.rglob('*') if p.is_file())
         self.health()
         self.assertEqual(before, sorted((str(p), p.read_bytes()) for p in self.root.rglob('*') if p.is_file()))
+
+
+def incident_uuid(number):
+    return str(uuid.UUID(int=0xabcdef0000 + number))
+
+
+def incident_record(incident_id, **changes):
+    record = {'id': incident_id, 'type': 'incident_opened', 'detector': 'worker_unresponsive', 'subject': 'proj-alpha/sess-alpha',
+              'first_seen': '2026-12-01T10:15:00Z', 'anomaly_since': '2026-12-01T10:00:00Z', 'cause': 'Synthetic cause',
+              'evidence': ['sessions/alpha.json'], 'recorded_at': '2026-12-01T10:15:05Z'}
+    return {**record, **changes}
+
+
+def resolved_record(incident_id, **changes):
+    record = incident_record(incident_id, type='incident_resolved', last_seen='2026-12-01T10:30:00Z',
+                             resolved_at='2026-12-01T11:00:00Z', duration_minutes=60)
+    return {**record, **changes}
+
+
+class IncidentFixture(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.put('projects.json', {'projects': []})
+
+    def put_incident(self, number, opened=None, resolved=None):
+        incident_id = incident_uuid(number)
+        if opened is not False:
+            self.put(f'incidents/{incident_id}/opened.json', incident_record(incident_id, **(opened or {})))
+        if resolved is not None:
+            self.put(f'incidents/{incident_id}/resolved.json', resolved_record(incident_id, **resolved))
+        return incident_id
+
+    def read_incidents(self):
+        data = server.build_dashboard(self.root, MODEL)
+        return data['factory_health']['incidents'], data['warnings']
+
+
+class IncidentReaderTests(IncidentFixture):
+    def test_a_missing_incidents_folder_gives_empty_lists_and_no_warning(self):
+        self.assertEqual(({'open': [], 'resolved': []}, []), self.read_incidents())
+
+    def test_the_lock_file_is_ignored_without_a_warning(self):
+        (self.root / 'incidents').mkdir()
+        (self.root / 'incidents' / '.lock').write_text('')
+        self.assertEqual(({'open': [], 'resolved': []}, []), self.read_incidents())
+
+    def test_an_incident_folder_without_records_is_skipped_silently(self):
+        (self.root / 'incidents' / incident_uuid(1)).mkdir(parents=True)
+        self.assertEqual(({'open': [], 'resolved': []}, []), self.read_incidents())
+
+    def test_open_and_resolved_incidents_are_split_with_every_contract_field(self):
+        open_id = self.put_incident(1)
+        resolved_id = self.put_incident(2, resolved={})
+        incidents, warnings = self.read_incidents()
+        self.assertEqual([], warnings)
+        self.assertEqual([{'id': open_id, 'detector': 'worker_unresponsive', 'subject': 'proj-alpha/sess-alpha', 'cause': 'Synthetic cause',
+                           'evidence': ['sessions/alpha.json'], 'first_seen': '2026-12-01T10:15:00Z',
+                           'anomaly_since': '2026-12-01T10:00:00Z'}], incidents['open'])
+        self.assertEqual([{'id': resolved_id, 'detector': 'worker_unresponsive', 'subject': 'proj-alpha/sess-alpha', 'cause': 'Synthetic cause',
+                           'evidence': ['sessions/alpha.json'], 'first_seen': '2026-12-01T10:15:00Z',
+                           'anomaly_since': '2026-12-01T10:00:00Z', 'last_seen': '2026-12-01T10:30:00Z',
+                           'resolved_at': '2026-12-01T11:00:00Z', 'duration_minutes': 60}], incidents['resolved'])
+
+    def test_open_incidents_are_sorted_by_first_seen_newest_first_then_id(self):
+        older = self.put_incident(1, opened={'first_seen': '2026-12-01T09:00:00Z'})
+        newest = self.put_incident(2, opened={'first_seen': '2026-12-01T12:00:00Z'})
+        tie_low = self.put_incident(3, opened={'first_seen': '2026-12-01T10:00:00Z'})
+        tie_high = self.put_incident(4, opened={'first_seen': '2026-12-01T10:00:00Z'})
+        self.assertEqual([newest, tie_high, tie_low, older], [item['id'] for item in self.read_incidents()[0]['open']])
+
+    def test_resolved_incidents_are_sorted_by_resolved_at_newest_first(self):
+        ids = {minute: self.put_incident(minute + 1, resolved={'resolved_at': f'2026-12-01T11:{minute:02d}:00Z'}) for minute in (0, 45, 15, 30)}
+        self.assertEqual([ids[45], ids[30], ids[15], ids[0]], [item['id'] for item in self.read_incidents()[0]['resolved']])
+
+    def test_only_the_newest_fifty_resolved_incidents_are_listed(self):
+        ids = []
+        for number in range(53):
+            stamp = f'2026-12-{1 + number // 24:02d}T{number % 24:02d}:00:00Z'
+            ids.append(self.put_incident(number + 1, resolved={'resolved_at': stamp}))
+        listed = [item['id'] for item in self.read_incidents()[0]['resolved']]
+        self.assertEqual(50, len(listed))
+        self.assertEqual(ids[:2:-1], listed)
+
+    def test_the_cap_does_not_hide_open_incidents(self):
+        for number in range(52):
+            self.put_incident(number + 1, resolved={})
+        open_id = self.put_incident(100)
+        incidents, _ = self.read_incidents()
+        self.assertEqual(([open_id], 50), ([item['id'] for item in incidents['open']], len(incidents['resolved'])))
+
+    def test_invalid_opened_records_are_skipped_with_one_fixed_warning(self):
+        invalid = {'wrong id': {'id': incident_uuid(99)}, 'wrong type': {'type': 'incident_resolved'},
+                   'missing slot': {'first_seen': None}, 'misaligned slot': {'anomaly_since': '2026-12-01T10:07:00Z'},
+                   'non-string slot': {'first_seen': 5}, 'evidence not a list': {'evidence': 'sessions/a.json'},
+                   'non-string evidence': {'evidence': ['ok', 7]}, 'non-string detector': {'detector': 3},
+                   'non-string subject': {'subject': None}, 'non-string cause': {'cause': ['x']}}
+        for label, changes in invalid.items():
+            with self.subTest(label):
+                self.root_reset()
+                incident_id = self.put_incident(1, opened=changes)
+                incidents, warnings = self.read_incidents()
+                self.assertEqual({'open': [], 'resolved': []}, incidents)
+                self.assertEqual([f'incidents/{incident_id}/opened.json: invalid incident record'], warnings)
+
+    def test_invalid_resolved_records_are_skipped_and_the_incident_is_not_reported_at_all(self):
+        invalid = {'wrong id': {'id': incident_uuid(99)}, 'wrong type': {'type': 'incident_opened'},
+                   'negative duration': {'duration_minutes': -1}, 'boolean duration': {'duration_minutes': True},
+                   'float duration': {'duration_minutes': 1.5}, 'string duration': {'duration_minutes': '60'},
+                   'missing duration': {'duration_minutes': None}, 'bad last_seen': {'last_seen': '2026-12-01T10:31:00Z'},
+                   'bad resolved_at': {'resolved_at': 'yesterday'}, 'non-string evidence': {'evidence': [None]}}
+        for label, changes in invalid.items():
+            with self.subTest(label):
+                self.root_reset()
+                incident_id = self.put_incident(1, resolved=changes)
+                incidents, warnings = self.read_incidents()
+                self.assertEqual({'open': [], 'resolved': []}, incidents)
+                self.assertEqual([f'incidents/{incident_id}/resolved.json: invalid incident record'], warnings)
+
+    def test_zero_duration_is_accepted(self):
+        self.put_incident(1, resolved={'duration_minutes': 0})
+        self.assertEqual(0, self.read_incidents()[0]['resolved'][0]['duration_minutes'])
+
+    def test_folders_not_named_by_a_canonical_uuid_are_skipped_with_a_fixed_warning(self):
+        upper = incident_uuid(5).upper()
+        for name in ('not-a-uuid', upper, incident_uuid(5).replace('-', '')):
+            self.put(f'incidents/{name}/opened.json', incident_record(name))
+        incidents, warnings = self.read_incidents()
+        self.assertEqual({'open': [], 'resolved': []}, incidents)
+        self.assertEqual(sorted(f'incidents/{name}: not an incident directory' for name in ('not-a-uuid', upper, incident_uuid(5).replace('-', ''))),
+                         sorted(warnings))
+
+    def test_a_symlinked_incident_folder_is_skipped_with_the_fixed_warning(self):
+        real = self.put_incident(1)
+        elsewhere = Path(self.temp.name + '-external')
+        self.addCleanup(lambda: shutil.rmtree(elsewhere, ignore_errors=True))
+        elsewhere.mkdir()
+        link_id = incident_uuid(2)
+        (elsewhere / 'opened.json').write_text(json.dumps(incident_record(link_id)))
+        (self.root / 'incidents' / link_id).symlink_to(elsewhere, target_is_directory=True)
+        incidents, warnings = self.read_incidents()
+        self.assertEqual([real], [item['id'] for item in incidents['open']])
+        self.assertEqual([f'incidents/{link_id}: not an incident directory'], warnings)
+
+    def test_a_file_named_like_an_incident_is_skipped_with_the_fixed_warning(self):
+        name = incident_uuid(3)
+        self.put(f'incidents/{name}', incident_record(name))
+        self.assertEqual(({'open': [], 'resolved': []}, [f'incidents/{name}: not an incident directory']), self.read_incidents())
+
+    def test_resolved_without_opened_warns_and_is_skipped(self):
+        incident_id = self.put_incident(1, opened=False, resolved={})
+        self.assertEqual(({'open': [], 'resolved': []}, [f'incidents/{incident_id}: resolved incident without an opened record']),
+                         self.read_incidents())
+
+    def test_an_unreadable_incidents_folder_warns_without_raw_text(self):
+        (self.root / 'incidents').write_text('not a folder')
+        self.assertEqual(({'open': [], 'resolved': []}, ['incidents: unreadable directory']), self.read_incidents())
+
+    def test_a_symlinked_opened_record_is_skipped_with_a_warning_and_its_text_never_leaks(self):
+        incident_id = incident_uuid(1)
+        outside = Path(self.temp.name + '-secret.json')
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        outside.write_text(json.dumps(incident_record(incident_id, cause='LEAKED-SECRET')))
+        (self.root / 'incidents' / incident_id).mkdir(parents=True)
+        (self.root / 'incidents' / incident_id / 'opened.json').symlink_to(outside)
+        incidents, warnings = self.read_incidents()
+        self.assertEqual({'open': [], 'resolved': []}, incidents)
+        self.assertEqual([f'incidents/{incident_id}/opened.json: symlink/outside data root',
+                          f'incidents/{incident_id}/opened.json: invalid incident record'], warnings)
+        self.assertNotIn('LEAKED-SECRET', json.dumps(warnings))
+
+    def test_an_oversized_opened_record_is_skipped_with_a_warning_without_its_text(self):
+        incident_id = incident_uuid(1)
+        folder = self.root / 'incidents' / incident_id
+        folder.mkdir(parents=True)
+        (folder / 'opened.json').write_text('{"cause": "' + 'BIGTEXT' * 600_000 + '"}')
+        incidents, warnings = self.read_incidents()
+        self.assertEqual({'open': [], 'resolved': []}, incidents)
+        self.assertEqual([f'incidents/{incident_id}/opened.json: exceeds 4 MB limit',
+                          f'incidents/{incident_id}/opened.json: invalid incident record'], warnings)
+        self.assertNotIn('BIGTEXT', json.dumps(warnings))
+
+    def test_wrong_typed_and_malformed_json_records_are_skipped_with_warnings(self):
+        for label, text in (('array', '[1, 2]'), ('string', '"x"'), ('broken', '{'), ('non-finite', '{"duration_minutes": NaN}')):
+            with self.subTest(label):
+                self.root_reset()
+                incident_id = incident_uuid(1)
+                self.put(f'incidents/{incident_id}/placeholder.json', {})
+                (self.root / 'incidents' / incident_id / 'opened.json').write_text(text)
+                incidents, warnings = self.read_incidents()
+                self.assertEqual({'open': [], 'resolved': []}, incidents)
+                self.assertEqual(f'incidents/{incident_id}/opened.json: invalid incident record', warnings[-1])
+
+    def test_one_bad_incident_does_not_hide_the_valid_ones(self):
+        good = self.put_incident(1)
+        self.put_incident(2, opened={'type': 'nope'})
+        incidents, warnings = self.read_incidents()
+        self.assertEqual(([good], 1), ([item['id'] for item in incidents['open']], len(warnings)))
+
+    def test_reading_incidents_leaves_the_mailbox_tree_byte_identical(self):
+        self.put_incident(1)
+        self.put_incident(2, resolved={})
+        (self.root / 'incidents' / '.lock').write_text('')
+        self.put('incidents/bad/opened.json', {})
+        snapshot = lambda: {str(p.relative_to(self.root)): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                            for p in sorted(self.root.rglob('*'))}
+        before = snapshot()
+        self.read_incidents()
+        self.assertEqual(before, snapshot())
+
+    def root_reset(self):
+        shutil.rmtree(self.root / 'incidents', ignore_errors=True)
+
+
+class IncidentIdentityTests(unittest.TestCase):
+    def test_is_canonical_uuid_accepts_only_the_lowercase_hyphenated_form(self):
+        self.assertTrue(server.is_canonical_uuid(incident_uuid(7)))
+        for value in (incident_uuid(7).upper(), incident_uuid(7).replace('-', ''), 'nope', '', None, 7, f'{{{incident_uuid(7)}}}'):
+            with self.subTest(value=value):
+                self.assertFalse(server.is_canonical_uuid(value))
 
 
 class SlotHelperTests(unittest.TestCase):

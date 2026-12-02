@@ -13,6 +13,7 @@ from delivery_process import CLOSED_TASK_STATUSES
 STATIONS = ('investigating', 'implementation', 'review', 'verification')
 STATUS_VALUES = ('working', 'idle', 'waiting', 'blocked')
 REFUSAL_VERDICTS = ('changes_requested', 'returned', 'rejected', 'blocked', 'evidence_accepted_criteria_failed')
+WORKER_INCIDENT_DETECTORS = ('worker_unresponsive', 'worker_blocked')
 HISTORY_SOURCE, DECISION_SOURCE = 0, 1
 MALFORMED_EVENT = 'malformed factory event'
 DUPLICATE_TASK_IDENTITY = 'duplicate task identity'
@@ -44,6 +45,14 @@ def lanes_from_sessions(session_records):
             'session_id': session_id, 'project': project, 'session_name': text(record.get('session_name')),
             'registered_status': text(record.get('status')), 'last_seen_at': text(record.get('last_seen_at')), 'last_status': None}
     return sorted(lanes.values(), key=lambda lane: (lane['project'], lane['session_id']))
+
+
+def with_open_incidents(lanes, open_incidents):
+    """Each lane lists the open worker incidents whose subject is its project/session_id."""
+    def incident_ids(lane):
+        subject = f"{lane['project']}/{lane['session_id']}"
+        return [incident['id'] for incident in open_incidents if incident['detector'] in WORKER_INCIDENT_DETECTORS and incident['subject'] == subject]
+    return [{**lane, 'incidents': incident_ids(lane)} for lane in lanes]
 
 
 def newest_status_reports(messages, session_ids):
@@ -268,14 +277,14 @@ def closed_without_exit(task, keyed):
     return task.get('status') in CLOSED_TASK_STATUSES and not any(is_exit(event) for _key, event in keyed)
 
 
-def build_factory(dashboard, root, read_json, mode):
+def build_factory(dashboard, root, read_json, mode, open_incidents=()):
     """The GET /api/factory payload for a dashboard projection and the mailbox root."""
     warnings = []
     sessions = read_records(root, 'sessions', 0, read_json, warnings)
     messages = [found for box in MESSAGE_BOXES for found in read_records(root, box, 1, read_json, warnings)]
     lanes = lanes_from_sessions(sessions)
     newest = newest_status_reports(messages, {lane['session_id'] for lane in lanes})
-    lanes = with_last_statuses(lanes, newest)
+    lanes = with_open_incidents(with_last_statuses(lanes, newest), open_incidents)
     boxes, keyed_events = [], []
     duplicated = duplicated_task_ids(dashboard['tasks'])
     for task in lane_tasks(dashboard['tasks'], lanes):

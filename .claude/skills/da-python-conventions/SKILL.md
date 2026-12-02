@@ -5,7 +5,7 @@ user-invocable: false
 globs: []
 ---
 
-RULEBOOK: da-python@2026-12-02.1
+RULEBOOK: da-python@2026-12-02.2
 
 # Python production rules
 
@@ -29,6 +29,7 @@ Apply these rules to production code in this repository: root modules `server.py
 - **§K2.9** (P2) In workspace scripts, catch `RuntimeError` together with `OSError` and `ValueError` wherever a path or file failure is mapped to a fixed line or a warning, because `Path.resolve()` raises it for a symbolic link loop on Python before 3.13, which a host may run (K05).
 - **§K2.10** (P2) When a workspace script keeps the identity of a lock holder inside the lock file, empty that content when the holder ends and before a new holder is announced, and act on it only while the lock is held and two consecutive reads agree (K06).
 - **§K2.11** (P2) In workspace scripts, narrow each value read from a mailbox record to its expected type before hashing, comparing, concatenating or converting it, and treat a failing value as malformed (fixed line, denial or no action on that record), so one record never crashes a command (K08).
+- **§K2.12** (P2) Name a mailbox record that any reader samples as the newest N by file name with a zero-padded UTC slot or timestamp, never a UUID, and keep the UUID in its id field, so name order equals time order (K10).
 
 ## §K3. HTTP behavior
 - **§K3.1 (P1)** Keep the security headers on every response (`Content-Security-Policy` without inline script, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`) and serve only the allow-listed static files.

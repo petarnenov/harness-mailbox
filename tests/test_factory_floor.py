@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import server
-from factory_floor import build_factory
+from factory_floor import build_factory, with_open_incidents
 
 try:
     import factory_fixture as fixture
@@ -58,7 +58,7 @@ class LaneTests(FactoryCase):
         lanes = self.payload()['lanes']
         self.assertEqual([(ALPHA, 'proj-alpha'), (BETA, 'proj-beta')], [(lane['session_id'], lane['project']) for lane in lanes])
         self.assertEqual({'session_id': ALPHA, 'project': 'proj-alpha', 'session_name': 'alpha-worker', 'registered_status': 'active',
-                          'last_seen_at': stamp(200), 'last_status': None}, lanes[0])
+                          'last_seen_at': stamp(200), 'last_status': None, 'incidents': []}, lanes[0])
 
     def test_orchestrator_records_and_records_without_session_id_or_project_give_no_lane(self):
         records = {'no-id': {'role': 'worker', 'project': 'proj-alpha'},
@@ -89,7 +89,7 @@ class LaneTests(FactoryCase):
         self.put('sessions/odd.json', {'session_id': 'sess-odd', 'project': 'proj-alpha', 'role': 'worker', 'session_name': 5,
                                        'status': ['active'], 'last_seen_at': 1.5})
         self.assertEqual({'session_id': 'sess-odd', 'project': 'proj-alpha', 'session_name': None, 'registered_status': None,
-                          'last_seen_at': None, 'last_status': None}, self.lane('sess-odd'))
+                          'last_seen_at': None, 'last_status': None, 'incidents': []}, self.lane('sess-odd'))
 
     def test_stations_are_the_four_delivery_stages_in_order(self):
         self.assertEqual(['investigating', 'implementation', 'review', 'verification'], self.payload()['stations'])
@@ -138,6 +138,48 @@ class LaneTests(FactoryCase):
                 self.put(f'deliveries/{task_id}.json', {'delivery_stage': 'investigating', 'history': fixture.history(('investigating', 1))})
                 payload = self.payload()
                 self.assertEqual(([], []), (payload['boxes'], payload['warnings']))
+
+
+
+def open_incident(incident_id, detector, subject):
+    return {'id': incident_id, 'detector': detector, 'subject': subject}
+
+
+class LaneIncidentTests(FactoryCase):
+    ALPHA_SUBJECT = f'proj-alpha/{ALPHA}'
+
+    def payload_with(self, open_incidents):
+        return build_factory(server.build_dashboard(self.root), self.root, server.read_json, 'live', open_incidents)
+
+    def lane_incidents(self, open_incidents):
+        return {lane['session_id']: lane['incidents'] for lane in self.payload_with(open_incidents)['lanes']}
+
+    def test_build_factory_without_open_incidents_gives_every_lane_an_empty_list(self):
+        self.assertEqual({ALPHA: [], BETA: []}, {lane['session_id']: lane['incidents'] for lane in self.payload()['lanes']})
+
+    def test_worker_incidents_with_the_exact_subject_are_listed_in_the_given_order(self):
+        incidents = [open_incident('i-1', 'worker_unresponsive', self.ALPHA_SUBJECT), open_incident('i-2', 'worker_blocked', self.ALPHA_SUBJECT),
+                     open_incident('i-3', 'worker_blocked', f'proj-beta/{BETA}')]
+        self.assertEqual({ALPHA: ['i-1', 'i-2'], BETA: ['i-3']}, self.lane_incidents(incidents))
+
+    def test_near_miss_subjects_and_other_detectors_are_excluded(self):
+        subjects = [f'proj-alpha/{ALPHA} ', f'proj-beta/{ALPHA}', f'proj-alpha/{ALPHA}x', ALPHA, f'{ALPHA}/proj-alpha', f'PROJ-ALPHA/{ALPHA}']
+        incidents = [open_incident(f'near-{number}', 'worker_blocked', subject) for number, subject in enumerate(subjects)]
+        incidents += [open_incident(f'other-{detector}', detector, self.ALPHA_SUBJECT)
+                      for detector in ('task_orphaned', 'dispatch_refused', 'status_runner_stale', 'dashboard_unreachable')]
+        self.assertEqual({ALPHA: [], BETA: []}, self.lane_incidents(incidents))
+
+    def test_with_open_incidents_keeps_the_lane_fields_and_does_not_change_its_input(self):
+        lanes = [{'session_id': 's', 'project': 'p', 'last_status': None}]
+        result = with_open_incidents(lanes, [open_incident('i-1', 'worker_unresponsive', 'p/s')])
+        self.assertEqual([{'session_id': 's', 'project': 'p', 'last_status': None, 'incidents': ['i-1']}], result)
+        self.assertEqual([{'session_id': 's', 'project': 'p', 'last_status': None}], lanes)
+
+    def test_incidents_do_not_change_boxes_or_events(self):
+        self.full_mailbox()
+        plain = self.payload()
+        marked = self.payload_with([open_incident('i-1', 'worker_unresponsive', self.ALPHA_SUBJECT)])
+        self.assertEqual((plain['boxes'], plain['events'], plain['warnings']), (marked['boxes'], marked['events'], marked['warnings']))
 
 
 class ClosedTaskTests(FactoryCase):

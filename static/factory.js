@@ -15,6 +15,7 @@ const factoryTexts = {
   dataFailed: 'Factory data could not be loaded.',
   libraryFailed: 'Factory animation could not be loaded.',
   notRecorded: 'not recorded',
+  openIncident: 'Open incident',
   pausedPrefix: 'Paused · ',
   currentState: 'Current state',
   replay: 'Replay',
@@ -80,7 +81,8 @@ function factoryLane(item) {
   const sessionId = factoryText(item.session_id);
   const project = factoryText(item.project);
   if (!sessionId || !project) return null;
-  return { sessionId, project, name: factoryText(item.session_name) || sessionId, lastStatus: factoryLastStatus(item.last_status) };
+  return { sessionId, project, name: factoryText(item.session_name) || sessionId, lastStatus: factoryLastStatus(item.last_status),
+    hasIncident: Array.isArray(item.incidents) && item.incidents.length > 0 };
 }
 
 function factoryBox(item, laneIds) {
@@ -216,7 +218,7 @@ function factoryLaneActivity(lane, replayId) {
 }
 
 function factorySceneKey(plan, replayId, stepCount) {
-  const lanes = plan.lanes.map(lane => [lane.sessionId, lane.project, factoryLaneActivity(lane, replayId)]);
+  const lanes = plan.lanes.map(lane => [lane.sessionId, lane.project, factoryLaneActivity(lane, replayId), lane.hasIncident]);
   const boxes = plan.boxes.map(box => [box.taskId, box.laneId, !replayId && box.blockResolved]);
   return JSON.stringify([lanes, boxes, plan.steps.slice(0, stepCount)]);
 }
@@ -258,7 +260,8 @@ function factoryBoxTooltip(box, stage) {
 
 function factoryRobotTooltip(lane) {
   const last = lane.lastStatus ? lane.lastStatus.status + ' (' + lane.lastStatus.at + ')' : factoryTexts.notRecorded;
-  return 'Session: ' + lane.name + '\nProject: ' + lane.project + '\nLast status: ' + last;
+  const incident = lane.hasIncident ? '\n' + factoryTexts.openIncident : '';
+  return 'Session: ' + lane.name + '\nProject: ' + lane.project + '\nLast status: ' + last + incident;
 }
 
 function factoryTooltipPosition(clientX, clientY, tipWidth, tipHeight, viewWidth, viewHeight) {
@@ -465,7 +468,8 @@ function factoryBuildLane(root, lane, laneLayout, layout, palette) {
   const graphics = factoryGraphicsIn(root);
   factoryDrawBelt(graphics, laneLayout.belt, palette);
   laneLayout.stations.forEach(point => factoryDrawPad(graphics, point, 30 * layout.scale, palette));
-  const label = factoryLabelAt(root, lane.project, laneLayout.belt.x1, laneLayout.label.y, layout.font, palette.text);
+  const title = (lane.hasIncident ? '⚠ ' : '') + lane.project;
+  const label = factoryLabelAt(root, title, laneLayout.belt.x1, laneLayout.label.y, layout.font, lane.hasIncident ? palette.rage : palette.text);
   label.anchor.set(0, 0.5);
   const robots = laneLayout.stations.map((point, role) => factoryStationRobot(root, point, layout, role, palette));
   const inspectors = {};

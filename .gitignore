@@ -44,6 +44,9 @@ htmlcov/
 /next-work/
 /.team-runtime-backups/
 /.status-round-runner.lock
+/watch-runs/
+/incidents/
+/.watch-factory.lock
 
 # The workspace template holds no gate records
 /workspace/dispatch-gates/

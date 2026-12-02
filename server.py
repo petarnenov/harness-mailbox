@@ -4,6 +4,7 @@ import math
 import os
 import re
 import sys
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -301,6 +302,10 @@ SLOT_FORMAT = '%Y-%m-%dT%H:%M:00Z'
 SLOT_LENGTH = timedelta(minutes=15)
 FRESH_TICK_WINDOW = timedelta(minutes=30)
 TICK_FILE_LIMIT = MISSED_ROUNDS_CAP + 1
+RESOLVED_INCIDENT_LIMIT = 50
+INCIDENT_LOCK_NAME = '.lock'
+INCIDENT_SLOT_FIELDS = ('first_seen', 'anomaly_since')
+RESOLVED_SLOT_FIELDS = ('last_seen', 'resolved_at')
 
 
 def utc_now():
@@ -320,6 +325,35 @@ def parse_slot(text):
     except ValueError:
         return None
     return moment if moment == floor_to_slot(moment) else None
+
+
+def is_canonical_uuid(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def incident_item(record, incident_id, record_type, slot_fields):
+    """The validated fields of an incident record, or None when it is malformed."""
+    if not isinstance(record, dict) or record.get('id') != incident_id or record.get('type') != record_type:
+        return None
+    if any(parse_slot(record.get(name)) is None for name in slot_fields):
+        return None
+    evidence = record.get('evidence')
+    if not isinstance(evidence, list) or not all(isinstance(path, str) for path in evidence):
+        return None
+    if not all(isinstance(record.get(name), str) for name in ('detector', 'subject', 'cause')):
+        return None
+    item = {name: record[name] for name in ('id', 'detector', 'subject', 'cause', 'evidence', *slot_fields)}
+    if record_type == 'incident_resolved':
+        minutes = record.get('duration_minutes')
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 0:
+            return None
+        item['duration_minutes'] = minutes
+    return item
 
 
 def is_bare_file_stem(value):
@@ -426,7 +460,46 @@ class OrphanRiskReader:
         status_runner = heartbeat(self.tick_index())
         return {'status_runner': status_runner, 'watcher': heartbeat(self.watcher_slots()),
                 'unresponsive_workers': self.unresponsive_workers() if status_runner['state'] == 'fresh' else [],
-                'orphaned_tasks': orphaned_task_entries(tasks)}
+                'orphaned_tasks': orphaned_task_entries(tasks), 'incidents': self.incidents()}
+
+    def incidents(self):
+        """Open and recently resolved incidents read from incidents/<uuid>/opened.json and resolved.json."""
+        folder = self.root / 'incidents'
+        if not os.path.lexists(folder):
+            return {'open': [], 'resolved': []}
+        try:
+            directories = sorted(path for path in folder.iterdir() if path.name != INCIDENT_LOCK_NAME)
+        except OSError:
+            self.warnings.append(f'{record_label(self.root, folder)}: unreadable directory')
+            return {'open': [], 'resolved': []}
+        found = [item for item in map(self.incident_in, directories) if item]
+        opened = sorted((item for kind, item in found if kind == 'open'), key=lambda item: (item['first_seen'], item['id']), reverse=True)
+        resolved = sorted((item for kind, item in found if kind == 'resolved'), key=lambda item: (item['resolved_at'], item['id']), reverse=True)
+        return {'open': opened, 'resolved': resolved[:RESOLVED_INCIDENT_LIMIT]}
+
+    def incident_in(self, directory):
+        """('open' | 'resolved', item) for one incident directory, or None with a warning when it is unusable."""
+        label = record_label(self.root, directory)
+        if not is_canonical_uuid(directory.name) or directory.is_symlink() or not directory.is_dir():
+            self.warnings.append(f'{label}: not an incident directory')
+            return None
+        opened_path, resolved_path = directory / 'opened.json', directory / 'resolved.json'
+        if not os.path.lexists(opened_path):
+            if os.path.lexists(resolved_path):
+                self.warnings.append(f'{label}: resolved incident without an opened record')
+            return None
+        opened = incident_item(read_json(self.root, opened_path, self.warnings), directory.name, 'incident_opened', INCIDENT_SLOT_FIELDS)
+        if opened is None:
+            self.warnings.append(f'{record_label(self.root, opened_path)}: invalid incident record')
+            return None
+        if not os.path.lexists(resolved_path):
+            return 'open', opened
+        resolved = incident_item(read_json(self.root, resolved_path, self.warnings), directory.name, 'incident_resolved',
+                                 (*INCIDENT_SLOT_FIELDS, *RESOLVED_SLOT_FIELDS))
+        if resolved is None:
+            self.warnings.append(f'{record_label(self.root, resolved_path)}: invalid incident record')
+            return None
+        return 'resolved', resolved
 
     def watcher_slots(self):
         slots = (parse_slot(record.get('slot')) for _, record in self.json_paths_and_records('watch-runs', TICK_FILE_LIMIT)
@@ -805,7 +878,8 @@ def context_for(root, node_id):
 def factory_for(root, mode):
     """The factory animation projection of the mailbox at root."""
     from factory_floor import build_factory  # lazy: dispatch_gate imports server and must not load it
-    return build_factory(build_dashboard(root, mode=mode), root, read_json, mode)
+    dashboard = build_dashboard(root, mode=mode)
+    return build_factory(dashboard, root, read_json, mode, dashboard['factory_health']['incidents']['open'])
 
 
 def mode_root(mode):

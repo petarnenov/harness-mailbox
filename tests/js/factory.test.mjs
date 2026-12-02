@@ -164,8 +164,8 @@ test('plan keeps valid items and drops malformed items, duplicates and steps tha
   const plan = page.call('factoryPlan', payload);
 
   assert.deepEqual(plan.lanes.map(item => item.sessionId), ['s1', 's2']);
-  assert.deepEqual(plan.lanes[0], { sessionId: 's1', project: 'alpha', name: 'Ada', lastStatus: WORKING });
-  assert.deepEqual(plan.lanes[1], { sessionId: 's2', project: 'beta', name: 's2', lastStatus: null });
+  assert.deepEqual(plan.lanes[0], { sessionId: 's1', project: 'alpha', name: 'Ada', lastStatus: WORKING, hasIncident: false });
+  assert.deepEqual(plan.lanes[1], { sessionId: 's2', project: 'beta', name: 's2', lastStatus: null, hasIncident: false });
   assert.deepEqual(plan.boxes.map(item => item.taskId), ['t1', 't2', 't3', 't4']);
   assert.deepEqual(plan.steps.map(step => step.id), valid.events.map(step => step.id));
   assert.deepEqual(plan.stations, ['investigating', 'implementation', 'review', 'verification']);
@@ -1830,4 +1830,74 @@ test('a replay shows the work animation whatever the lane reports', async t => {
       }
     });
   }
+});
+
+
+// ---- open incident marker on a lane ----
+
+const OPEN_INCIDENT_TEXT = 'Open incident';
+const HOSTILE_INCIDENT_ID = '<img src=x onerror=alert(9)>Traceback /srv/secret/path';
+
+function incidentLane(sessionId, project, name, incidents) {
+  return { ...lane(sessionId, project, name, null), incidents };
+}
+
+function incidentPayload(...incidentLists) {
+  const lanes = incidentLists.map((incidents, index) => incidentLane('s' + (index + 1), 'proj' + (index + 1), 'Ada' + (index + 1), incidents));
+  return payloadOf(lanes, [], []);
+}
+
+test('a lane has an incident only when its incidents field is a non-empty list', () => {
+  const page = newFactory();
+  const cases = [[['i-1'], true], [['i-1', 'i-2'], true], [[], false], [undefined, false], [null, false], ['i-1', false], [{ length: 1 }, false], [7, false]];
+  for (const [incidents, expected] of cases) {
+    const plan = page.call('factoryPlan', incidentPayload(incidents));
+    assert.equal(plan.lanes[0].hasIncident, expected, JSON.stringify(incidents));
+  }
+});
+
+test('the robot tooltip adds the fixed open incident line only for a lane with an incident', () => {
+  const page = newFactory();
+  const [marked, clean] = page.call('factoryPlan', incidentPayload(['i-1'], [])).lanes;
+  assert.equal(page.call('factoryRobotTooltip', marked), 'Session: Ada1\nProject: proj1\nLast status: not recorded\n' + OPEN_INCIDENT_TEXT);
+  assert.equal(page.call('factoryRobotTooltip', clean).includes(OPEN_INCIDENT_TEXT), false);
+  assert.equal(page.call('factoryRobotTooltip', clean).split('\n').length, 3);
+});
+
+test('the scene key changes when a lane gains or loses an open incident', () => {
+  const page = newFactory();
+  const keyOf = incidents => page.call('factorySceneKey', page.call('factoryPlan', incidentPayload(incidents)), '', 0);
+  assert.notEqual(keyOf(['i-1']), keyOf([]));
+  assert.equal(keyOf(['i-1']), keyOf(['i-2', 'i-3']), 'the key records the marker, not the incident ids');
+  assert.equal(keyOf([]), keyOf(undefined));
+});
+
+test('a lane with an open incident is drawn with the warning marker and the others without it', async () => {
+  const page = newFactory();
+  await openFactory(page, incidentPayload(['i-1'], []));
+  const labels = page.pixi.texts.filter(text => !text.destroyed).map(text => text.text);
+  assert.ok(labels.includes('⚠ proj1'));
+  assert.ok(labels.includes('proj2'));
+  assert.equal(labels.some(text => text.includes('⚠ proj2')), false);
+});
+
+test('the marker appears and disappears with a refresh that changes the incidents', async () => {
+  const page = newFactory();
+  await openFactory(page, incidentPayload([]));
+  const liveLabels = () => page.pixi.texts.filter(text => !text.destroyed).map(text => text.text);
+  assert.equal(liveLabels().includes('⚠ proj1'), false);
+  await refreshWith(page, incidentPayload(['i-1']));
+  assert.ok(liveLabels().includes('⚠ proj1'));
+  await refreshWith(page, incidentPayload([]));
+  assert.equal(liveLabels().includes('⚠ proj1'), false);
+});
+
+test('incident ids never reach the scene or the tooltip text', async () => {
+  const page = newFactory();
+  const current = await openFactory(page, incidentPayload([HOSTILE_INCIDENT_ID]));
+  const tooltip = page.element('factory-tooltip');
+  current.scene.lanes[0].robots[0].emit('pointerover', { clientX: 10, clientY: 10 });
+  assert.ok(tooltip.textContent.endsWith('\n' + OPEN_INCIDENT_TEXT));
+  const texts = [...page.elementTexts(), ...page.pixi.texts.map(text => text.text)].join('\n');
+  assert.deepEqual(['<img', 'Traceback', '/srv/secret'].filter(fragment => texts.includes(fragment)), []);
 });
