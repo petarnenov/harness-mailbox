@@ -35,6 +35,7 @@ namespace Factory.Choreography
         bool refreshWhileHidden;
         bool secretaryRequested;
         bool kickRequested;
+        bool buttonScene;
 
         bool Running => shown && bridge != null && !bridge.Paused;
 
@@ -107,14 +108,17 @@ namespace Factory.Choreography
             }
             float delta = StepTiming.ChoreoDelta(deltaSeconds, bridge.Speed, Running);
             scene.Tick(delta, cameraRig != null ? cameraRig.Yaw : 0f);
+            PlayRequestedScenes();
             SendBossToUnresponsiveWorkers(deltaSeconds);
             SendSecretaryToTheBoss(deltaSeconds);
-            PlayRequestedScenes();
         }
 
-        bool SceneBusy => scene.Boss.Busy || scene.Visit.Busy || scene.Player.Busy;
+        bool ButtonSceneRuns => buttonScene && (scene.Boss.Busy || scene.Visit.Busy);
 
-        /// <summary>The page's buttons: each request waits until the floor is free, then the kick goes before the visit.</summary>
+        /// <summary>
+        /// The page's buttons: a request calls off an automatic tour or visit and starts at once, the kick before the
+        /// visit; it waits only for a delivery step or for a scene an earlier click started.
+        /// </summary>
         void PlayRequestedScenes()
         {
             if (scene.Replaying)
@@ -122,16 +126,20 @@ namespace Factory.Choreography
                 DropRequests();
                 return;
             }
-            if (!Running || SceneBusy)
+            buttonScene = ButtonSceneRuns;
+            if (!Running || scene.Player.Busy || buttonScene || !(kickRequested || secretaryRequested))
             {
                 return;
             }
+            scene.Boss.Cancel();
+            scene.Visit.Cancel();
+            buttonScene = true;
             if (kickRequested)
             {
                 kickRequested = false;
                 scene.Boss.Start(new[] { KickedLaneIndex() });
             }
-            else if (secretaryRequested)
+            else
             {
                 secretaryRequested = false;
                 scene.Visit.Start();
@@ -153,6 +161,7 @@ namespace Factory.Choreography
         {
             secretaryRequested = false;
             kickRequested = false;
+            buttonScene = false;
         }
 
         void OnSecretaryRequested()

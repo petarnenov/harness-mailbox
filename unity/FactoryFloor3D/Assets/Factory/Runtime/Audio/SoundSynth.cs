@@ -14,6 +14,8 @@ namespace Factory.Audio
         public const float Bpm = 100f;
         public const int Bars = 8;
         public const float EdgeFadeSeconds = 0.01f;
+        /// <summary>The sliding door hisses at half the loudness of the other effects.</summary>
+        public const float DoorLoudness = 0.5f;
 
         const float TwoPi = 2f * (float)Math.PI;
         const int Seed = 1717;
@@ -40,7 +42,7 @@ namespace Factory.Audio
                 case SoundCue.CarArrive: return Finish(Engine(70f, 110f, true));
                 case SoundCue.CarLeave: return Finish(Engine(110f, 70f, false));
                 case SoundCue.Cheer: return Finish(Arpeggio());
-                case SoundCue.Door: return Finish(Swish());
+                case SoundCue.Door: return Scaled(Finish(Swish()), DoorLoudness);
                 case SoundCue.Kick: return Finish(Thud());
                 case SoundCue.Yelp: return Finish(Ouch());
                 default: return Finish(Squirt());
@@ -260,6 +262,15 @@ namespace Factory.Audio
         {
             FadeEdges(samples);
             Normalize(samples);
+            return samples;
+        }
+
+        static float[] Scaled(float[] samples, float gain)
+        {
+            for (int index = 0; index < samples.Length; index++)
+            {
+                samples[index] *= gain;
+            }
             return samples;
         }
 

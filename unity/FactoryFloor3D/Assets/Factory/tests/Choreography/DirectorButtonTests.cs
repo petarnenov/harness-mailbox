@@ -1,11 +1,12 @@
 using System.Collections.Generic;
 using Factory.Choreography;
 using Factory.Robots;
+using System.Linq;
 using NUnit.Framework;
 
 namespace Factory.Tests.Choreography
 {
-    /// <summary>The page's buttons call the secretary and send the boss to kick a worker; a busy floor makes them wait.</summary>
+    /// <summary>The page's buttons call the secretary and send the boss to kick a worker at once, calling off an automatic tour or visit; a button scene or a step makes them wait.</summary>
     public sealed class DirectorButtonTests
     {
         const float FrameSeconds = 0.05f;
@@ -142,8 +143,107 @@ namespace Factory.Tests.Choreography
             Assert.IsFalse(calmKicked);
         }
 
+        static string ThreeUnresponsiveLanes => Lane("s1", "true") + "," + Lane("s2", "true") + "," + Lane("s3", "true");
+
         [Test]
-        public void AClickWhileTheFloorIsBusyWaitsAndPlaysOnceWhenItIsFree()
+        public void CallSecretaryActsAtOnceDuringAnAutomaticTour()
+        {
+            Start(Payload(ThreeUnresponsiveLanes));
+            Frame();
+            Assert.IsTrue(FramesUntil(() => Boss.IsMoving, 5f), "the automatic tour is under way");
+
+            harness.Bridge.CallSecretary(string.Empty);
+            Frame();
+
+            Assert.IsTrue(Visit.Busy, "she comes in the click's frame");
+            Assert.IsTrue(Visit.Present);
+            Assert.IsFalse(harness.Scene.Boss.Busy, "the automatic tour is called off");
+            Assert.Less(UnityEngine.Vector3.Distance(Boss.Home, Boss.Root.position), 1e-3f, "the owner is back in its chair");
+        }
+
+        [Test]
+        public void KickAWorkerActsAtOnceDuringAnAutomaticTour()
+        {
+            Start(Payload(ThreeUnresponsiveLanes));
+            var counts = new List<int>();
+            harness.Director.PickLane = count =>
+            {
+                counts.Add(count);
+                return 2;
+            };
+            Frame();
+            Assert.IsTrue(FramesUntil(() => Boss.IsMoving, 5f), "the automatic tour is under way");
+
+            harness.Bridge.KickWorker(string.Empty);
+            Frame();
+
+            CollectionAssert.AreEqual(new[] { 3 }, counts, "the worker is picked in the click's frame among the unresponsive lanes");
+            Assert.IsTrue(harness.Scene.Boss.Busy);
+            Assert.Less(UnityEngine.Vector3.Distance(Boss.Home, Boss.Root.position), 1e-3f, "the automatic tour is called off: the owner starts again from its chair");
+            RobotActor picked = harness.Scene.Cast.Lanes[2].Lead(0);
+            RobotActor[] others = { harness.Scene.Cast.Lanes[0].Lead(0), harness.Scene.Cast.Lanes[1].Lead(0) };
+            bool otherKicked = false;
+            bool pickedKicked = false;
+            bool tourEnded = FramesUntil(() =>
+            {
+                otherKicked |= others.Any(robot => robot.PoseKey == BossPatrol.KickedKey);
+                pickedKicked |= picked.PoseKey == BossPatrol.KickedKey;
+                return !harness.Scene.Boss.Busy;
+            }, 60f);
+            Assert.IsTrue(tourEnded);
+            Assert.IsTrue(pickedKicked, "the button's worker is kicked");
+            Assert.IsFalse(otherKicked, "only the button's worker is kicked on this tour");
+        }
+
+        [Test]
+        public void LanesWhoseAutomaticKickWasCalledOffWaitForTheirNextInterval()
+        {
+            Start(Payload(ThreeUnresponsiveLanes));
+            harness.Director.PickLane = count => 0;
+            float elapsed = 0f;
+            System.Func<System.Func<bool>, bool> timedUntil = condition =>
+            {
+                for (float budget = 0f; budget < 2f * BossKickSchedule.IntervalSeconds; budget += FrameSeconds)
+                {
+                    Frame();
+                    elapsed += FrameSeconds;
+                    if (condition())
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            Assert.IsTrue(timedUntil(() => Boss.IsMoving), "the automatic tour starts");
+            float automaticStart = elapsed - FrameSeconds;
+
+            harness.Bridge.KickWorker(string.Empty);
+            Assert.IsTrue(timedUntil(() => !harness.Scene.Boss.Busy), "the button's tour ends");
+            Assert.Less(elapsed, BossKickSchedule.IntervalSeconds - 5f);
+
+            Assert.IsTrue(timedUntil(() => harness.Scene.Boss.Busy), "the called-off lanes come up again");
+            Assert.AreEqual(automaticStart + BossKickSchedule.IntervalSeconds, elapsed, 1f, "a minute after the first automatic tour, not right after the button's");
+        }
+
+        [Test]
+        public void KickAWorkerCallsOffARandomVisitAtOnce()
+        {
+            Start(Payload(TwoCalmLanes));
+            harness.Director.VisitSchedule = new SecretarySchedule(() => 0f);
+            harness.Director.VisitSchedule.Advance(SecretarySchedule.MaxSeconds);
+            harness.Director.PickLane = count => 0;
+            Frame();
+            Assert.IsTrue(Visit.Busy, "a random visit runs");
+
+            harness.Bridge.KickWorker(string.Empty);
+            Frame();
+
+            Assert.IsFalse(Visit.Present, "she is sent away");
+            Assert.IsTrue(harness.Scene.Boss.Busy, "the kick starts at once");
+        }
+
+        [Test]
+        public void AClickDuringAButtonSceneWaitsForIt()
         {
             Start(Payload(TwoCalmLanes));
             harness.Director.PickLane = count => 0;
@@ -154,7 +254,7 @@ namespace Factory.Tests.Choreography
             harness.Bridge.KickWorker(string.Empty);
             Frames(1f);
 
-            Assert.IsTrue(Visit.Busy);
+            Assert.IsTrue(Visit.Busy, "the button's visit is not interrupted");
             Assert.IsFalse(harness.Scene.Boss.Busy, "the kick waits for the visit");
             Assert.IsTrue(FramesUntil(() => harness.Scene.Boss.Busy, 60f), "and starts once she is gone");
             Assert.IsTrue(FramesUntil(() => !harness.Scene.Boss.Busy, 60f));
@@ -163,9 +263,50 @@ namespace Factory.Tests.Choreography
         }
 
         [Test]
+        public void BothButtonsPendingPlayTheKickThenTheVisit()
+        {
+            Start(Payload(TwoCalmLanes));
+            harness.Director.PickLane = count => 0;
+            harness.Bridge.Pause("1");
+            harness.Bridge.CallSecretary(string.Empty);
+            harness.Bridge.KickWorker(string.Empty);
+
+            harness.Bridge.Pause("0");
+            Frame();
+            Assert.IsTrue(harness.Scene.Boss.Busy, "the kick first");
+            Assert.IsFalse(Visit.Busy);
+            Assert.IsTrue(FramesUntil(() => Visit.Busy, 60f), "then the visit");
+            Assert.IsFalse(harness.Scene.Boss.Busy, "after the kick tour has ended");
+        }
+
+        [Test]
+        public void APendingKickKeepsTheAutomaticTourAwayAfterAStep()
+        {
+            string lanes = Lane("s1", "true") + "," + Lane("s2", "false");
+            Start(Payload(lanes));
+            harness.Director.VisitSchedule = new SecretarySchedule(() => 1f);
+            var counts = new List<int>();
+            harness.Director.PickLane = count =>
+            {
+                counts.Add(count);
+                return 0;
+            };
+            harness.Adopt(Payload(lanes, TestData.EventJson("e3", "t1", "move", "review")));
+            Assert.IsTrue(harness.PlayerBusy);
+
+            harness.Bridge.KickWorker(string.Empty);
+            Frame();
+            Assert.IsFalse(harness.Scene.Boss.Busy, "the step goes first");
+
+            Assert.IsTrue(FramesUntil(() => harness.Scene.Boss.Busy, 30f), "the tour starts after the step");
+            CollectionAssert.AreEqual(new[] { 1 }, counts, "it is the button's one-lane tour, not the automatic one");
+        }
+
+        [Test]
         public void AClickWaitsForTheStepThatPlays()
         {
             Start(Payload(TwoCalmLanes));
+            harness.Director.VisitSchedule = new SecretarySchedule(() => 1f);
             harness.Adopt(Payload(TwoCalmLanes, TestData.EventJson("e3", "t1", "move", "review")));
             Assert.IsTrue(harness.PlayerBusy);
 

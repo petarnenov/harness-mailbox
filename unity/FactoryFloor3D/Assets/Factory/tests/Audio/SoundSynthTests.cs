@@ -24,10 +24,18 @@ namespace Factory.Tests.Audio
                 float seconds = samples.Length / (float)SoundSynth.SampleRate;
 
                 Assert.That(seconds, Is.InRange(0.1f, 1.5f), cue + " is short");
-                Assert.AreEqual(SoundSynth.Peak, Loudest(samples), 1e-3f, cue + " is normalised");
+                float peak = cue == SoundCue.Door ? SoundSynth.Peak * SoundSynth.DoorLoudness : SoundSynth.Peak;
+                Assert.AreEqual(peak, Loudest(samples), 1e-3f, cue + " is normalised");
                 Assert.Less(Math.Abs(samples[0]), EdgeLimit, cue + " starts without a click");
                 Assert.Less(Math.Abs(samples[samples.Length - 1]), EdgeLimit, cue + " ends without a click");
             }
+        }
+
+        [Test]
+        public void TheDoorIsHalfAsLoudAsTheOtherEffects()
+        {
+            Assert.AreEqual(0.5f, SoundSynth.DoorLoudness);
+            Assert.AreEqual(Loudest(SoundSynth.Effect(SoundCue.Kick)) / 2f, Loudest(SoundSynth.Effect(SoundCue.Door)), 1e-3f);
         }
 
         [Test]
