@@ -2,6 +2,7 @@
 // da.loop pre-flight: are the project agents, rulebooks and toolchain a run needs present and current?
 //
 // Usage (from anywhere inside the checkout): node <skill-dir>/scripts/preflight.mjs [--module all|backend|frontend|orchestrator|infra] [--host claude|codex|copilot|all]
+//        node <skill-dir>/scripts/preflight.mjs --hooks  (only the host x gate wiring matrix; first line HOOKS=OK|MISSING)
 // First output line: PREFLIGHT=OK|MISSING|STALE module=<m>; then one line per problem.
 // Exit 0 = OK, 1 = something missing or stale. Node >= 18, no dependencies.
 //
@@ -11,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { formatHookMatrix, hookMatrix } from './hook-matrix.mjs';
 import { closingGaps, requiresAdrReview } from './run-close-hook.mjs';
 
 const AGENTS = ['da-python-writer', 'da-python-test-writer', 'da-python-reviewer', 'da-lesson-reviewer'];
@@ -21,12 +23,13 @@ const LOOP_FILES = ['da.loop/SKILL.md', 'da.loop/lessons.md', 'da.loop/reference
     'da.sync/SKILL.md', 'da.sync/scripts/sync-da.mjs', 'da.sync/scripts/sync-da.test.mjs',
     'da.sync/assets/lessons.template.md'];
 const HOOK_FILES = ['.claude/hooks/path-guard.py', '.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs',
-    '.claude/skills/da.loop/scripts/run-close-hook.mjs', '.claude/skills/da.loop/scripts/adr-gate-hook.mjs'];
+    '.claude/skills/da.loop/scripts/run-close-hook.mjs', '.claude/skills/da.loop/scripts/adr-gate-hook.mjs',
+    '.claude/skills/da.loop/scripts/hook-matrix.mjs'];
 const RENDERER = '.claude/skills/da.loop/scripts/render-agents.mjs';
 const LEARN = '.claude/skills/da.loop/scripts/learn.mjs';
 const LOOP_TESTS = ['.claude/skills/da.loop/scripts/learn.test.mjs', '.claude/skills/da.loop/scripts/run-close-hook.test.mjs',
     '.claude/skills/da.loop/scripts/adr-gate-hook.test.mjs', '.claude/skills/da.loop/scripts/g1-spec-review-hook.test.mjs',
-    '.claude/skills/da.loop/scripts/hook-wiring.test.mjs'];
+    '.claude/skills/da.loop/scripts/hook-wiring.test.mjs', '.claude/skills/da.loop/scripts/hook-matrix.test.mjs'];
 const LEDGER = '.claude/skills/da.loop/lessons.md';
 const RUN_LOGS = '.claude/goal-runs';
 // Runs started from this loop version on carry the closing contract (`## Report`, retro, ledger row); older
@@ -222,7 +225,11 @@ function checkHosts(root, host, report) {
 
 function main() {
     const { values: args } = parseArgs({
-        options: { module: { type: 'string', default: 'all' }, host: { type: 'string', default: 'claude' } },
+        options: {
+            module: { type: 'string', default: 'all' },
+            host: { type: 'string', default: 'claude' },
+            hooks: { type: 'boolean', default: false },
+        },
     });
     const known = ['all', ...Object.keys(MODULES)];
     const knownHosts = ['claude', 'all', ...Object.keys(HOST_FILES)];
@@ -237,6 +244,11 @@ function main() {
         return 1;
     }
     const root = top.stdout.trim();
+    if (args.hooks) {
+        const { ok, lines } = formatHookMatrix(hookMatrix(root));
+        lines.forEach((line) => console.log(line));
+        return ok ? 0 : 1;
+    }
     const paths = args.module === 'all' ? Object.values(MODULES).flat() : MODULES[args.module];
     const report = new Report(root);
     checkBooks(root, report);

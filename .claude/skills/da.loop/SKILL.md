@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-02.2
+LOOP: da.loop@2026-12-02.3
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -81,7 +81,8 @@ first line in Evidence. The wrapper resolves a `node` even when the non-interact
 environment blocker for the listed agents/books/toolchain: report the lines, never delegate to a missing or
 stale agent, and fix it only as authorized maintenance (the files are in this repository and go through review
 like code). Pre-flight runs `node --test` on `scripts/learn.test.mjs`, `scripts/run-close-hook.test.mjs`,
-`scripts/adr-gate-hook.test.mjs`, `scripts/g1-spec-review-hook.test.mjs` and `scripts/hook-wiring.test.mjs` using its resolved Node executable on **every host**; any regression failure blocks
+`scripts/adr-gate-hook.test.mjs`, `scripts/g1-spec-review-hook.test.mjs`, `scripts/hook-wiring.test.mjs` and
+`scripts/hook-matrix.test.mjs` using its resolved Node executable on **every host**; any regression failure blocks
 preflight. One `TESTS=OK <file>` line per file records success. Pre-flight also reports every run log since
 `da.loop@2026-11-20.1` that broke the closing contract (below) as `stale`: close that run before starting new work.
 Pre-flight also runs `learn.mjs check`, so a lesson that was filed but never applied, an applied

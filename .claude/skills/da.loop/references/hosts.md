@@ -21,4 +21,6 @@ The project package contains Jira helpers, but the availability and authenticati
 
 Claude Code runs the gate hooks from `.claude/settings.json` in every session, whether or not the skill is loaded; the identical commands in the skill frontmatter are deduplicated. Every hook command exits 1 with `da.loop hook not run: node is not on PATH` when `node` is missing, instead of passing silently.
 
+`sh .claude/skills/da.loop/scripts/da-node.sh preflight.mjs --hooks` prints this table as a host × gate matrix from the repository files (`wired`, `missing` or `none` by design) and exits 1 when a wiring is missing.
+
 Do not claim a hook is active because its config file exists. Check the running host's hook/trust state. Where a hook is unavailable, the written G1 and role-boundary rules still apply.
