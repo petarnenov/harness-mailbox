@@ -286,6 +286,21 @@ case "${1:-help}" in
         ;;
     restart) doctor_deps; doctor_config; select_dashboard_user; compose up -d --build --force-recreate --wait ;;
     down) doctor_deps; compose down ;;
+    telemetry-up)
+        doctor_deps; doctor_config; select_dashboard_user
+        [ "$DASHBOARD_USER" != 65534:65534 ] || fail 'Telemetry needs a mailbox the dashboard can run as your user for; see README.'
+        telemetry_dir="$mailbox_dir/telemetry"
+        [ ! -L "$telemetry_dir" ] || fail 'The telemetry path is a symbolic link; remove it and run make telemetry-up again.'
+        mkdir -p "$telemetry_dir" || fail 'Cannot create the telemetry directory.'
+        TELEMETRY_USER=$DASHBOARD_USER
+        export TELEMETRY_USER
+        compose --profile telemetry up -d --wait telemetry
+        ;;
+    telemetry-down)
+        doctor_deps
+        compose --profile telemetry stop telemetry
+        compose --profile telemetry rm --force telemetry
+        ;;
     status) doctor_deps; compose ps ;;
     logs) doctor_deps; compose logs --follow --tail 100 dashboard ;;
     health)

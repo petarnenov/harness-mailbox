@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 
 def read_registry(root):
@@ -157,6 +158,48 @@ def native_command(args, worker, directories):
     return command
 
 
+TELEMETRY_ENDPOINT = "http://127.0.0.1:4318"
+TELEMETRY_SETTINGS = {
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_METRICS_EXPORTER": "otlp",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": TELEMETRY_ENDPOINT,
+    "OTEL_METRICS_INCLUDE_ACCOUNT_UUID": "false",
+    "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
+}
+TELEMETRY_DROPPED = frozenset(
+    ["OTEL_LOG_USER_PROMPTS", "OTEL_LOG_ASSISTANT_RESPONSES", "OTEL_LOG_TOOL_DETAILS",
+     "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_RAW_API_BODIES", "OTEL_LOG_MANAGED_SETTINGS",
+     "OTEL_RESOURCE_INCLUDE_HOST", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "OTEL_TRACES_EXPORTER",
+     "OTEL_EXPORTER_OTLP_HEADERS"]
+    + [f"OTEL_EXPORTER_OTLP_{signal}_{setting}" for signal in ("LOGS", "METRICS", "TRACES")
+       for setting in ("ENDPOINT", "PROTOCOL", "HEADERS")])
+
+
+def telemetry_requested(root):
+    """Telemetry is opt-in: only a real <root>/telemetry directory enables it."""
+    try:
+        return stat.S_ISDIR(os.lstat(root / "telemetry").st_mode)
+    except OSError:
+        return False
+
+
+def telemetry_environment(environ, root, route, worker, worker_number):
+    """Return a new environment for Claude Code, with telemetry for the local collector when opted in."""
+    result = dict(environ)
+    if not telemetry_requested(root):
+        return result
+    for name in TELEMETRY_DROPPED:
+        result.pop(name, None)
+    attributes = ["mailbox.project=" + quote(route, safe=""),
+                  "mailbox.role=" + ("worker" if worker else "orchestrator")]
+    if worker:
+        attributes.append("mailbox.worker=" + worker_number)
+    result.update(TELEMETRY_SETTINGS, OTEL_RESOURCE_ATTRIBUTES=",".join(attributes))
+    return result
+
+
 def parent_pid(pid):
     """Parent of a process, or None when it cannot be read."""
     try:
@@ -289,6 +332,10 @@ def main(on_ready=None):
         os.environ["HARNESS_MAILBOX_WORKER_NUMBER"] = args.worker_number
     else:
         os.environ.pop("HARNESS_MAILBOX_WORKER_NUMBER", None)
+    if args.harness == "claude":
+        launch_environment = telemetry_environment(os.environ, root, route, worker, args.worker_number)
+        os.environ.clear()
+        os.environ.update(launch_environment)
     directories = [root] if worker else list(dict.fromkeys(extra_directories))
     if args.harness == "copilot":
         command = copilot_command(args, worker, plugin, cwd, directories)

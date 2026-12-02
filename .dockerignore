@@ -46,5 +46,6 @@ next-work
 watch-runs
 incidents
 .watch-factory.lock
+telemetry
 
 .coverage-output

@@ -5,7 +5,7 @@ PROJECT_NAME ?= mailbox-dashboard
 NODE_IMAGE ?= node:22-alpine
 export DOCKER PROJECT_NAME NODE_IMAGE
 
-.PHONY: help setup doctor doctor-deps up start down stop restart build logs status health demo tools test lint check coverage
+.PHONY: help setup doctor doctor-deps up start down stop restart telemetry-up telemetry-down build logs status health demo tools test lint check coverage
 
 help: ## Show the supported workflow commands
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  make %-14s %s\n", $$1, $$2}' Makefile
@@ -31,6 +31,12 @@ stop: down ## Alias for down
 
 restart: ## Rebuild and recreate the dashboard with current source
 	@sh scripts/workflow.sh restart
+
+telemetry-up: ## Start the local Claude Code telemetry collector (opt-in)
+	@sh scripts/workflow.sh telemetry-up
+
+telemetry-down: ## Stop and remove only the telemetry collector
+	@sh scripts/workflow.sh telemetry-down
 
 build: ## Build the dashboard image
 	@sh scripts/workflow.sh build

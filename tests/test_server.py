@@ -1687,7 +1687,8 @@ class FactoryHealthTests(OrphanRiskFixture):
 
     def test_health_is_absent_for_both_heartbeats_without_records(self):
         self.assertEqual({'status_runner': {'state': 'absent', 'newest_slot': None}, 'watcher': {'state': 'absent', 'newest_slot': None},
-                          'unresponsive_workers': [], 'orphaned_tasks': [], 'incidents': {'open': [], 'resolved': []}}, self.health())
+                          'unresponsive_workers': [], 'orphaned_tasks': [], 'incidents': {'open': [], 'resolved': []},
+                          'telemetry': {'state': 'absent', 'window': None, 'sessions': []}}, self.health())
 
     def test_status_runner_is_fresh_with_the_newest_slot_formatted(self):
         self.tick(self.slot(1))
@@ -1832,7 +1833,7 @@ class FactoryHealthTests(OrphanRiskFixture):
 
     def test_demo_mode_dashboard_has_factory_health(self):
         data = server.build_dashboard(self.root, MODEL, mode='demo')
-        self.assertEqual({'status_runner', 'watcher', 'unresponsive_workers', 'orphaned_tasks', 'incidents'}, set(data['factory_health']))
+        self.assertEqual({'status_runner', 'watcher', 'unresponsive_workers', 'orphaned_tasks', 'incidents', 'telemetry'}, set(data['factory_health']))
         self.assertEqual({'open': [], 'resolved': []}, data['factory_health']['incidents'])
 
     def test_dashboard_endpoint_serves_factory_health_in_live_and_demo_modes(self):

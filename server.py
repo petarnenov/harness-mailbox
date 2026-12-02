@@ -460,7 +460,8 @@ class OrphanRiskReader:
         status_runner = heartbeat(self.tick_index())
         return {'status_runner': status_runner, 'watcher': heartbeat(self.watcher_slots()),
                 'unresponsive_workers': self.unresponsive_workers() if status_runner['state'] == 'fresh' else [],
-                'orphaned_tasks': orphaned_task_entries(tasks), 'incidents': self.incidents()}
+                'orphaned_tasks': orphaned_task_entries(tasks), 'incidents': self.incidents(),
+                'telemetry': TelemetryReader(self.root, self.warnings).read()}
 
     def incidents(self):
         """Open and recently resolved incidents read from incidents/<uuid>/opened.json and resolved.json."""
@@ -559,6 +560,323 @@ class OrphanRiskReader:
             return
         for path in paths[:newest_limit]:
             yield path, read_json(self.root, path, self.warnings)
+
+
+TELEMETRY_FOLDER = 'telemetry'
+TELEMETRY_ACTIVE_NAME = 'claude-code.jsonl'
+TELEMETRY_ROTATED_NAME = re.compile(r'claude-code-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}\.jsonl', re.ASCII)
+TELEMETRY_ROTATED_LIMIT = 7
+TELEMETRY_FILE_BYTES = 4_000_000
+TELEMETRY_LINE_BYTES = 1_048_576
+TELEMETRY_SESSION_LIMIT = 50
+TELEMETRY_LABEL_LENGTH = 100
+TELEMETRY_VALUE_LIMIT = 1e15
+TELEMETRY_EVENTS = frozenset({'api_request', 'api_error', 'tool_result'})
+TELEMETRY_ACTIVE_TIME = 'claude_code.active_time.total'
+TELEMETRY_ATTRIBUTES = frozenset({'mailbox.project', 'mailbox.role', 'mailbox.worker', 'session.id', 'event.name', 'event.timestamp',
+                                  'cost_usd', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'success'})
+TELEMETRY_TIME_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+TELEMETRY_SKIPPED = 'skipped'
+TELEMETRY_BAD_LINES = 'unreadable lines skipped'
+
+
+def absent_telemetry():
+    return {'state': 'absent', 'window': None, 'sessions': []}
+
+
+class TelemetryLineError(ValueError):
+    """A telemetry line whose shape is not the verified OTLP JSON shape; carries no record content."""
+
+
+def telemetry_list(value):
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise TelemetryLineError
+    return value
+
+
+def telemetry_object(value):
+    if not isinstance(value, dict):
+        raise TelemetryLineError
+    return value
+
+
+def telemetry_attributes(raw):
+    """The wanted attributes of an OTLP key/value list, as their raw value objects."""
+    found = {}
+    for entry in telemetry_list(raw):
+        entry = telemetry_object(entry)
+        if not isinstance(entry.get('key'), str):
+            raise TelemetryLineError
+        value = telemetry_object(entry.get('value'))
+        if entry['key'] in TELEMETRY_ATTRIBUTES:
+            found[entry['key']] = value
+    return found
+
+
+def telemetry_text(value):
+    text = value.get('stringValue') if value else None
+    return text if isinstance(text, str) else None
+
+
+def telemetry_label(value):
+    text = telemetry_text(value)
+    return text if text is not None and len(text) <= TELEMETRY_LABEL_LENGTH else None
+
+
+def telemetry_amount(raw):
+    """A finite number >= 0 from a number or numeric string; anything else is a malformed line."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise TelemetryLineError
+    try:
+        amount = float(raw)
+    except (ValueError, OverflowError):
+        raise TelemetryLineError from None
+    if not 0 <= amount <= TELEMETRY_VALUE_LIMIT:
+        raise TelemetryLineError
+    return amount
+
+
+def telemetry_attribute_amount(value):
+    """The amount of an attribute value object, 0 when the attribute is absent."""
+    if value is None:
+        return 0.0
+    for kind in ('intValue', 'doubleValue', 'stringValue'):
+        if kind in value:
+            return telemetry_amount(value[kind])
+    raise TelemetryLineError
+
+
+def telemetry_nano_time(raw):
+    if not isinstance(raw, str) or not raw.isascii() or not raw.isdigit() or len(raw) > 20:
+        return None
+    try:
+        return datetime.fromtimestamp(int(raw) // 1_000_000_000, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def telemetry_iso_time(text):
+    try:
+        moment = datetime.fromisoformat(text)
+        return moment.astimezone(timezone.utc) if moment.tzinfo else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def telemetry_moment(timestamp_text, nano_text):
+    """The UTC moment of event.timestamp, else of timeUnixNano; a line with neither is malformed."""
+    moment = telemetry_iso_time(timestamp_text) or telemetry_nano_time(nano_text)
+    if moment is None:
+        raise TelemetryLineError
+    return moment
+
+
+def telemetry_identity(resource):
+    attributes = telemetry_attributes(telemetry_object(resource).get('attributes') if resource else None)
+    return {'project': telemetry_label(attributes.get('mailbox.project')), 'role': telemetry_label(attributes.get('mailbox.role')),
+            'worker': telemetry_label(attributes.get('mailbox.worker'))}
+
+
+def telemetry_session_id(attributes):
+    session_id = telemetry_text(attributes.get('session.id'))
+    return session_id if is_canonical_uuid(session_id) else None
+
+
+def telemetry_log_event(identity, record):
+    """One api_request, api_error or tool_result as a plain event, or None for any other record."""
+    record = telemetry_object(record)
+    attributes = telemetry_attributes(record.get('attributes'))
+    name = telemetry_text(attributes.get('event.name'))
+    session_id = telemetry_session_id(attributes)
+    if name not in TELEMETRY_EVENTS or session_id is None:
+        return None
+    return {**identity, 'session_id': session_id, 'name': name,
+            'moment': telemetry_moment(telemetry_text(attributes.get('event.timestamp')), record.get('timeUnixNano')),
+            'cost_usd': telemetry_attribute_amount(attributes.get('cost_usd')),
+            'input_tokens': int(telemetry_attribute_amount(attributes.get('input_tokens'))),
+            'output_tokens': int(telemetry_attribute_amount(attributes.get('output_tokens'))),
+            'cache_read_tokens': int(telemetry_attribute_amount(attributes.get('cache_read_tokens'))),
+            'failed': telemetry_text(attributes.get('success')) == 'false'}
+
+
+def telemetry_active_event(identity, point):
+    point = telemetry_object(point)
+    session_id = telemetry_session_id(telemetry_attributes(point.get('attributes')))
+    if session_id is None:
+        return None
+    seconds = point['asDouble'] if 'asDouble' in point else point.get('asInt')
+    return {**identity, 'session_id': session_id, 'name': 'active_time', 'moment': telemetry_moment(None, point.get('timeUnixNano')),
+            'active_seconds': telemetry_amount(seconds)}
+
+
+def telemetry_log_events(record):
+    for resource_log in telemetry_list(record.get('resourceLogs')):
+        identity = telemetry_identity(telemetry_object(resource_log).get('resource'))
+        for scope in telemetry_list(resource_log.get('scopeLogs')):
+            for log_record in telemetry_list(telemetry_object(scope).get('logRecords')):
+                yield telemetry_log_event(identity, log_record)
+
+
+def telemetry_metric_events(record):
+    for resource_metric in telemetry_list(record.get('resourceMetrics')):
+        identity = telemetry_identity(telemetry_object(resource_metric).get('resource'))
+        for scope in telemetry_list(resource_metric.get('scopeMetrics')):
+            for metric in telemetry_list(telemetry_object(scope).get('metrics')):
+                if telemetry_object(metric).get('name') == TELEMETRY_ACTIVE_TIME:
+                    for point in telemetry_list(telemetry_object(metric.get('sum')).get('dataPoints')):
+                        yield telemetry_active_event(identity, point)
+
+
+def telemetry_events(line):
+    """The events of one telemetry line; raises TelemetryLineError before any event is returned when the line is malformed."""
+    try:
+        record = json.loads(line.decode('utf-8'), parse_constant=reject_non_finite, parse_float=finite_float, parse_int=finite_int)
+    except (ValueError, RecursionError, UnreadableRecord):
+        raise TelemetryLineError from None
+    record = telemetry_object(record)
+    if 'resourceLogs' not in record and 'resourceMetrics' not in record:
+        raise TelemetryLineError
+    return [event for event in (*telemetry_log_events(record), *telemetry_metric_events(record)) if event]
+
+
+def telemetry_lines(handle, is_active_file):
+    """The lines of an open file, at most TELEMETRY_LINE_BYTES each; an oversized line is yielded as None.
+
+    An unterminated last line of the active file is still being written and is ignored."""
+    consumed = 0
+    while consumed < TELEMETRY_FILE_BYTES + TELEMETRY_LINE_BYTES:
+        chunk = handle.readline(TELEMETRY_LINE_BYTES + 1)
+        consumed += len(chunk)
+        oversized = len(chunk) > TELEMETRY_LINE_BYTES and not chunk.endswith(b'\n')
+        while oversized and chunk and not chunk.endswith(b'\n'):
+            chunk = handle.readline(TELEMETRY_LINE_BYTES + 1)
+            consumed += len(chunk)
+        if not chunk and not oversized:
+            return
+        if not chunk.endswith(b'\n') and is_active_file:
+            return
+        yield None if oversized else chunk
+
+
+class TelemetrySessions:
+    """Per-session totals of telemetry events."""
+
+    def __init__(self):
+        self.by_id = {}
+        self.moments = []
+
+    def add(self, event):
+        session = self.by_id.setdefault(event['session_id'], {
+            'session_id': event['session_id'], 'project': None, 'role': None, 'worker': None, 'api_requests': 0, 'api_errors': 0,
+            'tool_results': 0, 'tool_failures': 0, 'input_tokens': 0, 'output_tokens': 0, 'cache_read_tokens': 0, 'cost_usd': 0.0,
+            'active_seconds': 0.0, 'last_event': event['moment']})
+        for label in ('project', 'role', 'worker'):
+            session[label] = session[label] or event[label]
+        session['last_event'] = max(session['last_event'], event['moment'])
+        self.moments.append(event['moment'])
+        self.count(session, event)
+
+    @staticmethod
+    def count(session, event):
+        name = event['name']
+        if name == 'active_time':
+            session['active_seconds'] += event['active_seconds']
+        elif name == 'api_error':
+            session['api_errors'] += 1
+        elif name == 'tool_result':
+            session['tool_results'] += 1
+            session['tool_failures'] += event['failed']
+        else:
+            session['api_requests'] += 1
+            for total in ('cost_usd', 'input_tokens', 'output_tokens', 'cache_read_tokens'):
+                session[total] += event[total]
+
+    def window(self):
+        if not self.moments:
+            return None
+        return {'from': min(self.moments).strftime(TELEMETRY_TIME_FORMAT), 'to': max(self.moments).strftime(TELEMETRY_TIME_FORMAT)}
+
+    def newest(self):
+        ordered = sorted(self.by_id.values(), key=lambda session: session['session_id'])
+        ordered.sort(key=lambda session: session['last_event'], reverse=True)
+        return [{**session, 'cost_usd': round(session['cost_usd'], 4), 'active_seconds': round(session['active_seconds']),
+                 'last_event': session['last_event'].strftime(TELEMETRY_TIME_FORMAT)} for session in ordered[:TELEMETRY_SESSION_LIMIT]]
+
+
+class TelemetryReader:
+    """Reads the newest Claude Code OpenTelemetry files of root/telemetry line by line. Never raises; warnings are fixed texts."""
+
+    def __init__(self, root, warnings):
+        self.root, self.warnings = root, warnings
+
+    def read(self):
+        folder = self.root / TELEMETRY_FOLDER
+        if not os.path.lexists(folder):
+            return absent_telemetry()
+        if not self.is_guarded_directory(folder):
+            self.warn(folder, 'not a directory')
+            return absent_telemetry()
+        paths = self.newest_files(folder)
+        if not paths:
+            return absent_telemetry()
+        sessions = TelemetrySessions()
+        for path in paths:
+            self.read_file(path, sessions)
+        return {'state': 'present', 'window': sessions.window(), 'sessions': sessions.newest()}
+
+    def warn(self, path, reason):
+        self.warnings.append(f'{record_label(self.root, path)}: {reason}')
+
+    def is_guarded_directory(self, folder):
+        try:
+            return not folder.is_symlink() and folder.is_dir() and folder.resolve().is_relative_to(self.root.resolve())
+        except (OSError, RuntimeError):
+            return False
+
+    def newest_files(self, folder):
+        """The newest rotated files by name (UTC timestamps), oldest first, then the active file."""
+        try:
+            names = sorted(path.name for path in folder.iterdir())
+        except OSError:
+            self.warn(folder, 'unreadable directory')
+            return []
+        rotated = [name for name in names if TELEMETRY_ROTATED_NAME.fullmatch(name)][-TELEMETRY_ROTATED_LIMIT:]
+        return [folder / name for name in [*rotated, *(n for n in names if n == TELEMETRY_ACTIVE_NAME)]]
+
+    def is_guarded_file(self, path):
+        try:
+            return (not path.is_symlink() and path.is_file() and path.resolve().is_relative_to(self.root.resolve())
+                    and path.stat().st_size <= TELEMETRY_FILE_BYTES)
+        except (OSError, RuntimeError):
+            return False
+
+    def read_file(self, path, sessions):
+        if not self.is_guarded_file(path):
+            self.warn(path, TELEMETRY_SKIPPED)
+            return
+        skipped_lines = False
+        try:
+            with path.open('rb') as handle:
+                for line in telemetry_lines(handle, path.name == TELEMETRY_ACTIVE_NAME):
+                    skipped_lines |= not self.add_line(line, sessions)
+        except OSError:
+            self.warn(path, TELEMETRY_SKIPPED)
+            return
+        if skipped_lines:
+            self.warn(path, TELEMETRY_BAD_LINES)
+
+    @staticmethod
+    def add_line(line, sessions):
+        """True when the line was usable; a malformed line adds nothing."""
+        try:
+            events = telemetry_events(line) if line is not None else None
+        except TelemetryLineError:
+            events = None
+        for event in events or ():
+            sessions.add(event)
+        return events is not None
 
 
 def build_dashboard(root, model=None, mode='live'):

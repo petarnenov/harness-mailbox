@@ -18,3 +18,22 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+
+  telemetry:
+    profiles: ["telemetry"]
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    command: ["--config", "/etc/otelcol-contrib/config.yaml"]
+    user: "${TELEMETRY_USER:-10001:10001}"
+    ports:
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - ./otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - ${MAILBOX_ROOT:?Set MAILBOX_ROOT to an existing mailbox data directory}/telemetry:/telemetry:rw
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

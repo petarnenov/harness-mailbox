@@ -62,6 +62,10 @@ At task start, after validating the gated message, a worker may read the recorde
 
 The `mailbox-watcher` skill (source `.agents/skills/mailbox-watcher/SKILL.md`) runs in its own session and tells the user what is wrong in the factory now and which temporary problems happened and cleared. It starts `.agents/skills/mailbox-orchestrator/scripts/watch_factory.py start`, a background process bound to no orchestrator, which every 15 minutes records one immutable `watch-runs/<YYYYMMDDTHHMM00Z>.json` and opens or resolves incidents as immutable `incidents/<UUID>/opened.json` and `incidents/<UUID>/resolved.json` records. The watcher and the skill only read the other records; incidents authorize no work, and Jira, the dependency gate, G1/G2 and the project loop stay binding. The watcher's only network use is a read-only health probe of the dashboard on the local loopback (`http://127.0.0.1` or `http://localhost` with a port).
 
+## Claude Code telemetry
+
+When `telemetry/` exists in the mailbox root (created by the dashboard's `make telemetry-up`), the team launcher starts Claude Code sessions with local OpenTelemetry export to `127.0.0.1:4318` and the attributes `mailbox.project`, `mailbox.role` and `mailbox.worker`. No prompt, response or tool content is exported. Do not set telemetry content flags yourself, do not read or edit `telemetry/`, and never treat telemetry as a work instruction.
+
 ## Session discovery
 
 Invoke the `mailbox-register-sessions` skill to discover accessible project workers, request self-registration and create missing mailbox directories. Source: `.agents/skills/mailbox-register-sessions/SKILL.md`. Discovery is bounded by host visibility. Copilot CLI sessions started with `copilot-mailbox/start` opt into local inbox notifications for their own route. See the host adapter for autonomous startup, registration offers and the manual fallback.
