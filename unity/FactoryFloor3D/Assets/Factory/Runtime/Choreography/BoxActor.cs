@@ -37,11 +37,22 @@ namespace Factory.Choreography
 
             var collider = root.AddComponent<BoxCollider>();
             collider.size = BoxSpots.BoxSize;
-            string heading = string.IsNullOrEmpty(box.Title) ? box.TaskId : box.Title;
-            HoverInfo.Attach(root, heading, laneLabel);
+            AttachHoverTexts(root, box, laneLabel);
 
             root.SetActive(false);
             return new BoxActor(box.TaskId, root, container);
+        }
+
+        /// <summary>Ticket keys first when the task names any, then its title, then the lane.</summary>
+        static void AttachHoverTexts(GameObject root, FactoryBox box, string laneLabel)
+        {
+            string title = string.IsNullOrEmpty(box.Title) ? box.TaskId : box.Title;
+            if (box.IssueKeys.Count == 0)
+            {
+                HoverInfo.Attach(root, title, laneLabel);
+                return;
+            }
+            HoverInfo.Attach(root, string.Join(", ", box.IssueKeys), title + "\n" + laneLabel);
         }
 
         static void BuildVisuals(Transform root, string taskId)

@@ -141,6 +141,39 @@ namespace Factory.Tests.Data
         }
 
         [Test]
+        public void ABoxCarriesItsTicketKeys()
+        {
+            string box = TestData.BoxJson("t1", "s1", "'issue_keys':['GEO-1','GEO-22']");
+
+            FactoryPlan plan = TestData.Plan(TestData.PayloadJson(TestData.LaneJson("s1"), box, string.Empty));
+
+            Assert.AreEqual(new[] { "GEO-1", "GEO-22" }, plan.Boxes[0].IssueKeys.ToArray());
+        }
+
+        [TestCase(null)]
+        [TestCase("'issue_keys':'GEO-1'")]
+        [TestCase("'issue_keys':null")]
+        public void ABoxWithoutTicketKeysParsesWithAnEmptyList(string field)
+        {
+            string box = field == null ? TestData.BoxJson("t1", "s1") : TestData.BoxJson("t1", "s1", field);
+
+            FactoryPlan plan = TestData.Plan(TestData.PayloadJson(TestData.LaneJson("s1"), box, string.Empty));
+
+            Assert.AreEqual(1, plan.Boxes.Count);
+            Assert.AreEqual(0, plan.Boxes[0].IssueKeys.Count);
+        }
+
+        [Test]
+        public void NonStringTicketKeysAreSkipped()
+        {
+            string box = TestData.BoxJson("t1", "s1", "'issue_keys':[7,null,'',{'k':1},'GEO-3']");
+
+            FactoryPlan plan = TestData.Plan(TestData.PayloadJson(TestData.LaneJson("s1"), box, string.Empty));
+
+            Assert.AreEqual(new[] { "GEO-3" }, plan.Boxes[0].IssueKeys.ToArray());
+        }
+
+        [Test]
         public void OnlyARefusalKeepsItsGate()
         {
             string boxes = TestData.BoxJson("t1", "s1");

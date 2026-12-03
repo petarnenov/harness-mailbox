@@ -55,7 +55,22 @@ namespace Factory.Data
             string laneId = MiniJson.Text(MiniJson.Field(item, "session_id"));
             if (taskId == null || title == null || project == null || laneId == null || !laneIds.Contains(laneId)) return null;
             string stage = MiniJson.Text(MiniJson.Field(item, "stage")) ?? string.Empty;
-            return new FactoryBox(taskId, title, project, laneId, stage, MiniJson.Field(item, "block_resolved") as bool? == true);
+            bool blockResolved = MiniJson.Field(item, "block_resolved") as bool? == true;
+            return new FactoryBox(taskId, title, project, laneId, stage, blockResolved, ParseIssueKeys(MiniJson.Field(item, "issue_keys")));
+        }
+
+        /// <summary>The string items of the issue_keys list; a missing or wrong-typed field gives no keys.</summary>
+        private static List<string> ParseIssueKeys(object value)
+        {
+            var keys = new List<string>();
+            foreach (object item in MiniJson.List(value))
+            {
+                if (item is string key && key.Length > 0)
+                {
+                    keys.Add(key);
+                }
+            }
+            return keys;
         }
 
         public static FactoryStep ParseStep(object item, ISet<string> taskIds)

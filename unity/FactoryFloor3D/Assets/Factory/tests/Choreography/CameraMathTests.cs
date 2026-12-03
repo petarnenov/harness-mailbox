@@ -177,6 +177,66 @@ namespace Factory.Tests.Choreography
         }
 
         [Test]
+        public void TheBalloonScaleIsOneAtNineHundredPixelsAndGrowsWithTheView()
+        {
+            Assert.AreEqual(1f, TooltipLayout.Scale(900f), 1e-5f);
+            Assert.AreEqual(1.5f, TooltipLayout.Scale(1350f), 1e-5f);
+        }
+
+        [TestCase(300f, 1f)]
+        [TestCase(0f, 1f)]
+        [TestCase(1800f, 2f)]
+        [TestCase(5000f, 2f)]
+        public void TheBalloonScaleIsClampedBetweenOneAndTwo(float height, float expected)
+        {
+            Assert.AreEqual(expected, TooltipLayout.Scale(height), 1e-5f);
+        }
+
+        [Test]
+        public void TheHeadingIsAtLeastTwentyAndTheBodyEighteenPixels()
+        {
+            Assert.GreaterOrEqual(TooltipLayout.FontSize(TooltipLayout.HeadingFontSize, TooltipLayout.Scale(900f)), 20);
+            Assert.GreaterOrEqual(TooltipLayout.FontSize(TooltipLayout.BodyFontSize, TooltipLayout.Scale(900f)), 18);
+            Assert.AreEqual(44, TooltipLayout.FontSize(TooltipLayout.HeadingFontSize, 2f));
+            Assert.AreEqual(36, TooltipLayout.FontSize(TooltipLayout.BodyFontSize, 2f));
+        }
+
+        [Test]
+        public void TheBalloonWrapsAtItsMaximumWidth()
+        {
+            Assert.AreEqual(460f, TooltipLayout.TextWidth(2000f, 300f, 1f));
+            Assert.AreEqual(920f, TooltipLayout.TextWidth(300f, 2000f, 2f));
+        }
+
+        [Test]
+        public void TheBalloonGrowsToFitItsMeasuredText()
+        {
+            Assert.AreEqual(201f, TooltipLayout.TextWidth(120f, 200.2f, 1f));
+            Assert.AreEqual(new Vector2(228f, 114f), TooltipLayout.PanelSize(200f, 30f, 50f, 1f));
+            Assert.AreEqual(new Vector2(228f, 58f), TooltipLayout.PanelSize(200f, 30f, 0f, 1f), "no gap without a body");
+            Assert.AreEqual(new Vector2(256f, 148f), TooltipLayout.PanelSize(200f, 30f, 50f, 2f));
+        }
+
+        [Test]
+        public void TheTailPointsAtTheCursorFromTheNearestCorner()
+        {
+            var cursor = new Vector2(100f, 100f);
+            float tail = TooltipLayout.TailSize;
+
+            var belowRight = new Rect(114f, 114f, 200f, 80f);
+            Assert.AreEqual(new Rect(100f, 100f, tail, tail), TooltipLayout.TailRect(cursor, belowRight));
+            Assert.AreEqual(new Rect(0f, 0f, 1f, 1f), TooltipLayout.TailCoords(cursor, belowRight));
+
+            var aboveLeft = new Rect(-214f, -94f, 200f, 80f);
+            Assert.AreEqual(new Rect(100f - tail, 100f - tail, tail, tail), TooltipLayout.TailRect(cursor, aboveLeft));
+            Assert.AreEqual(new Rect(1f, 1f, -1f, -1f), TooltipLayout.TailCoords(cursor, aboveLeft));
+
+            var belowLeft = new Rect(-114f, 114f, 200f, 80f);
+            Assert.AreEqual(new Rect(100f - tail, 100f, tail, tail), TooltipLayout.TailRect(cursor, belowLeft));
+            Assert.AreEqual(new Rect(1f, 0f, -1f, 1f), TooltipLayout.TailCoords(cursor, belowLeft));
+        }
+
+        [Test]
         public void ZoomTowardsKeepsTheAnchorAndScalesTheTargetOffset()
         {
             Vector3 anchor = new Vector3(4f, 0f, 2f);

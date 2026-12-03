@@ -254,7 +254,8 @@ def read_delivery(root, task_id, read_json, warnings):
 def box_of(task, newest_report, decisions):
     title = task.get('title')
     box = {'task_id': task['id'], 'title': title if isinstance(title, str) else task['id'], 'project': task.get('project'),
-           'session_id': task['owner_session_id'], 'stage': task.get('delivery_stage')}
+           'session_id': task['owner_session_id'], 'stage': task.get('delivery_stage'),
+           'issue_keys': sorted(task.get('declared_issue_keys') or [])}
     if block_resolved(task, newest_report, decisions):
         box['block_resolved'] = True
     return box

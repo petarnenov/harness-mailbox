@@ -100,10 +100,72 @@ namespace Factory.Choreography
         }
     }
 
-    /// <summary>Where the hover panel goes so it stays on screen. Coordinates have their origin top left.</summary>
+    /// <summary>Size, scale and place of the hover balloon so it is readable and stays on screen. Coordinates have their origin top left.</summary>
     public static class TooltipLayout
     {
         public const float CursorOffset = 14f;
+        public const float ReferenceHeight = 900f;
+        public const float MinScale = 1f;
+        public const float MaxScale = 2f;
+        public const int HeadingFontSize = 22;
+        public const int BodyFontSize = 18;
+        public const float MaxTextWidth = 460f;
+        public const float Padding = 14f;
+        public const float LineGap = 6f;
+        public const int CornerRadius = 10;
+        /// <summary>The tail runs from the cursor across the offset gap into the panel's rounded corner.</summary>
+        public const float TailSize = CursorOffset + CornerRadius;
+
+        /// <summary>1 for a view up to 900 px tall, growing with the view height up to 2.</summary>
+        public static float Scale(float screenHeight)
+        {
+            return Mathf.Clamp(screenHeight / ReferenceHeight, MinScale, MaxScale);
+        }
+
+        public static int FontSize(int size, float scale)
+        {
+            return Mathf.RoundToInt(size * scale);
+        }
+
+        /// <summary>The text column width: the widest unwrapped line, but never wider than the scaled maximum, where it wraps.</summary>
+        public static float TextWidth(float headingWidth, float bodyWidth, float scale)
+        {
+            return Mathf.Ceil(Mathf.Min(Mathf.Max(headingWidth, bodyWidth), MaxTextWidth * scale));
+        }
+
+        /// <summary>The panel around the text column with padding, and a gap below the heading only when there is a body.</summary>
+        public static Vector2 PanelSize(float textWidth, float headingHeight, float bodyHeight, float scale)
+        {
+            float gap = bodyHeight > 0f ? LineGap * scale : 0f;
+            float padding = Padding * scale * 2f;
+            return new Vector2(textWidth + padding, headingHeight + gap + bodyHeight + padding);
+        }
+
+        /// <summary>The square of the tail: its tip at the cursor, reaching towards the panel corner nearest the cursor.</summary>
+        public static Rect TailRect(Vector2 cursor, Rect panel)
+        {
+            float x = TailPointsLeft(cursor, panel) ? cursor.x : cursor.x - TailSize;
+            float y = TailPointsUp(cursor, panel) ? cursor.y : cursor.y - TailSize;
+            return new Rect(x, y, TailSize, TailSize);
+        }
+
+        /// <summary>Texture coordinates that mirror the tail texture (tip top left) so its tip touches the cursor.</summary>
+        public static Rect TailCoords(Vector2 cursor, Rect panel)
+        {
+            bool left = TailPointsLeft(cursor, panel);
+            bool up = TailPointsUp(cursor, panel);
+            return new Rect(left ? 0f : 1f, up ? 0f : 1f, left ? 1f : -1f, up ? 1f : -1f);
+        }
+
+        static bool TailPointsLeft(Vector2 cursor, Rect panel)
+        {
+            return cursor.x <= panel.center.x;
+        }
+
+        static bool TailPointsUp(Vector2 cursor, Rect panel)
+        {
+            return cursor.y <= panel.center.y;
+        }
 
         public static Vector2 Place(Vector2 cursor, Vector2 size, Vector2 screen)
         {

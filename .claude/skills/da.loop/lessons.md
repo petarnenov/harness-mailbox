@@ -94,6 +94,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-02 | `secretary-far-kick-outside.md` | MEDIUM | da.loop@2026-12-02.3 | 2,maxparallel1 | 0 | 0 | 0 | 0 | ≥163k | 11m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-02 | `secretary-flies-and-falls.md` | MEDIUM | da.loop@2026-12-02.3 | 2,maxparallel1 | 3 | 1 | 0 | 0 | ≥484k | 25m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-03 | `20261203T1231Z-resolved-incident-reader.md` | MEDIUM | da.loop@2026-12-02.3 | 4,maxparallel1 | 0 | 0 | 1 (spec, resolved) | 0 | ≥204k | unavailable | 0 / 0 / 0 / 0 | 0 |
+| 2026-12-03 | `20261203T1433Z-box-hover-balloon.md` | HIGH | da.loop@2026-12-02.3 | 6,maxparallel2inclroot | 1 (spec) | 0 | 2 (spec, resolved) | 0 | ≥254k | 1442s | 0 / 0 / 0 / 0 | 1 |
 
 ## Lessons
 

@@ -119,12 +119,22 @@ class LaneTests(FactoryCase):
         self.assertEqual(EVERY_FIXTURE_TASK, [box['task_id'] for box in boxes])
         review_box = next(box for box in boxes if box['task_id'] == fixture.STATION_TASKS['review'])
         self.assertEqual({'task_id': 'T-STATION-3', 'title': 'Title of T-STATION-3', 'project': 'proj-beta', 'session_id': BETA,
-                          'stage': 'review'}, review_box)
+                          'stage': 'review', 'issue_keys': []}, review_box)
 
     def test_a_box_rides_the_lane_of_its_owner_whatever_the_task_project(self):
         self.task('T-1', [('investigating', 1)], project='proj-beta')
         self.assertEqual([{'task_id': 'T-1', 'title': 'Title of T-1', 'project': 'proj-beta', 'session_id': ALPHA,
-                           'stage': 'investigating'}], self.payload()['boxes'])
+                           'stage': 'investigating', 'issue_keys': []}], self.payload()['boxes'])
+
+    def test_a_box_carries_the_sorted_ticket_keys_its_task_names_even_unresolved(self):
+        self.put('tasks/proj-alpha/T-1.json', {'id': 'T-1', 'project': 'proj-alpha', 'owner_session_id': ALPHA,
+                                               'issue_key': 'QA-9', 'issue_keys': ['QA-3', 'QA-9', 'QA-1']})
+        self.put('deliveries/T-1.json', {'task_id': 'T-1', 'delivery_stage': 'investigating', 'history': fixture.history(('investigating', 1))})
+        self.assertEqual([['QA-1', 'QA-3', 'QA-9']], [box['issue_keys'] for box in self.payload()['boxes']])
+
+    def test_a_box_of_a_task_without_ticket_keys_has_an_empty_list(self):
+        self.task('T-1', [('investigating', 1)])
+        self.assertEqual([[]], [box['issue_keys'] for box in self.payload()['boxes']])
 
     def test_box_stage_is_the_delivery_stage_of_the_dashboard(self):
         self.task('T-1', [('investigating', 1)])

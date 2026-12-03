@@ -53,6 +53,28 @@ namespace Factory.Tests.Choreography
         }
 
         [Test]
+        public void ABoxWithTicketKeysShowsThemAboveTheTitleAndLane()
+        {
+            BoxActor.Create(new FactoryBox("t-1", "Fix login", "alpha", "s1", string.Empty, false, new[] { "GEO-7", "GEO-12" }), "Lane A", container.transform);
+
+            var info = container.transform.Find("Box_t-1").GetComponent<HoverInfo>();
+
+            Assert.AreEqual("GEO-7, GEO-12", info.Heading);
+            Assert.AreEqual("Fix login\nLane A", info.Detail);
+        }
+
+        [Test]
+        public void ABoxWithoutTicketKeysShowsItsTitleAboveTheLane()
+        {
+            BoxActor.Create(new FactoryBox("t-1", "Fix login", "alpha", "s1", string.Empty, false, new string[0]), "Lane A", container.transform);
+
+            var info = container.transform.Find("Box_t-1").GetComponent<HoverInfo>();
+
+            Assert.AreEqual("Fix login", info.Heading);
+            Assert.AreEqual("Lane A", info.Detail);
+        }
+
+        [Test]
         public void ABoxWithoutATitleIsNamedByItsTaskId()
         {
             Create("t-1", string.Empty);

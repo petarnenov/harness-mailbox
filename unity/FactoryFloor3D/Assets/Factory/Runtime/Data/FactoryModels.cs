@@ -43,9 +43,17 @@ namespace Factory.Data
         public readonly string LaneId;
         public readonly string Stage;
         public readonly bool BlockResolved;
+        /// <summary>The ticket keys the task record names, sorted; empty when it names none.</summary>
+        public readonly IReadOnlyList<string> IssueKeys;
 
         public FactoryBox(string taskId, string title, string project, string laneId, string stage, bool blockResolved)
+            : this(taskId, title, project, laneId, stage, blockResolved, new string[0])
         {
+        }
+
+        public FactoryBox(string taskId, string title, string project, string laneId, string stage, bool blockResolved, IReadOnlyList<string> issueKeys)
+        {
+            IssueKeys = issueKeys ?? new string[0];
             TaskId = taskId;
             Title = title;
             Project = project;

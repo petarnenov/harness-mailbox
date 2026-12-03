@@ -207,21 +207,136 @@ namespace Factory.Tests.Choreography
         }
 
         [Test]
-        public void ThePanelStyleIsWhiteLeftAlignedTextWithPaddingAndLeavesTheBaseStyleAlone()
+        public void TheHeadingStyleIsBoldAndLargerThanTheBodyAndBothWrapWithoutTouchingTheBaseStyle()
         {
             var baseStyle = new GUIStyle();
 
-            GUIStyle created = HoverTooltip.CreateStyle(baseStyle);
+            GUIStyle headingStyle = HoverTooltip.CreateHeadingStyle(baseStyle, 1f);
+            GUIStyle bodyStyle = HoverTooltip.CreateBodyStyle(baseStyle, 1f);
 
-            Assert.AreEqual(TextAnchor.UpperLeft, created.alignment);
-            Assert.AreEqual(14, created.fontSize);
-            Assert.AreEqual(8, created.padding.left);
-            Assert.AreEqual(8, created.padding.right);
-            Assert.AreEqual(6, created.padding.top);
-            Assert.AreEqual(6, created.padding.bottom);
-            Assert.AreEqual(Color.white, created.normal.textColor);
+            Assert.AreEqual(FontStyle.Bold, headingStyle.fontStyle);
+            Assert.AreEqual(FontStyle.Normal, bodyStyle.fontStyle);
+            Assert.AreEqual(22, headingStyle.fontSize);
+            Assert.AreEqual(18, bodyStyle.fontSize);
+            Assert.AreEqual(Color.white, headingStyle.normal.textColor);
+            Assert.IsTrue(headingStyle.wordWrap && bodyStyle.wordWrap);
+            Assert.IsFalse(headingStyle.richText || bodyStyle.richText, "record texts are shown literally");
+            Assert.AreEqual(TextAnchor.UpperLeft, bodyStyle.alignment);
+            Assert.AreEqual(44, HoverTooltip.CreateHeadingStyle(baseStyle, 2f).fontSize);
             Assert.AreEqual(0, baseStyle.fontSize);
-            Assert.AreNotEqual(Color.white, baseStyle.normal.textColor);
+            Assert.IsFalse(baseStyle.wordWrap);
+        }
+
+        [Test]
+        public void TheBalloonTextureHasRoundedTransparentCornersALightOutlineAndADarkFill()
+        {
+            Texture2D texture = HoverTooltip.BalloonTexture();
+            try
+            {
+                int last = texture.width - 1;
+                int middle = texture.width / 2;
+                Assert.AreEqual(0f, texture.GetPixel(0, 0).a, 1e-3f);
+                Assert.AreEqual(0f, texture.GetPixel(last, last).a, 1e-3f);
+                Color outline = texture.GetPixel(middle, 0);
+                Color fill = texture.GetPixel(middle, middle);
+                Assert.Greater(outline.b, 0.9f);
+                Assert.Less(fill.r, 0.2f);
+                Assert.Greater(fill.a, 0.9f);
+                GUIStyle panel = HoverTooltip.CreatePanelStyle(texture);
+                Assert.AreSame(texture, panel.normal.background);
+                Assert.AreEqual(TooltipLayout.CornerRadius, panel.border.left);
+                Assert.AreEqual(TooltipLayout.CornerRadius, panel.border.bottom);
+            }
+            finally
+            {
+                Object.DestroyImmediate(texture);
+            }
+        }
+
+        [Test]
+        public void TheTailTextureHasItsTipTopLeftAndWidensTowardsTheOppositeCorner()
+        {
+            Texture2D texture = HoverTooltip.TailTexture();
+            try
+            {
+                int last = texture.width - 1;
+                Assert.Greater(texture.GetPixel(0, last).a, 0.9f, "tip at the top left");
+                Assert.Greater(texture.GetPixel(last, 0).a, 0.9f, "wide end at the bottom right");
+                Assert.AreEqual(0f, texture.GetPixel(last, last).a, 1e-3f);
+                Assert.AreEqual(0f, texture.GetPixel(0, 0).a, 1e-3f);
+            }
+            finally
+            {
+                Object.DestroyImmediate(texture);
+            }
+        }
+
+        [Test]
+        public void RobotAndBoxHoversShareOneBalloonWithTheHeadingAboveTheDetail()
+        {
+            var box = BoxActor.Create(new Factory.Data.FactoryBox("t-1", "Fix login", "alpha", "s1", string.Empty, false, new[] { "GEO-7" }), "Lane A", targetObject.transform);
+            box.Show(true);
+            Object.DestroyImmediate(targetObject.GetComponent<BoxCollider>());
+            Sync();
+            tooltip.SetActive(true);
+
+            RunUpdate();
+
+            Assert.IsTrue(tooltip.Visible);
+            Assert.AreEqual("GEO-7", tooltip.Heading);
+            Assert.AreEqual("Fix login\nLane A", tooltip.Detail);
+
+            Object.DestroyImmediate(targetObject);
+            targetObject = new GameObject("HoverTarget");
+            targetObject.AddComponent<BoxCollider>();
+            HoverInfo.Attach(targetObject, "Worker", "Lane A");
+            Sync();
+
+            RunUpdate();
+
+            Assert.AreEqual("Worker", tooltip.Heading);
+            Assert.AreEqual("Lane A", tooltip.Detail);
+        }
+
+        [Test]
+        public void TheBalloonHoldsTheWrappedTextBesideTheCursorWithTheTailAtTheCursor()
+        {
+            HoverInfo.Attach(targetObject, "GEO-7", "A very long task title that has to wrap onto more than one line of the balloon\nLane A");
+            Sync();
+            tooltip.SetActive(true);
+            RunUpdate();
+            tooltip.EnsureStyles(new GUIStyle(), 1f);
+            var screen = new Vector2(ViewSize * 40f, ViewSize * 40f);
+
+            Balloon balloon = tooltip.Measure(screen);
+
+            var cursor = new Vector2(ViewCentre.x, screen.y - ViewCentre.y);
+            Assert.AreEqual(cursor.x + TooltipLayout.CursorOffset, balloon.Panel.x, 1e-3f, "right of the cursor");
+            Assert.AreEqual(cursor.y - TooltipLayout.CursorOffset, balloon.Panel.yMax, 1e-3f, "above the cursor near the bottom edge");
+            Assert.AreEqual(new Rect(cursor.x, cursor.y - TooltipLayout.TailSize, TooltipLayout.TailSize, TooltipLayout.TailSize), balloon.Tail);
+            Assert.AreEqual(new Rect(0f, 1f, 1f, -1f), balloon.TailCoords);
+            Assert.LessOrEqual(balloon.Heading.width, TooltipLayout.MaxTextWidth);
+            Assert.Greater(balloon.Body.height, 0f);
+            Assert.Greater(balloon.Body.y, balloon.Heading.yMax);
+            Assert.LessOrEqual(balloon.Body.yMax, balloon.Panel.yMax - TooltipLayout.Padding + 1e-3f);
+            Assert.AreEqual(balloon.Panel.x + TooltipLayout.Padding, balloon.Heading.x, 1e-3f);
+        }
+
+        [Test]
+        public void StylesAreBuiltOnceAndRebuiltOnlyWhenTheScaleChanges()
+        {
+            var baseStyle = new GUIStyle();
+            tooltip.EnsureStyles(baseStyle, 1f);
+            GUIStyle first = tooltip.HeadingStyle;
+            GUIStyle panel = tooltip.PanelStyle;
+
+            tooltip.EnsureStyles(baseStyle, 1f);
+            Assert.AreSame(first, tooltip.HeadingStyle);
+
+            tooltip.EnsureStyles(baseStyle, 2f);
+            Assert.AreNotSame(first, tooltip.HeadingStyle);
+            Assert.AreEqual(36, tooltip.BodyStyle.fontSize);
+            Assert.AreSame(panel, tooltip.PanelStyle, "the balloon texture is made once");
         }
 
         [Test]
