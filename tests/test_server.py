@@ -2028,6 +2028,49 @@ class IncidentReaderTests(IncidentFixture):
         self.put_incident(1, resolved={'duration_minutes': 0})
         self.assertEqual(0, self.read_incidents()[0]['resolved'][0]['duration_minutes'])
 
+    def put_writer_shaped_incident(self, number, **resolved_changes):
+        incident_id = self.put_incident(number, opened={'cause': 'Opened cause', 'evidence': ['sessions/opened.json']})
+        record = {key: value for key, value in resolved_record(incident_id).items() if key not in ('cause', 'evidence')}
+        self.put(f'incidents/{incident_id}/resolved.json', {**record, **resolved_changes})
+        return incident_id
+
+    def test_a_resolved_record_with_exactly_the_writer_fields_takes_cause_and_evidence_from_opened(self):
+        incident_id = self.put_writer_shaped_incident(1)
+        resolved_keys = set(json.loads((self.root / 'incidents' / incident_id / 'resolved.json').read_text()))
+        self.assertEqual({'id', 'type', 'detector', 'subject', 'first_seen', 'anomaly_since', 'last_seen', 'resolved_at',
+                          'duration_minutes', 'recorded_at'}, resolved_keys)
+        incidents, warnings = self.read_incidents()
+        self.assertEqual([], warnings)
+        self.assertEqual([], incidents['open'])
+        self.assertEqual([{'id': incident_id, 'detector': 'worker_unresponsive', 'subject': 'proj-alpha/sess-alpha',
+                           'cause': 'Opened cause', 'evidence': ['sessions/opened.json'], 'first_seen': '2026-12-01T10:15:00Z',
+                           'anomaly_since': '2026-12-01T10:00:00Z', 'last_seen': '2026-12-01T10:30:00Z',
+                           'resolved_at': '2026-12-01T11:00:00Z', 'duration_minutes': 60}], incidents['resolved'])
+
+    def test_a_resolved_record_without_cause_keeps_its_own_evidence_and_takes_cause_from_opened(self):
+        self.put_writer_shaped_incident(1, evidence=['sessions/resolved.json'])
+        incidents, warnings = self.read_incidents()
+        self.assertEqual([], warnings)
+        self.assertEqual([('Opened cause', ['sessions/resolved.json'])],
+                         [(item['cause'], item['evidence']) for item in incidents['resolved']])
+
+    def test_a_resolved_record_without_evidence_keeps_its_own_cause_and_takes_evidence_from_opened(self):
+        self.put_writer_shaped_incident(1, cause='Resolved cause')
+        incidents, warnings = self.read_incidents()
+        self.assertEqual([], warnings)
+        self.assertEqual([('Resolved cause', ['sessions/opened.json'])],
+                         [(item['cause'], item['evidence']) for item in incidents['resolved']])
+
+    def test_invalid_present_cause_or_evidence_in_a_writer_shaped_resolved_record_hides_the_incident(self):
+        invalid = {'non-string cause': {'cause': ['x']}, 'null cause': {'cause': None}, 'null evidence': {'evidence': None}}
+        for label, changes in invalid.items():
+            with self.subTest(label):
+                self.root_reset()
+                incident_id = self.put_writer_shaped_incident(1, **changes)
+                incidents, warnings = self.read_incidents()
+                self.assertEqual({'open': [], 'resolved': []}, incidents)
+                self.assertEqual([f'incidents/{incident_id}/resolved.json: invalid incident record'], warnings)
+
     def test_folders_not_named_by_a_canonical_uuid_are_skipped_with_a_fixed_warning(self):
         upper = incident_uuid(5).upper()
         for name in ('not-a-uuid', upper, incident_uuid(5).replace('-', '')):

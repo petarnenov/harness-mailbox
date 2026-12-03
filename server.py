@@ -338,18 +338,25 @@ def is_canonical_uuid(value):
         return False
 
 
-def incident_item(record, incident_id, record_type, slot_fields):
-    """The validated fields of an incident record, or None when it is malformed."""
+def incident_item(record, incident_id, record_type, slot_fields, inherited=None):
+    """The validated fields of an incident record, or None when it is malformed.
+
+    `inherited` holds the cause and evidence for a record that does not carry them itself."""
     if not isinstance(record, dict) or record.get('id') != incident_id or record.get('type') != record_type:
         return None
     if any(parse_slot(record.get(name)) is None for name in slot_fields):
         return None
-    evidence = record.get('evidence')
+    own = {name: record[name] for name in ('cause', 'evidence') if name in record}
+    cause_and_evidence = {**(inherited or {}), **own}
+    evidence = cause_and_evidence.get('evidence')
     if not isinstance(evidence, list) or not all(isinstance(path, str) for path in evidence):
         return None
-    if not all(isinstance(record.get(name), str) for name in ('detector', 'subject', 'cause')):
+    if not isinstance(cause_and_evidence.get('cause'), str):
         return None
-    item = {name: record[name] for name in ('id', 'detector', 'subject', 'cause', 'evidence', *slot_fields)}
+    if not all(isinstance(record.get(name), str) for name in ('detector', 'subject')):
+        return None
+    item = {name: record[name] for name in ('id', 'detector', 'subject', *slot_fields)}
+    item.update(cause_and_evidence)
     if record_type == 'incident_resolved':
         minutes = record.get('duration_minutes')
         if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 0:
@@ -498,7 +505,8 @@ class OrphanRiskReader:
         if not os.path.lexists(resolved_path):
             return 'open', opened
         resolved = incident_item(read_json(self.root, resolved_path, self.warnings), directory.name, 'incident_resolved',
-                                 (*INCIDENT_SLOT_FIELDS, *RESOLVED_SLOT_FIELDS))
+                                 (*INCIDENT_SLOT_FIELDS, *RESOLVED_SLOT_FIELDS),
+                                 inherited={name: opened[name] for name in ('cause', 'evidence')})
         if resolved is None:
             self.warnings.append(f'{record_label(self.root, resolved_path)}: invalid incident record')
             return None
