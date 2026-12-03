@@ -206,3 +206,48 @@
 Да се изисква ли записано `approved_by` (човек) за G2 преди merge? Това **променя** инструкцията от 2026-11-15 („локалното G2 приемане от оркестратора е достатъчно“). Затова е решение само на потребителя, не задача.
 
 **Решение (2026-12-02):** потребителят реши да остане както е: G2 приемането от оркестратора е достатъчно за merge, без допълнително `approved_by` от човек. Кой е взел решението вече се вижда в таба Governance (`decided_by`).
+
+
+## 13. Статус на находките (2026-12-03)
+
+Ревю на анализа спрямо кода на `main` (база `9bfc814`) и поправки в същия цикъл. Статуси: **ПОПРАВЕНО** (с доказателство), **РЕШЕНО** (изрично решение на потребителя или отлагане в този документ), **ПРИЕТ РИСК** (решение на потребителя от 2026-12-03), **ПО ДИЗАЙН**.
+
+### Наблюдаемост
+| # | Статус | Доказателство |
+|---|---|---|
+| O1 | ПОПРАВЕНО | `server.py` логва през `logging` (логер `dashboard`, един JSON ред на заявка). CLI скриптовете умишлено завършват с един фиксиран ред (README, раздел Validation) |
+| O2 | ПОПРАВЕНО | `log_request`/`log_error`/`log_message` в `server.py`; заглавие `X-Request-Id` във всеки отговор |
+| O3 | ПОПРАВЕНО | четирите 500 пътя логват traceback (`logger.exception`); тялото остава фиксиран текст |
+| O4 | ПОПРАВЕНО | нов `GET /readyz` (503 `not_ready`, когато `MAILBOX_ROOT` не е четима директория). `/healthz` остава liveness по §K5.2 |
+| O5 | ПРИЕТ РИСК (частично невярна находка) | compose наследява `HEALTHCHECK` от `Dockerfile:8`, т.е. healthcheck има. Docker не рестартира контейнер само защото е unhealthy; статусът се вижда в `make health`, `docker ps` и от watcher-а (`dashboard_unreachable`). Решение на потребителя от 2026-12-03 |
+| O6 | ПОПРАВЕНО | нов `GET /metrics` (Prometheus текст, затворен набор етикети за route) |
+| O7 | ПОПРАВЕНО | `PendingWork.gate_loadable()`; tick записът получава `errors` ред `dispatch gate could not be loaded` |
+| O8 | ПОПРАВЕНО | `factory_health` + детектор `status_runner_stale` (фази 1–2) |
+| O9 | РЕШЕНО (отложено) | OTel етап 3, раздел 9 (R3, R14) |
+| O10 | ПОПРАВЕНО | `mailbox-watcher` + PushNotification; оркестраторът вече също получава инцидентите (L1) |
+| O11 | ПОПРАВЕНО | колектор и `TelemetryReader` (фаза 3) |
+
+### Управление
+| # | Статус | Доказателство |
+|---|---|---|
+| G1 | ПОПРАВЕНО | `team-setup.yml`: `make check`, `make coverage`, node тестове на hooks, `render-agents --check` |
+| G2 | ПРИЕТ РИСК | директни push-ове в `main` без задължителни checks и без CODEOWNERS (единствен собственик); ruleset-ът не се променя |
+| G3 | ПОПРАВЕНО (проверка за присъствие) | `run-close-hook.mjs` не затваря `done` HIGH run (loop ≥ `da.loop@2026-12-03.1`) без ред `G2: approved|authorized` в `## Gates` |
+| G4 | ПРИЕТ РИСК | run логовете с G1/G2 одобренията остават локални и git-ignored |
+| G5 | РЕШЕНО | раздел 12 (2026-12-02) |
+| G6 | ПОПРАВЕНО | Stop hook `writer-done` в `.claude/agents/da-python-writer.md` |
+| G7 | ПОПРАВЕНО | проектен `.claude/settings.json` |
+| G8 | ПО ДИЗАЙН | `.claude/skills/da.loop/references/hosts.md` и `preflight.mjs --hooks` (`none` by design) |
+| G9 | ПОПРАВЕНО | hooks завършват с `da.loop hook not run: node is not on PATH` |
+| G10 | ПРИЕТ РИСК | записано в `references/hosts.md`; компенсиращи контроли: ролева граница, diff проверка, reviewer |
+| G11 | ПОПРАВЕНО | `g1-spec-review-hook.test.mjs` |
+
+### Цикълът на оркестратора (ревю 2026-12-03)
+| # | Находка | Статус | Доказателство |
+|---|---|---|---|
+| L1 | Оркестраторът не чете `incidents/` | ПОПРАВЕНО | `receive.py` връща `incidents`; reminder `review_incident`; playbook по детектори в orchestrator `SKILL.md` |
+| L2 | Уроците не стигат до правилата на оркестратора | ПОПРАВЕНО | книга `references/rulebook.md` (§O1–§O3); `learn.mjs` приема `orchestrator §O<n>` със същото ревю, прилагане и валидиране |
+| L3 | Телеметрията само се показва | ПОПРАВЕНО | детектор `telemetry_errors` |
+| L4 | Няма лимит за чакащи G1/G2 | ПОПРАВЕНО | детектор `gate_request_waiting` (60 мин) |
+| L5 | Неравномерни хостове | = G8/G10 | |
+| L6 | Watcher/status runner не тръгват след рестарт | ПРИЕТ РИСК | README и SKILL-овете го описват; status runner-ът остава вързан за оркестратора |

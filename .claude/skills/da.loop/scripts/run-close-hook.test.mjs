@@ -201,3 +201,81 @@ test('requiresAdrReview needs both tracked ADRs and a code writer delegation', (
     assert.equal(requiresAdrReview(root, withWriter), true);
     assert.equal(requiresAdrReview(root, '# x status: done\n## Delegations\nnone\n## Review\nda-python-writer\n'), false);
 });
+
+const G2_GAP = '`tier: HIGH` run without a `G2: approved|authorized` line under `## Gates` (step 9)';
+function g2Log({ tier = 'HIGH', status = 'done', loop = 'da.loop@2026-12-03.1', gates = ['- G2: approved by the user'], heading = 'Gates' } = {}) {
+    return [`# sample ticket: none tier: ${tier} start: 2026-12-03T10:00Z status: ${status} step: 10 loop: ${loop}`,
+        '## Tasks', '- [x] T1 · done', ...(heading === null ? [] : [`## ${heading}`, ...gates]), '## Evidence', 'LESSONS=OK',
+        '## Report', 'Changed one file.', '## Retro', 'No friction.', 'recurred: none', ''].join('\n');
+}
+test('C10 a done HIGH run at da.loop@2026-12-03.1 without a G2 line has the G2 gap', () => {
+    assert.deepEqual(closingGaps(LOG, g2Log({ gates: ['- G1: approved'] }), LEDGER), [G2_GAP]);
+});
+test('C10 a G2 line of the form "- G2: approved" or "G2: authorized" closes the gap', () => {
+    for (const line of ['- G2: approved', 'G2: authorized by the user on 2026-12-03', '  - G2: approved', '- G2: approved; ticket none']) {
+        assert.deepEqual(closingGaps(LOG, g2Log({ gates: ['- G1: approved', line] }), LEDGER), [], line);
+    }
+});
+test('C10 a G2 line that does not say approved or authorized does not close the gap', () => {
+    for (const line of ['- G2: pending', '- G2: unapproved', '- G2:approved', '- G2 approved', '- g2: approved', '- G22: approved', '- not G2: approved']) {
+        assert.deepEqual(closingGaps(LOG, g2Log({ gates: [line] }), LEDGER), [G2_GAP], line);
+    }
+});
+test('C10 a run at an older loop version is not asked for a G2 line', () => {
+    for (const loop of ['da.loop@2026-12-02.3', 'da.loop@2026-12-02.99', 'da.loop@2026-11-30.1', 'da.loop@2025-12-03.5']) {
+        assert.deepEqual(closingGaps(LOG, g2Log({ loop, gates: [] }), LEDGER), [], loop);
+    }
+});
+test('C10 loop versions at or after the cut-over are asked for a G2 line, compared numerically', () => {
+    for (const loop of ['da.loop@2026-12-03.1', 'da.loop@2026-12-03.2', 'da.loop@2026-12-03.9', 'da.loop@2026-12-03.10',
+        'da.loop@2026-12-03.100', 'da.loop@2026-12-04.1', 'da.loop@2027-01-01.1', 'da.loop@2026-12-04.0']) {
+        assert.deepEqual(closingGaps(LOG, g2Log({ loop, gates: [] }), LEDGER), [G2_GAP], loop);
+    }
+});
+test('C10 minor 0 on the cut-over date is older than minor 1', () => {
+    assert.deepEqual(closingGaps(LOG, g2Log({ loop: 'da.loop@2026-12-03.0', gates: [] }), LEDGER), []);
+});
+test('C10 a run without a readable loop version is not asked for a G2 line', () => {
+    for (const loop of ['none', 'da.loop@unknown', 'da.loop@2026-12-03']) {
+        assert.deepEqual(closingGaps(LOG, g2Log({ loop, gates: [] }), LEDGER), [], loop);
+    }
+});
+test('C10 only a done HIGH run needs a G2 line: other tiers and statuses are not asked', () => {
+    for (const tier of ['MEDIUM', 'LOW', 'HIGHER']) {
+        assert.deepEqual(closingGaps(LOG, g2Log({ tier, gates: [] }), LEDGER), [], tier);
+    }
+    for (const status of ['stopped', 'escalated']) {
+        assert.deepEqual(closingGaps(LOG, g2Log({ status, gates: [] }), LEDGER), [], status);
+    }
+    assert.deepEqual(closingGaps(LOG, g2Log({ status: 'running', gates: [] }), LEDGER), []);
+    assert.deepEqual(closingGaps(LOG, g2Log({ status: 'waiting-user', gates: [] }), LEDGER), []);
+});
+test('C10 a G2 line in another section does not count', () => {
+    for (const heading of ['Report', 'Evidence', 'Retro', 'Tasks']) {
+        const text = g2Log({ gates: [] }).replace(`## ${heading}\n`, `## ${heading}\n- G2: approved\n`);
+        assert.deepEqual(closingGaps(LOG, text, LEDGER), [G2_GAP], heading);
+    }
+});
+test('C10 a G2 line after the next heading does not count for ## Gates', () => {
+    assert.deepEqual(closingGaps(LOG, g2Log({ gates: ['- G1: approved'] }).replace('## Evidence', '## Evidence\n- G2: approved'), LEDGER), [G2_GAP]);
+});
+test('C10 a G2 line under a heading that only starts with Gates does not count', () => {
+    assert.deepEqual(closingGaps(LOG, g2Log({ heading: 'Gates old' }), LEDGER), [G2_GAP]);
+});
+test('C10 a run log without a ## Gates section has the G2 gap', () => {
+    assert.deepEqual(closingGaps(LOG, g2Log({ heading: null }), LEDGER), [G2_GAP]);
+});
+test('C10 an empty ## Gates section has the G2 gap', () => {
+    assert.deepEqual(closingGaps(LOG, g2Log({ gates: [] }), LEDGER), [G2_GAP]);
+});
+test('C10 the G2 gap is reported next to other gaps, not instead of them', () => {
+    const gaps = closingGaps(LOG, g2Log({ gates: [] }).replace('- [x] T1', '- [ ] T1'), LEDGER, { dirtyPaths: ['a'] });
+    assert.equal(gaps.length, 3); assert.ok(gaps.includes(G2_GAP));
+});
+test('C10 stopReason blocks a done HIGH run without G2 and passes it with one', () => {
+    assert.match(stopReason(`/r/${LOG}`, g2Log({ gates: [] }), LEDGER), /G2: approved\|authorized/);
+    assert.equal(stopReason(`/r/${LOG}`, g2Log(), LEDGER), null);
+});
+test('protect: a LOW done run at the previous loop version stays closed without Gates', () => {
+    assert.deepEqual(closingGaps(LOG, runLog(), LEDGER), []);
+});

@@ -159,6 +159,33 @@ def pending(root, endpoint):
     return requests
 
 
+def open_incident(folder):
+    """The incident item of one incidents/<UUID> folder, or None unless it is a valid open incident."""
+    if not UUID.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
+        return None
+    if os.path.lexists(folder / 'resolved.json'):
+        return None
+    opened = read_json(folder / 'opened.json')
+    if not isinstance(opened, dict) or opened.get('type') != 'incident_opened' or opened.get('id') != folder.name:
+        return None
+    fields = {key: opened.get(key) for key in ('detector', 'subject', 'first_seen')}
+    if not all(isinstance(value, str) for value in fields.values()):
+        return None
+    return dict(id=folder.name, path=f'incidents/{folder.name}/opened.json', **fields, step='review_incident')
+
+
+def open_incidents(root):
+    """Open incidents in name order; an absent, unreadable or unsafe incidents folder yields none."""
+    folder = root / 'incidents'
+    try:
+        if folder.is_symlink() or folder.resolve() != folder or not folder.is_dir():
+            return []
+        found = (open_incident(path) for path in sorted(folder.iterdir()))
+        return [item for item in found if item]
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, type=Path)
@@ -220,14 +247,15 @@ def attach_context(root, items, task_id_of):
 
 def receive(args):
     if not args.active_goal:
-        return dict(state='idle', requests=[], context=attach_context(args.root, [], named_task))
+        return dict(state='idle', requests=[], incidents=open_incidents(args.root.resolve()),
+                    context=attach_context(args.root, [], named_task))
     root = args.root.resolve()
     requests = pending(root, args.endpoint)
     if not requests and args.wait and not args.wake_confirmed:
         time.sleep(args.wait)
         requests = pending(root, args.endpoint)
     state = 'pending' if requests else ('yield' if args.wake_confirmed else 'wait')
-    return dict(state=state, requests=requests, context=attach_context(root, requests, lambda item: named_task(root, item)))
+    return dict(state=state, requests=requests, incidents=open_incidents(root), context=attach_context(root, requests, lambda item: named_task(root, item)))
 
 
 if __name__ == '__main__':

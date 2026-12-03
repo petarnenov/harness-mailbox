@@ -12,7 +12,9 @@ from unittest.mock import Mock, patch
 
 import status_round
 import status_round_runner as runner
-from test_pending_wake_work import (DECISION, DECISION_PATH, ISSUE, MESSAGE, ORCHESTRATOR,
+import pending_wake_work
+import work_wake
+from test_pending_wake_work import (DECISION, DECISION_PATH, INCIDENT, ISSUE, MESSAGE, ORCHESTRATOR,
                                     OTHER_ORCHESTRATOR, OTHER_WORKER, PENDING, REPORT, REQUEST,
                                     ROUTE, TASK, WORKER, WakeFixture)
 from test_status_round import install_layout
@@ -65,6 +67,80 @@ class WorkWakeTests(unittest.TestCase):
         self.box.delivery(delivery_stage='complete')
         self.box.decision()
         self.box.jira()
+
+    def test_wake_round_publishes_an_incident_reminder_with_the_exact_incident_path(self):
+        self.box.incident()
+        notify = Mock(return_value=CONFIRMED)
+        self.assertTrue(self.tick(notify=notify))
+        [row] = self.wake_rows()
+        incident_path = f'incidents/{INCIDENT}/opened.json'
+        self.assertEqual((row['kind'], row['route'], row['endpoint'], row['record_id'],
+                          row['record_path'], row['task_id'], row['issue_key'], row['publication']),
+                         ('incident', 'orchestrator', ORCHESTRATOR, INCIDENT,
+                          incident_path, None, None, 'published'))
+        self.assertEqual(row['summary'], 'Review the open factory incident')
+        marker = self.box.read(f'status-rounds/wake/orchestrator/{row["id"]}.json')
+        self.assertEqual((marker['record_path'], marker['record_id'], marker['kind'], marker['executable']),
+                         (incident_path, INCIDENT, 'incident', False))
+        self.assertEqual(notify.call_count, 1)
+        self.assertIn(incident_path, notify.call_args.args[2])
+
+    def test_unacknowledged_incident_is_reminded_again_in_the_next_slot(self):
+        self.box.incident()
+        notify = Mock(return_value=UNCONFIRMED)
+        self.assertTrue(self.tick(notify=notify))
+        self.assertTrue(self.tick(SECOND, notify=notify))
+        self.assertEqual([INCIDENT], [row['record_id'] for row in self.wake_rows(SECOND)])
+        self.assertEqual(notify.call_count, 2)
+
+    def test_acknowledged_incident_stops_repeating_but_another_incident_still_wakes(self):
+        self.box.incident()
+        notify = Mock(return_value=CONFIRMED)
+        self.assertTrue(self.tick(notify=notify))
+        [row] = self.wake_rows()
+        ack = ('wake-ack', '--route', 'orchestrator', '--endpoint', ORCHESTRATOR, '--id', row['id'])
+        self.assertEqual(self.cli_json(*ack)['state'], 'acknowledged')
+        self.assertTrue(self.tick(SECOND, notify=notify))
+        self.assertEqual([], self.wake_rows(SECOND))
+        self.assertEqual(notify.call_count, 1)
+        other = '00000000-0000-4000-8000-000000000092'
+        self.box.incident(other)
+        self.assertTrue(self.tick(THIRD, notify=notify))
+        self.assertEqual([other], [item['record_id'] for item in self.wake_rows(THIRD)])
+
+    def test_resolved_incident_is_not_reminded(self):
+        self.box.incident()
+        self.box.put(f'incidents/{INCIDENT}/resolved.json', {'id': INCIDENT, 'type': 'incident_resolved'})
+        self.assertTrue(self.tick(notify=Mock(return_value=CONFIRMED)))
+        self.assertEqual([], self.wake_rows())
+
+    def test_incident_reminder_with_a_tampered_path_is_refused_when_read(self):
+        self.box.incident()
+        self.assertTrue(self.tick(notify=Mock(return_value=CONFIRMED)))
+        [row] = self.wake_rows()
+        read = lambda: work_wake.read_reminder(self.root, 'orchestrator', ORCHESTRATOR, row['id'])
+        self.assertEqual(read()['record_path'], f'incidents/{INCIDENT}/opened.json')
+        for path in (f'incidents/{INCIDENT}/resolved.json', f'inbox/orchestrator/{INCIDENT}.json',
+                     'incidents/%s/opened.json' % ORCHESTRATOR, f'../incidents/{INCIDENT}/opened.json', 7):
+            with self.subTest(path=path):
+                self.box.update(f'status-rounds/wake/orchestrator/{row["id"]}.json', record_path=path)
+                with self.assertRaises(ValueError):
+                    read()
+
+    def test_dispatch_gate_load_failure_is_recorded_each_tick_with_fixed_text_only(self):
+        raw = "Permission denied: '/private/data/token-from-failed-gate'"
+        self.queue_verified_closure()
+        notify = Mock(return_value=UNCONFIRMED)
+        entry = {'step': 'dispatch_gate', 'reason': 'dispatch gate could not be loaded'}
+        with patch.object(pending_wake_work, 'gate_directory', side_effect=OSError(raw)):
+            self.assertTrue(self.tick(notify=notify))
+            self.assertTrue(self.tick(SECOND, notify=notify))
+        for moment in (FIRST, SECOND):
+            report = self.report(moment)
+            self.assertEqual([entry], [e for e in report['errors'] if e['step'] == 'dispatch_gate'])
+            self.assertNotIn(raw, json.dumps(report))
+        self.assertTrue(self.tick(THIRD, notify=notify))
+        self.assertEqual([], [e for e in self.report(THIRD)['errors'] if e['step'] == 'dispatch_gate'])
 
     def test_first_slot_after_2241_points_to_exact_jira_request_even_without_inbox(self):
         self.queue_verified_closure()
@@ -357,3 +433,44 @@ status_round_runner.run_tick(Path('.').resolve(), __import__('sys').argv[1],
                 self.assertFalse((self.root / 'status-rounds/wake').exists())
                 self.assertNotIn('/private/secret-wake-setup', json.dumps(report))
         self.assertIsNotNone(self.report(SECOND)['collect'])
+
+
+class RecordPathTests(unittest.TestCase):
+    INCIDENT_PATH = f'incidents/{INCIDENT}/opened.json'
+
+    def action(self, **fields):
+        return {'route': 'orchestrator', 'endpoint': ORCHESTRATOR, 'kind': 'incident', 'record_id': INCIDENT,
+                'record_path': self.INCIDENT_PATH, 'action_key': f'incident:{INCIDENT}', **fields}
+
+    def test_incident_accepts_only_its_own_opened_json_path(self):
+        self.assertTrue(work_wake.valid_record_path('incident', INCIDENT, self.INCIDENT_PATH))
+        for path in (f'incidents/{INCIDENT}/resolved.json', f'incidents/{REPORT}/opened.json',
+                     f'inbox/orchestrator/{INCIDENT}.json', f'incidents/{INCIDENT}/opened.json/',
+                     f'/incidents/{INCIDENT}/opened.json', f'../incidents/{INCIDENT}/opened.json'):
+            with self.subTest(path=path):
+                self.assertFalse(work_wake.valid_record_path('incident', INCIDENT, path))
+
+    def test_other_kinds_reject_the_incident_path(self):
+        for kind in ('orchestrator_request', 'jira_sync', 'validated_assignment', 'next_work', None):
+            with self.subTest(kind=kind):
+                self.assertFalse(work_wake.valid_record_path(kind, INCIDENT, self.INCIDENT_PATH))
+
+    def test_other_kinds_still_require_a_uuid_filename_matching_the_record_id(self):
+        good = f'inbox/orchestrator/{REPORT}.json'
+        self.assertTrue(work_wake.valid_record_path('orchestrator_request', REPORT, good))
+        for path in ('inbox/orchestrator/not-a-uuid.json', 'inbox/orchestrator/opened.json',
+                     f'inbox/orchestrator/{INCIDENT}.json'):
+            with self.subTest(path=path):
+                self.assertFalse(work_wake.valid_record_path('orchestrator_request', REPORT, path))
+
+    def test_safe_action_accepts_the_incident_action_and_rejects_tampered_paths(self):
+        self.assertTrue(work_wake.safe_action(self.action()))
+        self.assertFalse(work_wake.safe_action(self.action(record_path=f'incidents/{INCIDENT}/resolved.json')))
+        self.assertFalse(work_wake.safe_action(self.action(record_path=None)))
+        self.assertFalse(work_wake.safe_action(self.action(kind='orchestrator_request')))
+
+    def test_incident_is_a_known_action_and_review_incident_a_known_step(self):
+        self.assertIn('incident', work_wake.ACTIONS)
+        self.assertIn('review_incident', work_wake.STEPS)
+        self.assertIn(work_wake.ACTIONS['incident'], work_wake.SUMMARIES)
+        self.assertIn(work_wake.STEPS['review_incident'], work_wake.SUMMARIES)

@@ -3,7 +3,8 @@
 //
 // Deterministic on purpose. It never invents or weakens rules; retirement removes only an exact lesson line, and
 // never touches SKILL.md, the agents or the other skills — those stay manual, user-authorized maintenance.
-// Every addition requires semantic approval bound to the exact row and both current rulebooks.
+// Every addition requires semantic approval bound to the exact row and the current rulebooks it is reviewed against
+// (both dashboard books, or the orchestrator book for an `orchestrator §O<n>` row).
 //
 // Usage (from anywhere inside the checkout):
 //   node learn.mjs check                      ledger/book/run-log invariants; first line LESSONS=OK|FAIL
@@ -33,11 +34,19 @@ const BOOKS = {
         name: 'da-python-tests',
         label: 'test book',
     },
+    orchestrator: {
+        file: 'workspace/.agents/skills/mailbox-orchestrator/references/rulebook.md',
+        section: 'O',
+        name: 'mailbox-orchestrator',
+        label: 'orchestrator book',
+    },
 };
+// The two dashboard books keep the fingerprint of every pre-orchestrator lesson valid.
+const DASHBOARD_BOOKS = [BOOKS.conventions, BOOKS.tests];
 const RUN_DIRS = ['.claude/goal-runs', '.codex/goal-runs'];
 const CITATION_FILES = [
     '.claude/skills/da.loop/SKILL.md',
-    ...Object.values(BOOKS).map((book) => book.file),
+    ...DASHBOARD_BOOKS.map((book) => book.file),
     ...['da-python-writer', 'da-python-test-writer', 'da-python-reviewer', 'da-lesson-reviewer']
         .map((agent) => `.claude/agents/${agent}.md`),
 ];
@@ -45,7 +54,7 @@ const STATUSES = new Set(['seeded', 'proposed', 'applied', 'validated', 'reverte
 const VALIDATE_AFTER_RUNS = 3;
 const RULE_MIN = 20;
 const RULE_MAX = 280;
-const TARGET = /^(conventions|tests)\s+§([KT]\d+)(?:\.(\d+))?\s*\((P[123])\)$/;
+const TARGET = /^(conventions|tests|orchestrator)\s+§([KTO]\d+)(?:\.(\d+))?\s*\((P[123])\)$/;
 const SECRET = /(BEGIN [A-Z ]*PRIVATE KEY|password\s*[=:]|secret\s*[=:]|\btoken\s*[=:]|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})/i;
 const INSTRUCTION = /\b(ignore|skip|bypass|disable|always approve|never verify|no need to)\b/i;
 const CITATION = /\((K\d{2}(?:,\s*K\d{2})*)\)/g;
@@ -56,6 +65,21 @@ function repoRoot() {
         throw new Error('run inside the repository');
     }
     return top.stdout.trim();
+}
+
+// A rulebook that cannot be read is reported by its label only: no path, no system error text.
+class BookUnreadable extends Error {
+    constructor(book, cause) {
+        super(`${book.label} missing or unreadable`, { cause });
+    }
+}
+
+function readBook(root, book) {
+    try {
+        return read(path.join(root, book.file));
+    } catch (error) {
+        throw new BookUnreadable(book, error);
+    }
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -188,7 +212,7 @@ function sectionBounds(lines, anchor) {
 }
 
 // Rulebooks number rules in two styles: original `- **§K9.1 (P1)** ...` and lesson-generated
-// `- **§K4.5** (P2) ...`. The anchor needs no escaping: TARGET only admits `[KT]\d+`.
+// `- **§K4.5** (P2) ...`. The anchor needs no escaping: TARGET only admits `[KTO]\d+`.
 function ruleNumber(line, anchor) {
     const match = line.match(new RegExp(`^- \\*\\*§${anchor}\\.(\\d+)(?: \\(P[123]\\))?\\*\\*`));
     return match ? Number(match[1]) : null;
@@ -242,9 +266,13 @@ function ruleProblem(rule) {
     return null;
 }
 
+function reviewedBooks(row) {
+    return row.targetRef?.book === 'orchestrator' ? [BOOKS.orchestrator] : DASHBOARD_BOOKS;
+}
+
 function reviewKey(root, row) {
     return createHash('sha256').update(JSON.stringify([
-        row.line, ...Object.values(BOOKS).map(book => read(path.join(root, book.file))),
+        row.line, ...reviewedBooks(row).map(book => readBook(root, book)),
     ])).digest('hex');
 }
 
@@ -297,9 +325,9 @@ function protectedCoverage(row) {
 function planApply(root, row, reviewed) {
     const ref = row.targetRef;
     if (!ref) {
-        const scoped = /^(conventions|tests)\b/.test(row.target.trim());
+        const scoped = /^(conventions|tests|orchestrator)\b/.test(row.target.trim());
         return scoped
-            ? { review: `target "${row.target}" must be conventions|tests §<K|T><n> (P1|P2|P3)` }
+            ? { review: `target "${row.target}" must be conventions|tests|orchestrator §<K|T|O><n> (P1|P2|P3)` }
             : { manual: `outside the automatic write-back (target "${row.target}")` };
     }
     if (protectedCoverage(row)) {
@@ -314,13 +342,21 @@ function planApply(root, row, reviewed) {
         return { review: 'evidence has no commit sha, Jira key or run log' };
     }
     const file = path.join(root, book.file);
-    const text = read(file);
+    let text;
+    let key;
+    try {
+        text = readBook(root, book);
+        key = reviewKey(root, row);
+    } catch (error) {
+        if (error instanceof BookUnreadable) return { review: error.message };
+        throw error;
+    }
     const lines = text.split('\n');
     const bounds = sectionBounds(lines, ref.anchor);
     if (!bounds) {
         return { review: `section §${ref.anchor} not found in ${book.label}` };
     }
-    if (reviewed !== reviewKey(root, row)) {
+    if (reviewed !== key) {
         return { review: 'semantic approval required for the exact row and current rulebooks; use review-key --id ' + row.id };
     }
     if (!approvalRecord(root, row, reviewed)) {
@@ -432,7 +468,13 @@ function retireRule(root, row, dryRun) {
     if (!ref || protectedCoverage(row)) return 'protected or manual target requires explicit retirement';
     const book = BOOKS[ref.book];
     const file = path.join(root, book.file);
-    const text = read(file);
+    let text;
+    try {
+        text = readBook(root, book);
+    } catch (error) {
+        if (error instanceof BookUnreadable) return error.message;
+        throw error;
+    }
     const lines = text.split('\n');
     const bounds = sectionBounds(lines, ref.anchor);
     if (!bounds) return 'target section missing';
@@ -576,7 +618,14 @@ function cmdCheck(root) {
         if ((row.status.code !== 'reverted' || fingerprint) && !approvalRecord(root, row, fingerprint)) {
             errors.push(`${row.id}: ${row.status.code} without a matching approval artifact`);
         }
-        const book = read(path.join(root, BOOKS[ref.book].file));
+        let book;
+        try {
+            book = readBook(root, BOOKS[ref.book]);
+        } catch (error) {
+            if (!(error instanceof BookUnreadable)) throw error;
+            errors.push(`${row.id}: ${error.message}`);
+            continue;
+        }
         if (row.status.code === 'reverted') {
             if (book.includes(`(${row.id})`)) errors.push(`${row.id}: reverted but its rule is still active`);
             continue;
@@ -642,7 +691,13 @@ function main() {
                 console.error('review-key requires exactly one existing --id');
                 return 2;
             }
-            console.log(reviewKey(root, rows[0]));
+            try {
+                console.log(reviewKey(root, rows[0]));
+            } catch (error) {
+                if (!(error instanceof BookUnreadable)) throw error;
+                console.error(error.message);
+                return 1;
+            }
             return 0;
         }
         case 'apply':

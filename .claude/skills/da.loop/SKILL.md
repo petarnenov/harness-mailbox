@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-02.3
+LOOP: da.loop@2026-12-03.1
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -204,6 +204,8 @@ A run is closed only when all of these hold:
 - its row under `## Runs` in `lessons.md`;
 - a `LESSONS=OK|FAIL` line under `## Evidence`;
 - for `done` only: every task ticked;
+- for `done` with `tier: HIGH` and a header `loop:` of `da.loop@2026-12-03.1` or later: a `G2: approved` or
+  `G2: authorized` line under `## Gates` (the close hook checks that the line is present, not the decision itself);
 - when the repository tracks an ADR directory and `## Delegations` names `da-python-writer`: a last
   `ADR-review:` line that says `PASS` (step 5, ADR compliance check);
 - a clean working tree: everything the run changed is committed and `git status --porcelain=v1 -uall` prints
@@ -466,8 +468,10 @@ The loop learns from every run by itself. After the report, in the same run:
 
 1. Write the retro from concrete friction; `none` is a valid answer. End `## Retro` with `recurred: K12, K30`
    when an already applied rule's signal showed up again, otherwise `recurred: none`.
-2. File each reusable lesson as one row under `## Lessons` in `lessons.md`: `target: conventions §K<n> (P1|P2|P3)`
-   or `target: tests §T<n> (P1|P2|P3)` — the section that owns the concern — one imperative `rule` sentence
+2. File each reusable lesson as one row under `## Lessons` in `lessons.md`: `target: conventions §K<n> (P1|P2|P3)`,
+   `target: tests §T<n> (P1|P2|P3)` or, for a mailbox orchestrator lesson, `target: orchestrator §O<n> (P1|P2|P3)`
+   (book `workspace/.agents/skills/mailbox-orchestrator/references/rulebook.md`; evidence may be an incident id or a
+   `docs/retrospectives/` path) — the section that owns the concern — one imperative `rule` sentence
    (≤280 characters, no secrets, no customer data) and `evidence` (commit, ticket key or run log). Add the run row
    under `## Runs` in the existing contiguous table, without blank lines between rows.
 3. Run `sh <this skill's dir>/scripts/da-node.sh learn.mjs apply`. All new rulebook rules require semantic
@@ -477,8 +481,8 @@ The loop learns from every run by itself. After the report, in the same run:
    structurally manual-only regardless of wording. Coverage/threshold/percent/bar proposals in other sections
    also require explicit maintenance. These text checks are conservative diagnostics, not semantic proof;
    every other proposal still needs an auditable reviewer approval.
-4. Send every `review` row to `da-lesson-reviewer` on Claude, Codex or Copilot with the exact row, **both complete
-   current rulebooks**, evidence and the output of `learn.mjs review-key --id Kxx`. The fingerprint identifies
+4. Send every `review` row to `da-lesson-reviewer` on Claude, Codex or Copilot with the exact row, **the complete
+   current rulebooks of its target** (both dashboard books, or the orchestrator book for an `orchestrator` target), evidence and the output of `learn.mjs review-key --id Kxx`. The fingerprint identifies
    the reviewed inputs; computing it is not approval. Copy the reviewer's three-line artifact verbatim into
    `## Review` of the current `.claude/goal-runs/*.md` run log (outside a code fence):
    ```text

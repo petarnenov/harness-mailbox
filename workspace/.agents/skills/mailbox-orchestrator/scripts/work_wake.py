@@ -27,6 +27,7 @@ ACTIONS = {
     'orchestrator_decision': 'Reconcile the accepted decision and its remaining action',
     'jira_sync': 'Reconcile the pending Jira operation',
     'next_work': 'A released worker has eligible work in the active goal',
+    'incident': 'Review the open factory incident',
 }
 NEXT_FIELDS = ('goal_id', 'completed_task_id', 'worker_endpoint', 'work_kind')
 WORK_KINDS = {'verification': 'verification', 'baseline_g1': 'baseline assessment and G1 planning',
@@ -47,6 +48,7 @@ STEPS = {
     'reconcile_blocker': 'Reconcile the recorded blocker decision',
     'review_post_merge': 'Review the post-merge evidence',
     'reconcile_post_merge': 'Reconcile the accepted post-merge verification',
+    'review_incident': 'Review the open factory incident',
 }
 SUMMARIES = (*ACTIONS.values(), *JIRA_ACTIONS.values(), *STEPS.values())
 REASONS = {
@@ -155,6 +157,13 @@ def feedback(root, reminder):
     return fields
 
 
+def valid_record_path(kind, record_id, path):
+    """An incident points at its opened.json; every other record is a UUID-named file."""
+    if kind == 'incident':
+        return path == f'incidents/{record_id}/opened.json'
+    return matches(RECORD_PATH, path) and path.endswith('/' + record_id + '.json')
+
+
 def read_reminder(root, route, endpoint, ident):
     if not matches(ROUTE, route) or not matches(receive.UUID, endpoint) or not matches(receive.UUID, ident):
         raise ValueError('Invalid reminder identity')
@@ -164,8 +173,8 @@ def read_reminder(root, route, endpoint, ident):
             or not matches(receive.UUID, record.get('record_id'))
             or not matches(receive.UUID, record.get('action_id'))
             or not valid_timestamp(record.get('recorded_at'))
-            or not matches(RECORD_PATH, record.get('record_path'))
-            or not record['record_path'].endswith('/' + record['record_id'] + '.json')
+            or not isinstance(record.get('record_path'), str)
+            or not valid_record_path(record.get('kind'), record['record_id'], record['record_path'])
             or record.get('summary') not in SUMMARIES
             or (record.get('task_id') is not None and not matches(receive.UUID, record['task_id']))
             or (record.get('issue_key') is not None and not matches(ISSUE, record['issue_key']))
@@ -207,8 +216,8 @@ def safe_action(action):
     return (isinstance(action, dict) and matches(ROUTE, action.get('route')) and
             matches(ENDPOINT, action.get('endpoint')) and
             isinstance(action.get('kind'), str) and action['kind'] in ACTIONS and
-            matches(receive.UUID, action.get('record_id')) and matches(RECORD_PATH, action.get('record_path')) and
-            action['record_path'].endswith('/' + action['record_id'] + '.json') and
+            matches(receive.UUID, action.get('record_id')) and isinstance(action.get('record_path'), str) and
+            valid_record_path(action['kind'], action['record_id'], action['record_path']) and
             isinstance(action.get('action_key'), str) and valid_next_fields(action))
 
 

@@ -61,6 +61,7 @@ NO_ORCHESTRATOR_LINE = 'status_round_runner: no orchestrator is running in this 
 START_LINE = 'status_round_runner: the runner could not be started'
 STOP_LINE = 'status_round_runner: the runner did not stop'
 WAKE_LINE = 'status_round_runner: the work reminder could not be processed'
+GATE_LINE = 'dispatch gate could not be loaded'
 NO_PREVIOUS_ROUND = 'no status request exists for the previous slot'
 UNREADABLE_TICK = 'the newest tick record could not be read'
 
@@ -416,6 +417,8 @@ def add_wake_results(root, tick, status_round, record, notify):
     try:
         if wake is None or pending is None:
             raise RunnerError(WAKE_LINE)
+        if not pending.PendingWork(root, tick.endpoint, status_round).gate_loadable():
+            record['errors'].append({'step': 'dispatch_gate', 'reason': GATE_LINE})
         report = pending.next_work_status(root, tick.endpoint, status_round)
         record['next_work'] = report
         actions = pending.pending_work(root, tick.endpoint, status_round, next_status=report)

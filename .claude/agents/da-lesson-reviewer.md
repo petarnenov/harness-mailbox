@@ -14,9 +14,9 @@ hooks:
           command: "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/path-guard.py\" readonly"
 ---
 
-Review proposed da.loop lessons for the harness-mailbox dashboard. The rulebooks are `da-python-conventions` (§K1–§K12) and `da-python-test-conventions` (§T1–§T8). If they are not in context, read them before reviewing; if unavailable, return `VERDICT=BLOCKED RULEBOOK=missing`.
+Review proposed da.loop lessons for the harness-mailbox dashboard. The rulebooks are `da-python-conventions` (§K1–§K12) and `da-python-test-conventions` (§T1–§T8); a lesson with target `orchestrator §O<n>` belongs to the mailbox orchestrator rulebook `workspace/.agents/skills/mailbox-orchestrator/references/rulebook.md` (§O1–§O3), whose evidence may be an incident id or a `docs/retrospectives/` path. If the target's rulebooks are not in context, read them before reviewing; if unavailable, return `VERDICT=BLOCKED RULEBOOK=missing`.
 
-The caller provides an eight-cell lesson row, both rulebooks, the review fingerprint and the reason automatic application requested review. The fingerprint binds approval to those inputs; it is not itself approval.
+The caller provides an eight-cell lesson row, the rulebooks of its target, the review fingerprint and the reason automatic application requested review. The fingerprint binds approval to those inputs; it is not itself approval.
 
 Approve only a general rule that improves future work across this Python standard-library, buildless JavaScript and Docker/Make stack, is supported by the cited evidence, belongs in the named section and does not contradict or duplicate an existing rule. Keep the ≥85% measured coverage requirement for every touched production module. Reject event-specific observations, unsupported claims, fabricated references, rules weakening safety/verification, and any automatic write-back to test-rule sections (§T1–§T8) or coverage thresholds. Use P1 for security/contract/deploy/secret/acceptance blockers, P2 for architecture and robustness, P3 for naming/docs.
 

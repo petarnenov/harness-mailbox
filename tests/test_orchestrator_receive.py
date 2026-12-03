@@ -319,7 +319,7 @@ class ReceiveContextTests(ReceiveFixture):
         self.add_task(self.task_id(1))
         self.publish_for(1)
         result = self.receive('--active-goal')
-        self.assertEqual({'state', 'requests', 'context'}, set(result))
+        self.assertEqual({'state', 'requests', 'incidents', 'context'}, set(result))
         self.assertEqual(('pending', self.message_id(1), 'inspect'), (result['state'], result['requests'][0]['id'], result['requests'][0]['step']))
 
     def test_a_task_that_is_no_graph_node_gets_no_entry_and_no_context_node(self):
@@ -376,7 +376,7 @@ class ReceiveContextTests(ReceiveFixture):
     def test_a_run_without_an_active_goal_stays_idle_with_an_empty_context(self):
         self.add_task(self.task_id(1))
         self.publish_for(1)
-        self.assertEqual({'state': 'idle', 'requests': [], 'context': {'available': True, 'packs': {}, 'omitted': 0}},
+        self.assertEqual({'state': 'idle', 'requests': [], 'incidents': [], 'context': {'available': True, 'packs': {}, 'omitted': 0}},
                          self.receive())
 
     def test_a_failing_context_leaves_exit_code_state_and_requests_as_without_the_failure(self):
@@ -412,7 +412,7 @@ class ReceiveContextTests(ReceiveFixture):
             with self.subTest(name), tempfile.TemporaryDirectory() as parent:
                 completed = self.run_receive_script(scripts_copy(parent, source) / 'receive.py', options=())
                 self.assertEqual((0, ''), (completed.returncode, completed.stderr))
-                self.assertEqual({'state': 'idle', 'requests': [], 'context': {'available': True, 'packs': {}, 'omitted': 0}},
+                self.assertEqual({'state': 'idle', 'requests': [], 'incidents': [], 'context': {'available': True, 'packs': {}, 'omitted': 0}},
                                  json.loads(completed.stdout))
 
     def test_receiving_in_an_installed_layout_with_a_pack_writes_no_file_into_the_mailbox(self):

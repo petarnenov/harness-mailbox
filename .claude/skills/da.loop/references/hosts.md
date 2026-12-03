@@ -23,4 +23,6 @@ Claude Code runs the gate hooks from `.claude/settings.json` in every session, w
 
 `sh .claude/skills/da.loop/scripts/da-node.sh preflight.mjs --hooks` prints this table as a host × gate matrix from the repository files (`wired`, `missing` or `none` by design) and exits 1 when a wiring is missing.
 
+Accepted limitation (user decision, 2026-12-03): `.claude/hooks/path-guard.py` recognises shell writes with regular expressions, and the test runners it allows for a role can run arbitrary code, so the guard does not stop a determined bypass. The compensating controls are the role boundary in the agent prompt, the main conversation's `git diff --name-only` check of each delegation and the reviewer, which treats a crossed boundary as a finding.
+
 Do not claim a hook is active because its config file exists. Check the running host's hook/trust state. Where a hook is unavailable, the written G1 and role-boundary rules still apply.

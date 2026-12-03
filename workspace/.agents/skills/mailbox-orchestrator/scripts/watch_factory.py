@@ -70,6 +70,15 @@ PROBE_TIMEOUT_SECONDS = 3
 DEFAULT_DASHBOARD_URL = 'http://127.0.0.1:17171'
 LOOPBACK_URL = re.compile(r'http://(127\.0\.0\.1|localhost):([0-9]{1,5})')
 DISPATCH_OPERATIONS = ('dispatch', 'validate')
+INBOX_FOLDER = 'inbox'
+ARCHIVE_FOLDER = 'archive'
+ORCHESTRATOR_ROUTE = 'orchestrator'
+GATE_REQUEST_TYPES = frozenset({'g1_request', 'g2_request', 'baseline_report_and_g1_request', 'gate_request'})
+GATE_WAIT_MINUTES = 60
+TELEMETRY_ERROR_MIN = 5
+TELEMETRY_WINDOW_MINUTES = 30
+TELEMETRY_ERROR_RATIO = 0.5
+WAKE_ENDPOINT = 'watch_factory'
 NIL_UUID = str(uuid.UUID(int=0))
 
 USAGE_LINE = 'watch_factory: invalid arguments'
@@ -99,6 +108,8 @@ DETECTORS = {
     'worker_blocked': Detector(2, 1, 'The worker reported blocked with a question for the orchestrator'),
     'dispatch_refused': Detector(1, 1, 'The newest dispatch gate result for the task is a refusal'),
     'dashboard_unreachable': Detector(2, 1, 'The dashboard health probe failed'),
+    'gate_request_waiting': Detector(1, 1, 'A gate request has had no decision for at least 60 minutes'),
+    'telemetry_errors': Detector(1, 1, 'A session recorded at least 5 errors, at least half of its requests, in the last 30 minutes'),
 }
 HEALTH_DEPENDENT = frozenset({'worker_unresponsive', 'worker_blocked'})
 
@@ -179,6 +190,21 @@ def load_dashboard_server():
         sys.dont_write_bytecode = previous
 
 
+def load_wake_siblings():
+    """(pending_wake_work, status_round) imported from this script's directory without writing bytecode; raises when either fails."""
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        directory = str(Path(__file__).resolve().parent)
+        if directory not in sys.path:
+            sys.path.insert(0, directory)
+        import pending_wake_work
+        import status_round
+        return pending_wake_work, status_round
+    finally:
+        sys.dont_write_bytecode = previous
+
+
 def loopback_endpoint(url):
     """(host, port) of a validated loopback dashboard URL."""
     match = LOOPBACK_URL.fullmatch(url)
@@ -211,6 +237,7 @@ class Services(NamedTuple):
     wait: Callable = real_wait
     probe: Callable = probe_dashboard
     load_server: Callable = load_dashboard_server
+    load_wake: Callable = load_wake_siblings
     spawn_watcher: Callable = spawn_detached_watcher
     send_signal: Callable = os.kill
 
@@ -511,6 +538,65 @@ def refused_anomalies(root):
     return found
 
 
+def decided_requests(root, services):
+    """The (task id, request id) keys of the decisions PendingWork matches; raises when the siblings or the records fail."""
+    pending_wake_work, status_round = services.load_wake()
+    return set(pending_wake_work.PendingWork(root, WAKE_ENDPOINT, status_round).decisions)
+
+
+def waiting_gate_requests(root, now):
+    """(task id, request id, path) of each unarchived gate request at least GATE_WAIT_MINUTES old, decided or not."""
+    folder = root / INBOX_FOLDER / ORCHESTRATOR_ROUTE
+    for name in json_names(folder):
+        request_id = canonical_uuid(name[:-len('.json')])
+        record = read_record(root, folder / name) if request_id else None
+        task_id = canonical_uuid(record.get('task_id')) if record else None
+        created = parse_created_at(record.get('created_at')) if record else None
+        if (task_id and created and record.get('id') == request_id and record.get('type') in GATE_REQUEST_TYPES
+                and now - created >= timedelta(minutes=GATE_WAIT_MINUTES)
+                and not os.path.lexists(root / ARCHIVE_FOLDER / ORCHESTRATOR_ROUTE / name)):
+            yield task_id, request_id, f'{INBOX_FOLDER}/{ORCHESTRATOR_ROUTE}/{name}'
+
+
+def gate_request_anomalies(root, now, services):
+    """The gate_request_waiting anomalies, or None when the answer is unknown."""
+    try:
+        waiting = list(waiting_gate_requests(root, now))
+        decided = decided_requests(root, services) if waiting else set()
+    except Exception:  # a missing or failing sibling must only make this detector unknown, whatever it raises
+        return None
+    return [anomaly('gate_request_waiting', f'{task_id}/{request_id}', [path])
+            for task_id, request_id, path in waiting if (task_id, request_id) not in decided]
+
+
+def telemetry_moment(text):
+    try:
+        return datetime.strptime(text, TIMESTAMP_FORMAT).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def failing_telemetry_session(session, now):
+    counts = [session.get(name) for name in ('api_requests', 'api_errors', 'tool_results', 'tool_failures')]
+    moment = telemetry_moment(session.get('last_event'))
+    if moment is None or not all(is_count(count) for count in counts) or now - moment > timedelta(minutes=TELEMETRY_WINDOW_MINUTES):
+        return False
+    requests, errors, results, failures = counts
+    failed = errors + failures
+    return failed >= TELEMETRY_ERROR_MIN and failed >= TELEMETRY_ERROR_RATIO * (requests + results)
+
+
+def telemetry_anomalies(health, now):
+    telemetry = health.get('telemetry')
+    sessions = telemetry.get('sessions') if isinstance(telemetry, dict) else None
+    found = []
+    for session in sessions if isinstance(sessions, list) else []:
+        if (isinstance(session, dict) and is_text(session.get('project')) and is_text(session.get('session_id'))
+                and failing_telemetry_session(session, now)):
+            found.append(anomaly('telemetry_errors', f"{session['project']}/{session['session_id']}", []))
+    return found
+
+
 def unreachable_anomalies(url, services):
     return [] if services.probe(url) else [anomaly('dashboard_unreachable', 'dashboard', [])]
 
@@ -537,10 +623,17 @@ def evaluate(root, url, services):
     found = [*stale_runner_anomalies(root, health), *orphaned_anomalies(root, health), *refused_anomalies(root),
              *unreachable_anomalies(url, services)]
     unknown = frozenset()
+    now = services.clock()
+    found += telemetry_anomalies(health, now)
+    gate_requests = gate_request_anomalies(root, now, services)
+    if gate_requests is None:
+        unknown = frozenset({'gate_request_waiting'})
+    else:
+        found += gate_requests
     if health['status_runner'].get('state') == 'fresh':
         found += [*unresponsive_anomalies(root, health), *blocked_anomalies(root, server)]
     else:
-        unknown = HEALTH_DEPENDENT
+        unknown |= HEALTH_DEPENDENT
     distinct = {counter_key(item['detector'], item['subject']): item for item in reversed(found)}
     ordered = sorted(distinct.values(), key=lambda item: (item['detector'], item['subject']))
     return Scan('ok', ordered, unknown)

@@ -27,6 +27,8 @@ TASK_PATH = f'tasks/{ROUTE}/{TASK}.json'
 DECISION_PATH = f'decisions/{TASK}/{DECISION}.json'
 PENDING = f'jira-sync/pending/{REQUEST}.json'
 MOMENT = '2026-11-29T20:41:50.627035+00:00'
+INCIDENT = '00000000-0000-4000-8000-000000000091'
+OTHER_INCIDENT = '00000000-0000-4000-8000-000000000092'
 
 
 class WakeFixture:
@@ -97,6 +99,11 @@ class WakeFixture:
             'from_project': ROUTE, 'from_session_id': WORKER, 'to': 'orchestrator',
             'to_session_id': ORCHESTRATOR, **fields})
 
+    def incident(self, incident_id=INCIDENT, **fields):
+        return self.put(f'incidents/{incident_id}/opened.json', {
+            'id': incident_id, 'type': 'incident_opened', 'detector': 'gate_request_waiting',
+            'subject': 'task/request', 'first_seen': '2026-11-29T20:00:00Z', **fields})
+
     def worker_inbox(self, **fields):
         return self.put(f'inbox/{ROUTE}/{OUTBOUND}.json', {
             'id': OUTBOUND, 'type': 'g1_decision', 'task_id': TASK, 'created_at': MOMENT,
@@ -146,6 +153,40 @@ class PendingWorkTests(unittest.TestCase):
     def assert_exact_action(self, row, endpoint, route, record_id, record_path):
         self.assertEqual((row['endpoint'], row['route'], row['record_id'], row['record_path']),
                          (endpoint, route, record_id, record_path))
+
+    def test_open_incident_yields_one_exact_orchestrator_action_alongside_inbox_request(self):
+        self.box.coordinator_inbox()
+        self.box.incident()
+        before = self.box.snapshot()
+        [row] = self.by_kind('incident')
+        self.assertEqual(row, dict(
+            route='orchestrator', endpoint=ORCHESTRATOR, kind='incident', step='review_incident',
+            record_id=INCIDENT, record_path=f'incidents/{INCIDENT}/opened.json', task_id=None, issue_key=None,
+            action_key=f'incident:{INCIDENT}', host='Codex', session_id=ORCHESTRATOR,
+            working_directory=str(self.root)))
+        self.assertEqual(1, len(self.by_kind('orchestrator_request')))
+        self.assertEqual(before, self.box.snapshot())
+
+    def test_each_open_incident_gets_its_own_action_and_resolved_ones_none(self):
+        self.box.incident()
+        self.box.incident(OTHER_INCIDENT)
+        self.assertEqual({f'incident:{INCIDENT}', f'incident:{OTHER_INCIDENT}'},
+                         {row['action_key'] for row in self.by_kind('incident')})
+        self.box.put(f'incidents/{INCIDENT}/resolved.json', {'id': INCIDENT, 'type': 'incident_resolved'})
+        self.assertEqual([f'incident:{OTHER_INCIDENT}'], [row['action_key'] for row in self.by_kind('incident')])
+
+    def test_incident_actions_go_only_to_a_registered_coordinator(self):
+        self.box.incident()
+        self.assertEqual([], self.by_kind('incident', WORKER))
+        self.assertEqual([], self.by_kind('incident', OTHER_ORCHESTRATOR))
+
+    def test_gate_loadable_reports_whether_the_dispatch_gate_imports(self):
+        pending = importlib.import_module('pending_wake_work')
+        work = pending.PendingWork(self.root, ORCHESTRATOR, status_round)
+        self.assertIs(work.gate_loadable(), True)
+        with patch.object(pending, 'gate_api', return_value=None):
+            unloadable = pending.PendingWork(self.root, ORCHESTRATOR, status_round)
+            self.assertIs(unloadable.gate_loadable(), False)
 
     def test_closure_resolves_legacy_decision_owner_with_empty_inbox_and_finished_task(self):
         self.box.registration('orchestrator', OTHER_ORCHESTRATOR)

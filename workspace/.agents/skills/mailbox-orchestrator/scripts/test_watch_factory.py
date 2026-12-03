@@ -31,11 +31,13 @@ LETTER_UUID = 'abcdef01-2345-4678-89ab-cdef01234567'
 OTHER_GATE_TASK = '66666666-7777-4888-9999-000000000000'
 RAW_TEXT = "[Errno 13] Permission denied: '/data/secret/record.json'"
 LEAKS = ('Traceback', 'Errno', 'Permission denied', '/data/')
+GATE_REQUEST = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 URL = 'http://127.0.0.1:17171'
 WATCHER_STATE = {'pid': 4242, 'started_at': '2026-11-27T10:00:00Z', 'dashboard_url': URL, 'token': 'ab'}
 SUBJECTS = {
     'status_runner_stale': 'status-round-runner', 'worker_unresponsive': 'p/s1', 'task_orphaned': 'p/T1',
-    'worker_blocked': 'p/s1', 'dispatch_refused': GATE_TASK, 'dashboard_unreachable': 'dashboard'}
+    'worker_blocked': 'p/s1', 'dispatch_refused': GATE_TASK, 'dashboard_unreachable': 'dashboard',
+    'gate_request_waiting': f'{GATE_TASK}/{GATE_REQUEST}', 'telemetry_errors': 'p/s1'}
 OPEN_AND_RESOLVE_AFTER = {name: (rule.open_after, rule.resolve_after) for name, rule in wf.DETECTORS.items()}
 
 
@@ -43,6 +45,12 @@ class Outcome(NamedTuple):
     code: int
     stdout: str
     stderr: str
+
+
+def telemetry_session(last_event, **fields):
+    '''A failing session of project p last active at last_event; fields override single counters.'''
+    return {'project': 'p', 'session_id': 's1', 'last_event': last_event.strftime(wf.TIMESTAMP_FORMAT),
+            'api_requests': 10, 'api_errors': 5, 'tool_results': 0, 'tool_failures': 0, **fields}
 
 
 def slot_of(offset):
@@ -236,8 +244,23 @@ class WatchCase(unittest.TestCase):
         elif detector == 'dispatch_refused':
             operation, allowed = ('dispatch', False) if present else ('validate', True)
             self.write_gate_record(subject, f'r{offset}', operation, allowed, offset)
+        elif detector == 'gate_request_waiting':
+            request = self.root / 'inbox' / 'orchestrator' / f'{GATE_REQUEST}.json'
+            if present:
+                self.write_gate_request()
+            elif request.exists():
+                request.unlink()
+        elif detector == 'telemetry_errors':
+            moment = NOW + timedelta(minutes=15 * offset)
+            self.health['telemetry'] = {'sessions': [telemetry_session(moment)] if present else []}
         else:
             self.probe_ok = not present
+
+    def write_gate_request(self, request_id=GATE_REQUEST, minutes_old=120, **fields):
+        record = {'id': request_id, 'type': 'g1_request', 'task_id': GATE_TASK,
+                  'created_at': (NOW - timedelta(minutes=minutes_old)).isoformat(), **fields}
+        self.write('projects.json', {'projects': [{'id': 'p'}]})
+        return self.write(f'inbox/orchestrator/{request_id}.json', record)
 
     def write_status_round(self, offset, decisions):
         slot = slot_of(offset)
@@ -1445,6 +1468,313 @@ class ParityWithDashboardTest(WatchCase):
                          {('worker_unresponsive', 'p/s1'), ('task_orphaned', 'p/T1')})
 
 
+class GateRequestWaitingTest(WatchCase):
+    def waiting(self, now=NOW):
+        return list(wf.waiting_gate_requests(self.root, now))
+
+    def anomalies(self, services=None):
+        return wf.gate_request_anomalies(self.root, NOW, services or self.services)
+
+    def decide(self, name=None, **fields):
+        '''A decision for GATE_TASK that PendingWork recognises (project p owns the task).'''
+        self.write('projects.json', {'projects': [{'id': 'p'}]})
+        self.write(f'tasks/p/{GATE_TASK}.json', {'id': GATE_TASK, 'project': 'p'})
+        decision_id = name or str(uuid.uuid4())
+        record = {'id': decision_id, 'task_id': GATE_TASK, 'decided_at': NOW.isoformat(), **fields}
+        return self.write(f'decisions/{GATE_TASK}/{decision_id}.json', record)
+
+    def unloadable(self, error=None):
+        def load():
+            raise error or ImportError(RAW_TEXT)
+        return self.services._replace(load_wake=load)
+
+    def test_a_request_exactly_sixty_minutes_old_waits_and_one_at_fifty_nine_does_not(self):
+        for minutes_old, expected in ((60, True), (59, False), (61, True)):
+            with self.subTest(minutes_old=minutes_old):
+                self.reset()
+                self.write_gate_request(minutes_old=minutes_old)
+                path = f'inbox/orchestrator/{GATE_REQUEST}.json'
+                self.assertEqual(self.waiting(), [(GATE_TASK, GATE_REQUEST, path)] if expected else [])
+
+    def test_an_undecided_old_request_is_an_anomaly_with_its_path_as_evidence(self):
+        self.write_gate_request()
+        found = self.anomalies()
+        self.assertEqual([(item['detector'], item['subject'], item['evidence']) for item in found],
+                         [('gate_request_waiting', f'{GATE_TASK}/{GATE_REQUEST}', [f'inbox/orchestrator/{GATE_REQUEST}.json'])])
+
+    def test_every_gate_request_type_waits_and_other_types_do_not(self):
+        self.assertEqual(wf.GATE_REQUEST_TYPES, {'g1_request', 'g2_request', 'baseline_report_and_g1_request', 'gate_request'})
+        for kind in sorted(wf.GATE_REQUEST_TYPES) + ['status_request', 'task_request', 'g3_request']:
+            with self.subTest(kind=kind):
+                self.reset()
+                self.write_gate_request(type=kind)
+                self.assertEqual(len(self.waiting()), 1 if kind in wf.GATE_REQUEST_TYPES else 0)
+
+    def test_malformed_requests_are_excluded(self):
+        cases = {
+            'task id not a uuid': {'task_id': 'T1'},
+            'task id nil': {'task_id': str(uuid.UUID(int=0))},
+            'task id upper case': {'task_id': LETTER_UUID.upper()},
+            'task id missing': {'task_id': None},
+            'id differs from the file name': {'id': OTHER_GATE_TASK},
+            'created_at naive': {'created_at': '2026-11-27T07:00:00'},
+            'created_at not text': {'created_at': 7},
+            'created_at unparsable': {'created_at': 'yesterday'},
+        }
+        for label, fields in cases.items():
+            with self.subTest(label):
+                self.reset()
+                self.write_gate_request(**fields)
+                self.assertEqual(self.waiting(), [])
+
+    def test_a_file_whose_name_is_not_a_canonical_uuid_is_excluded(self):
+        for name in ('not-a-uuid', GATE_REQUEST.upper()):
+            with self.subTest(name=name):
+                self.reset()
+                self.write_gate_request(request_id=name)
+                self.assertEqual(self.waiting(), [])
+
+    def test_a_request_with_an_archived_copy_is_excluded(self):
+        self.write_gate_request()
+        self.write(f'archive/orchestrator/{GATE_REQUEST}.json', {'id': GATE_REQUEST})
+        self.assertEqual(self.waiting(), [])
+
+    def test_an_archived_only_request_is_not_scanned(self):
+        self.write(f'archive/orchestrator/{GATE_REQUEST}.json', {
+            'id': GATE_REQUEST, 'type': 'g1_request', 'task_id': GATE_TASK, 'created_at': (NOW - timedelta(hours=3)).isoformat()})
+        self.assertEqual(self.waiting(), [])
+
+    def test_unreadable_requests_are_skipped_without_failing_the_scan(self):
+        self.write(f'inbox/orchestrator/{GATE_REQUEST}.json', '{not json')
+        self.write('inbox/orchestrator/.hidden.json', {})
+        self.write('inbox/orchestrator/readme.txt', 'x')
+        self.assertEqual(self.anomalies(), [])
+
+    def test_no_waiting_request_means_the_siblings_are_never_loaded(self):
+        loaded = []
+        services = self.services._replace(load_wake=lambda: loaded.append(1))
+        self.assertEqual(self.anomalies(services), [])
+        self.assertEqual(loaded, [])
+
+    def test_a_decision_with_the_request_id_field_decides_the_request(self):
+        self.write_gate_request()
+        self.decide(request_id=GATE_REQUEST)
+        self.assertEqual(self.anomalies(), [])
+
+    def test_a_decision_named_after_the_request_decides_it(self):
+        self.write_gate_request()
+        self.decide(name=GATE_REQUEST)
+        self.assertEqual(self.anomalies(), [])
+
+    def test_a_decision_for_another_request_leaves_the_request_waiting(self):
+        self.write_gate_request()
+        self.decide(request_id=str(uuid.UUID(int=77)))
+        self.assertEqual([item['subject'] for item in self.anomalies()], [f'{GATE_TASK}/{GATE_REQUEST}'])
+
+    def test_a_decision_filed_under_another_task_does_not_decide_the_request(self):
+        self.write_gate_request()
+        self.decide(request_id=GATE_REQUEST)
+        folder = self.root / 'decisions'
+        (folder / GATE_TASK).rename(folder / OTHER_GATE_TASK)
+        self.assertEqual(len(self.anomalies()), 1)
+
+    def test_only_the_undecided_of_two_waiting_requests_is_an_anomaly(self):
+        other = str(uuid.UUID(int=5))
+        self.write_gate_request()
+        self.write_gate_request(request_id=other)
+        self.decide(request_id=other)
+        self.assertEqual([item['subject'] for item in self.anomalies()], [f'{GATE_TASK}/{GATE_REQUEST}'])
+
+    def test_a_failing_sibling_import_makes_only_gate_request_waiting_unknown(self):
+        self.write_gate_request()
+        self.probe_ok = False
+        scan = wf.evaluate(self.root, URL, self.unloadable())
+        self.assertEqual(scan.unknown_detectors, frozenset({'gate_request_waiting'}))
+        self.assertEqual([item['detector'] for item in scan.anomalies], ['dashboard_unreachable'])
+
+    def test_a_failing_decision_read_makes_the_detector_unknown_whatever_it_raises(self):
+        self.write_gate_request()
+        for error in (RuntimeError(RAW_TEXT), OSError(RAW_TEXT), KeyError('x')):
+            with self.subTest(error=type(error).__name__):
+                self.assertIsNone(self.anomalies(self.unloadable(error)))
+
+    def test_the_unknown_detector_joins_the_health_dependent_ones_when_the_runner_is_not_fresh(self):
+        self.write_gate_request()
+        self.health['status_runner'] = {'state': 'stale'}
+        scan = wf.evaluate(self.root, URL, self.unloadable())
+        self.assertEqual(scan.unknown_detectors, wf.HEALTH_DEPENDENT | {'gate_request_waiting'})
+
+    def test_a_decided_request_leaves_the_unknown_set_empty(self):
+        self.write_gate_request()
+        self.decide(request_id=GATE_REQUEST)
+        scan = wf.evaluate(self.root, URL, self.services)
+        self.assertEqual((scan.unknown_detectors, scan.anomalies), (frozenset(), []))
+
+    def test_a_tick_with_failing_siblings_carries_the_counter_and_prints_no_raw_text(self):
+        self.run_pattern('gate_request_waiting', [True])
+        before = self.watch_run(0)['counters']
+        self.assertEqual(len(self.incident_records('opened')), 1)
+        outcome = self.tick_at(1, load_wake=self.unloadable().load_wake)
+        self.assertEqual((outcome.code, outcome.stderr), (0, ''))
+        for leak in LEAKS:
+            self.assertNotIn(leak, outcome.stdout)
+        self.assertEqual(self.watch_run(1)['counters'], before)
+        self.assertEqual(self.incident_records('resolved'), [])
+
+    def test_the_scan_with_failing_siblings_prints_no_raw_text(self):
+        self.write_gate_request()
+        outcome = self.invoke('scan', services=self.unloadable())
+        for leak in LEAKS:
+            self.assertNotIn(leak, outcome.stdout + outcome.stderr)
+        self.assertEqual((outcome.code, json.loads(outcome.stdout)['anomalies']), (0, []))
+
+    def test_an_undecided_request_opens_one_incident_and_a_decision_resolves_it(self):
+        self.run_pattern('gate_request_waiting', [True])
+        opened = self.incident_records('opened')
+        self.assertEqual([(r['detector'], r['subject'], r['evidence']) for r in opened],
+                         [('gate_request_waiting', SUBJECTS['gate_request_waiting'], [f'inbox/orchestrator/{GATE_REQUEST}.json'])])
+        self.assertEqual(opened[0]['cause'], wf.DETECTORS['gate_request_waiting'].cause)
+        self.decide(request_id=GATE_REQUEST)
+        self.assertEqual(self.tick_at(1).code, 0)
+        self.assertEqual(len(self.incident_records('resolved')), 1)
+
+    def test_a_request_one_minute_short_of_the_threshold_opens_nothing_through_a_tick(self):
+        self.write_gate_request(minutes_old=59)
+        self.assertEqual(self.tick_at(0).code, 0)
+        self.assertEqual(self.incident_records('opened'), [])
+
+    def test_the_detector_rule_is_open_one_resolve_one(self):
+        rule = wf.DETECTORS['gate_request_waiting']
+        self.assertEqual((rule.open_after, rule.resolve_after, wf.GATE_WAIT_MINUTES), (1, 1, 60))
+
+
+class TelemetryErrorsTest(WatchCase):
+    def found(self, session, now=NOW):
+        return wf.telemetry_anomalies({'telemetry': {'sessions': [session]}}, now)
+
+    def test_five_errors_at_the_error_floor_are_an_anomaly_and_four_are_not(self):
+        for errors, expected in ((5, True), (4, False), (6, True)):
+            with self.subTest(errors=errors):
+                found = self.found(telemetry_session(NOW, api_errors=errors, api_requests=errors))
+                self.assertEqual([(i['detector'], i['subject'], i['evidence']) for i in found],
+                                 [('telemetry_errors', 'p/s1', [])] if expected else [])
+
+    def test_api_errors_and_tool_failures_add_up_to_the_floor(self):
+        self.assertEqual(len(self.found(telemetry_session(NOW, api_errors=3, tool_failures=2, api_requests=10))), 1)
+        self.assertEqual(self.found(telemetry_session(NOW, api_errors=2, tool_failures=2, api_requests=4)), [])
+
+    def test_exactly_half_of_the_requests_and_results_is_an_anomaly_and_just_under_is_not(self):
+        for requests, results, expected in ((10, 0, True), (6, 4, True), (11, 0, False), (6, 5, False)):
+            with self.subTest(requests=requests, results=results):
+                found = self.found(telemetry_session(NOW, api_requests=requests, tool_results=results))
+                self.assertEqual(len(found), 1 if expected else 0)
+
+    def test_a_session_idle_for_exactly_thirty_minutes_counts_and_one_at_thirty_one_does_not(self):
+        for minutes, expected in ((30, 1), (31, 0), (0, 1)):
+            with self.subTest(minutes=minutes):
+                self.assertEqual(len(self.found(telemetry_session(NOW - timedelta(minutes=minutes)))), expected)
+
+    def test_a_last_event_that_is_not_the_utc_second_format_skips_the_session(self):
+        for value in ('2026-11-27T10:07:30+00:00', '2026-11-27 10:07:30', 'now', '', None, 5, '2026-11-27T10:07:30.5Z'):
+            with self.subTest(last_event=value):
+                self.assertEqual(self.found({**telemetry_session(NOW), 'last_event': value}), [])
+
+    def test_a_count_that_is_missing_negative_boolean_or_not_an_integer_skips_the_session(self):
+        for name in ('api_requests', 'api_errors', 'tool_results', 'tool_failures'):
+            for value in ('absent', -1, True, '5', 5.0, None):
+                with self.subTest(name=name, value=value):
+                    session = telemetry_session(NOW, api_errors=9, api_requests=9)
+                    if value == 'absent':
+                        del session[name]
+                    else:
+                        session[name] = value
+                    self.assertEqual(self.found(session), [])
+
+    def test_a_session_without_a_text_project_or_session_id_is_skipped(self):
+        for field in ('project', 'session_id'):
+            for value in (None, '', 3, 'absent'):
+                with self.subTest(field=field, value=value):
+                    session = telemetry_session(NOW)
+                    if value == 'absent':
+                        del session[field]
+                    else:
+                        session[field] = value
+                    self.assertEqual(self.found(session), [])
+
+    def test_absent_or_misshapen_telemetry_yields_no_anomaly(self):
+        failing = telemetry_session(NOW)
+        shapes = [{}, {'telemetry': None}, {'telemetry': {'state': 'absent'}}, {'telemetry': {'state': 'absent', 'sessions': []}},
+                  {'telemetry': {'sessions': None}}, {'telemetry': {'sessions': {'p': failing}}}, {'telemetry': [failing]},
+                  {'telemetry': {'sessions': ['x', 3, None]}}]
+        for health in shapes:
+            with self.subTest(health=health):
+                self.assertEqual(wf.telemetry_anomalies(health, NOW), [])
+
+    def test_only_the_failing_sessions_of_several_are_reported(self):
+        sessions = [telemetry_session(NOW), telemetry_session(NOW, session_id='s2', api_errors=0),
+                    telemetry_session(NOW, project='q', session_id='s3')]
+        found = wf.telemetry_anomalies({'telemetry': {'sessions': sessions}}, NOW)
+        self.assertEqual([item['subject'] for item in found], ['p/s1', 'q/s3'])
+
+    def test_evaluate_reports_the_failing_session_from_the_health_projection(self):
+        self.health['telemetry'] = {'sessions': [telemetry_session(NOW)]}
+        scan = wf.evaluate(self.root, URL, self.services)
+        self.assertEqual([(i['detector'], i['subject']) for i in scan.anomalies], [('telemetry_errors', 'p/s1')])
+        self.assertEqual(scan.unknown_detectors, frozenset())
+
+    def test_a_failing_session_opens_one_incident_at_once_and_resolves_when_it_stops_failing(self):
+        self.run_pattern('telemetry_errors', [True, False])
+        opened = self.incident_records('opened')
+        self.assertEqual([(r['detector'], r['subject'], r['evidence']) for r in opened], [('telemetry_errors', 'p/s1', [])])
+        self.assertEqual(opened[0]['cause'], wf.DETECTORS['telemetry_errors'].cause)
+        self.assertEqual([r['id'] for r in self.incident_records('resolved')], [opened[0]['id']])
+
+    def test_a_stale_last_event_resolves_the_incident(self):
+        self.run_pattern('telemetry_errors', [True])
+        self.health['telemetry']['sessions'] = [telemetry_session(NOW - timedelta(minutes=45))]
+        self.tick_at(1)
+        self.assertEqual(len(self.incident_records('resolved')), 1)
+
+    def test_the_detector_rule_is_open_one_resolve_one(self):
+        rule = wf.DETECTORS['telemetry_errors']
+        self.assertEqual((rule.open_after, rule.resolve_after, wf.TELEMETRY_ERROR_MIN), (1, 1, 5))
+
+
+class ExistingDetectorsUnchangedTest(WatchCase):
+    def test_the_original_detectors_still_report_alongside_the_new_ones(self):
+        self.health['status_runner'] = {'state': 'stale'}
+        self.health['orphaned_tasks'] = [{'project': 'p', 'task_id': 'T1'}]
+        self.health['telemetry'] = {'sessions': [telemetry_session(NOW)]}
+        self.write_gate_request()
+        self.write_gate_record(GATE_TASK, 'r', 'dispatch', False, 0)
+        self.probe_ok = False
+        scan = wf.evaluate(self.root, URL, self.services)
+        self.assertEqual([item['detector'] for item in scan.anomalies], [
+            'dashboard_unreachable', 'dispatch_refused', 'gate_request_waiting', 'status_runner_stale', 'task_orphaned', 'telemetry_errors'])
+        self.assertEqual(scan.unknown_detectors, wf.HEALTH_DEPENDENT)
+
+    def test_a_clean_mailbox_has_no_anomaly_and_nothing_unknown(self):
+        scan = wf.evaluate(self.root, URL, self.services)
+        self.assertEqual((scan.status, scan.anomalies, scan.unknown_detectors), ('ok', [], frozenset()))
+
+
+class WakeSiblingLoaderTest(unittest.TestCase):
+    def test_the_loader_returns_both_sibling_modules_and_keeps_the_bytecode_flag(self):
+        flag = sys.dont_write_bytecode
+        with mock.patch.object(sys, 'path', list(sys.path)):
+            pending_wake_work, status_round = wf.load_wake_siblings()
+        self.assertTrue(hasattr(pending_wake_work, 'PendingWork'))
+        self.assertTrue(callable(status_round.parse_aware))
+        self.assertEqual(sys.dont_write_bytecode, flag)
+
+    def test_a_failing_import_restores_the_bytecode_flag_and_propagates(self):
+        flag = sys.dont_write_bytecode
+        with mock.patch.dict(sys.modules, {'pending_wake_work': None}):
+            with self.assertRaises(ImportError):
+                wf.load_wake_siblings()
+        self.assertEqual(sys.dont_write_bytecode, flag)
+
+
 class InstalledLayoutTest(unittest.TestCase):
     """Real processes against a copy of the scripts in the installed layout."""
 
@@ -1491,6 +1821,23 @@ class InstalledLayoutTest(unittest.TestCase):
         self.assertEqual(tree_snapshot(self.root, skipping=('.agents',)), before)
         self.assertEqual(list((self.root / 'dashboard').rglob('__pycache__')), [])
         self.assertEqual(list((self.root / '.agents').rglob('__pycache__')), [])
+
+    def test_a_scan_with_an_old_gate_request_loads_the_siblings_and_writes_nothing(self):
+        request = str(uuid.UUID(int=9))
+        created = (wf.real_clock() - timedelta(hours=3)).isoformat()
+        folder = self.root / 'inbox' / 'orchestrator'
+        folder.mkdir(parents=True)
+        (folder / f'{request}.json').write_text(json.dumps({'id': request, 'type': 'g2_request', 'task_id': GATE_TASK, 'created_at': created}))
+        self.make_read_only()
+        before = tree_snapshot(self.root, skipping=('.agents',))
+        completed = self.run_installed('scan', '--dashboard-url', self.url)
+        self.assertEqual((completed.returncode, completed.stderr), (0, ''))
+        report = json.loads(completed.stdout)
+        self.assertEqual(report['status'], 'ok')
+        self.assertIn(('gate_request_waiting', f'{GATE_TASK}/{request}'),
+                      {(item['detector'], item['subject']) for item in report['anomalies']})
+        self.assertEqual(tree_snapshot(self.root, skipping=('.agents',)), before)
+        self.assertEqual(list(self.root.rglob('__pycache__')), [])
 
     def test_the_started_watcher_ticks_holds_the_lock_and_empties_it_when_stopped(self):
         started = self.run_installed('start', '--dashboard-url', self.url)

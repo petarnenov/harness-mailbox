@@ -2185,5 +2185,417 @@ class SlotHelperTests(unittest.TestCase):
         self.assertEqual(timezone.utc, server.utc_now().tzinfo)
 
 
+RAW_FAILURE = 'PermissionError: [Errno 13] /srv/mailbox-secret/tasks/p/T-1.json token=ghp_REALISTICLEAK'
+REQUEST_ID_PATTERN = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+ROUTE_LABELS = {'healthz', 'readyz', 'dashboard', 'context', 'factory', 'governance', 'metrics', 'static', 'not_found', 'invalid'}
+
+
+class ObservabilityTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.httpd = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.httpd.server_port
+        self.addCleanup(self.stop_server)
+        env = patch.dict(os.environ, {'MAILBOX_ROOT': str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def stop_server(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+
+    def request(self, method, path, body=None):
+        conn = HTTPConnection('127.0.0.1', self.port)
+        try:
+            conn.request(method, path, body=body)
+            response = conn.getresponse()
+            return response.status, response.read(), dict(response.getheaders())
+        finally:
+            conn.close()
+
+    def raw(self, data):
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
+            sock.sendall(data)
+            chunks = []
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        return b''.join(chunks)
+
+    def metric_value(self, name, **labels):
+        _, body, _ = self.request('GET', '/metrics')
+        wanted = name + '{' + ','.join(f'{k}="{v}"' for k, v in labels.items()) + '}'
+        for line in body.decode().splitlines():
+            if line.startswith(wanted + ' '):
+                return float(line.rsplit(' ', 1)[1])
+        return 0.0
+
+    def request_lines(self, logs):
+        records = [json.loads(line.getMessage()) for line in logs.records]
+        return [r for r in records if r.get('event') == 'request']
+
+
+class RequestIdTests(ObservabilityTests):
+    def test_every_response_carries_a_distinct_uuid4_request_id(self):
+        cases = [('GET', '/healthz', 200), ('GET', '/nowhere', 404), ('POST', '/api/dashboard', 405),
+                 ('HEAD', '/healthz', 501), ('GET', '/api/dashboard?mode=wat', 400)]
+        ids = []
+        for method, path, expected in cases:
+            with self.subTest(method=method, path=path):
+                status, _, headers = self.request(method, path)
+                self.assertEqual(expected, status)
+                self.assertRegex(headers['X-Request-Id'], REQUEST_ID_PATTERN)
+                ids.append(headers['X-Request-Id'])
+        self.assertEqual(len(cases), len(set(ids)))
+
+    def test_request_id_in_the_response_header_matches_the_request_log_line(self):
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            _, _, headers = self.request('GET', '/healthz')
+        self.assertEqual([headers['X-Request-Id']], [r['request_id'] for r in self.request_lines(logs)])
+
+    def test_unparsable_request_line_is_logged_with_a_request_id_and_leaks_no_parser_text(self):
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            answer = self.raw(b'garbage\r\n\r\n')
+        self.assertNotIn(b'Traceback', answer)
+        self.assertNotIn(b'Bad request syntax', answer)
+        self.assertEqual(1, len(self.request_lines(logs)))
+        self.assertRegex(self.request_lines(logs)[0]['request_id'], REQUEST_ID_PATTERN)
+
+
+class RejectedRequestTests(ObservabilityTests):
+    def test_request_rejected_while_parsing_headers_answers_the_fixed_text_with_a_request_id(self):
+        head, _, body = self.raw(b'GET /x HTTP/1.1\r\n' + b'X-H: 1\r\n' * 101).partition(b'\r\n\r\n')
+        lines = head.decode().split('\r\n')
+        headers = dict(line.split(': ', 1) for line in lines[1:])
+        self.assertEqual('431', lines[0].split()[1])
+        self.assertRegex(headers['X-Request-Id'], REQUEST_ID_PATTERN)
+        self.assertEqual({'error': {'code': 'bad_request', 'message': 'Bad request'}}, json.loads(body))
+        self.assertNotIn(b'Too many headers', body)
+
+
+class MalformedTargetTests(ObservabilityTests):
+    def answer_to(self, request_line):
+        head, _, body = self.raw(request_line + b'\r\nConnection: close\r\n\r\n').partition(b'\r\n\r\n')
+        lines = head.decode().split('\r\n')
+        return int(lines[0].split()[1]), json.loads(body), dict(line.split(': ', 1) for line in lines[1:])
+
+    def test_mutating_method_with_an_unparsable_target_is_405_with_a_request_id(self):
+        status, body, headers = self.answer_to(b'POST http://[ HTTP/1.1')
+        self.assertEqual(405, status)
+        self.assertEqual('read_only', body['error']['code'])
+        self.assertRegex(headers['X-Request-Id'], REQUEST_ID_PATTERN)
+
+    def test_unsupported_method_with_an_unparsable_target_is_501_with_a_request_id(self):
+        status, body, headers = self.answer_to(b'FOO http://[ HTTP/1.1')
+        self.assertEqual(501, status)
+        self.assertEqual({'error': {'code': 'unsupported_method', 'message': 'Unsupported method'}}, body)
+        self.assertRegex(headers['X-Request-Id'], REQUEST_ID_PATTERN)
+
+    def test_unparsable_target_is_logged_with_a_null_path(self):
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            self.answer_to(b'POST http://[ HTTP/1.1')
+            self.answer_to(b'FOO http://[ HTTP/1.1')
+        self.assertEqual([('POST', None, 405), ('FOO', None, 501)],
+                         [(r['method'], r['path'], r['status']) for r in self.request_lines(logs)])
+
+    def test_unparsable_target_is_counted_under_the_invalid_route(self):
+        before = {s: self.metric_value('dashboard_requests_total', route='invalid', status=s) for s in ('405', '501')}
+        self.answer_to(b'POST http://[ HTTP/1.1')
+        self.answer_to(b'FOO http://[ HTTP/1.1')
+        for status in ('405', '501'):
+            with self.subTest(status=status):
+                self.assertEqual(before[status] + 1, self.metric_value('dashboard_requests_total', route='invalid', status=status))
+
+
+class RequestLogTests(ObservabilityTests):
+    def test_request_line_has_exactly_the_documented_fields_and_no_query(self):
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            self.request('GET', '/healthz?token=SECRETVALUE&x=1')
+        self.assertEqual(['INFO'], [r.levelname for r in logs.records])
+        line = json.loads(logs.records[0].getMessage())
+        self.assertEqual({'level', 'event', 'method', 'path', 'status', 'duration_ms', 'request_id'}, set(line))
+        self.assertEqual(('info', 'request', 'GET', '/healthz', 200), (line['level'], line['event'], line['method'], line['path'], line['status']))
+        self.assertIsInstance(line['duration_ms'], (int, float))
+        self.assertGreaterEqual(line['duration_ms'], 0)
+        self.assertNotIn('SECRETVALUE', logs.output[0])
+        self.assertNotIn('?', logs.output[0])
+
+    def test_request_line_records_the_status_of_error_and_rejected_requests(self):
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            self.request('GET', '/nowhere')
+            self.request('DELETE', '/api/dashboard')
+        self.assertEqual([('GET', '/nowhere', 404), ('DELETE', '/api/dashboard', 405)],
+                         [(r['method'], r['path'], r['status']) for r in self.request_lines(logs)])
+
+    def test_rejected_request_is_logged_as_a_warning_http_error_with_the_request_id(self):
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            _, _, headers = self.request('HEAD', '/healthz')
+        errors = [r for r in logs.records if json.loads(r.getMessage())['event'] == 'http_error']
+        self.assertEqual(1, len(errors))
+        self.assertEqual('WARNING', errors[0].levelname)
+        line = json.loads(errors[0].getMessage())
+        self.assertEqual({'level': 'warning', 'event': 'http_error', 'message': line['message'], 'request_id': headers['X-Request-Id']}, line)
+
+    def test_log_message_routes_to_the_dashboard_logger_as_json_with_the_request_id(self):
+        handler = server.Handler.__new__(server.Handler)
+        handler.request_id = 'rid-1'
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            handler.log_message('%s went %s', 'thing', 'wrong')
+        self.assertEqual({'level': 'info', 'event': 'http_message', 'message': 'thing went wrong', 'request_id': 'rid-1'},
+                         json.loads(logs.records[0].getMessage()))
+
+    def test_unparsable_request_line_logs_a_null_path_and_counts_as_invalid(self):
+        before = self.metric_value('dashboard_requests_total', route='invalid', status='400')
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            self.raw(b'garbage\r\n\r\n')
+        self.assertEqual([(None, 400)], [(r['path'], r['status']) for r in self.request_lines(logs)])
+        self.assertEqual(before + 1, self.metric_value('dashboard_requests_total', route='invalid', status='400'))
+
+
+class ProjectionFailureTests(ObservabilityTests):
+    ENDPOINTS = (('/api/dashboard', 'dashboard_payload', 'Dashboard data could not be read'),
+                 ('/api/context?node=x', 'context_payload', 'Context data could not be read'),
+                 ('/api/factory', 'factory_payload', 'Factory data could not be read'),
+                 ('/api/governance', 'governance_payload', 'Governance data could not be read'))
+
+    def test_failed_projection_logs_the_traceback_and_answers_only_the_fixed_text(self):
+        for path, method, message in self.ENDPOINTS:
+            with self.subTest(path=path), patch.object(server.Handler, method, side_effect=PermissionError(RAW_FAILURE)):
+                with self.assertLogs('dashboard', level='ERROR') as logs:
+                    status, body, headers = self.request('GET', path)
+                self.assertEqual(500, status)
+                self.assertEqual({'error': {'code': 'internal_error', 'message': message}}, json.loads(body))
+                self.assertNotIn(b'Errno', body)
+                self.assertNotIn(b'ghp_', body)
+                self.assertNotIn(b'mailbox-secret', body)
+                self.assertNotIn(RAW_FAILURE.encode(), b''.join(f'{k}{v}'.encode() for k, v in headers.items()))
+                self.assertEqual(1, len(logs.records))
+                record = logs.records[0]
+                self.assertIsNotNone(record.exc_info)
+                self.assertIs(PermissionError, record.exc_info[0])
+                line = json.loads(record.getMessage())
+                self.assertEqual({'level': 'error', 'event': 'projection_failed', 'projection': path.split('?')[0].rsplit('/', 1)[1],
+                                  'request_id': headers['X-Request-Id']}, line)
+
+    def test_raw_failure_text_is_not_part_of_the_request_log_line(self):
+        with patch.object(server.Handler, 'dashboard_payload', side_effect=PermissionError(RAW_FAILURE)):
+            with self.assertLogs('dashboard', level='INFO') as logs:
+                self.request('GET', '/api/dashboard')
+        request_line = next(r.getMessage() for r in logs.records if '"event": "request"' in r.getMessage())
+        self.assertNotIn('ghp_', request_line)
+        self.assertEqual(500, json.loads(request_line)['status'])
+
+    def test_invalid_request_is_a_400_and_logs_no_traceback(self):
+        with self.assertLogs('dashboard', level='INFO') as logs:
+            status, _, _ = self.request('GET', '/api/dashboard?mode=wat')
+        self.assertEqual(400, status)
+        self.assertFalse([r for r in logs.records if r.levelname == 'ERROR'])
+
+
+class ReadinessTests(ObservabilityTests):
+    def test_ready_when_the_live_root_is_a_readable_directory(self):
+        status, body, headers = self.request('GET', '/readyz')
+        self.assertEqual((200, {'status': 'ready'}), (status, json.loads(body)))
+        self.assertEqual('no-store', headers['Cache-Control'])
+        self.assertEqual('nosniff', headers['X-Content-Type-Options'])
+        self.assertEqual(CSP, headers['Content-Security-Policy'])
+        self.assertEqual('application/json; charset=utf-8', headers['Content-Type'])
+
+    def test_not_ready_when_the_live_root_is_missing(self):
+        with patch.dict(os.environ, {'MAILBOX_ROOT': str(self.root / 'absent')}):
+            status, body, _ = self.request('GET', '/readyz')
+        self.assertEqual((503, {'status': 'not_ready'}), (status, json.loads(body)))
+
+    def test_not_ready_when_the_live_root_is_a_file(self):
+        plain = self.root / 'plain.txt'
+        plain.write_text('x')
+        with patch.dict(os.environ, {'MAILBOX_ROOT': str(plain)}):
+            status, body, _ = self.request('GET', '/readyz')
+        self.assertEqual((503, {'status': 'not_ready'}), (status, json.loads(body)))
+
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
+    def test_not_ready_when_the_live_root_is_unreadable(self):
+        locked = self.root / 'locked'
+        locked.mkdir()
+        locked.chmod(0)
+        try:
+            with patch.dict(os.environ, {'MAILBOX_ROOT': str(locked)}):
+                status, body, _ = self.request('GET', '/readyz')
+        finally:
+            locked.chmod(0o700)
+        self.assertEqual((503, {'status': 'not_ready'}), (status, json.loads(body)))
+
+    def test_not_ready_answers_carry_no_filesystem_detail(self):
+        with patch.dict(os.environ, {'MAILBOX_ROOT': str(self.root / 'absent')}):
+            _, body, _ = self.request('GET', '/readyz')
+        self.assertNotIn(str(self.root).encode(), body)
+
+    def test_is_ready_treats_an_os_error_or_embedded_nul_as_not_ready(self):
+        for failure in (OSError('boom'), ValueError('embedded null byte')):
+            with self.subTest(failure=failure):
+                broken = unittest.mock.Mock()
+                broken.is_dir.side_effect = failure
+                self.assertFalse(server.is_ready(broken))
+
+    def test_mode_query_does_not_redirect_readiness_to_the_demo_root(self):
+        with patch.dict(os.environ, {'MAILBOX_ROOT': str(self.root / 'absent')}):
+            status, _, _ = self.request('GET', '/readyz?mode=demo')
+        self.assertEqual(503, status)
+
+    def test_healthz_stays_ok_when_the_root_is_missing(self):
+        with patch.dict(os.environ, {'MAILBOX_ROOT': str(self.root / 'absent')}):
+            status, body, _ = self.request('GET', '/healthz')
+        self.assertEqual((200, {'status': 'ok'}), (status, json.loads(body)))
+
+    def test_mutating_methods_on_readyz_and_metrics_are_rejected_with_405(self):
+        for path in ('/readyz', '/metrics'):
+            for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+                with self.subTest(path=path, method=method):
+                    status, body, _ = self.request(method, path, body=b'{}')
+                    self.assertEqual(405, status)
+                    self.assertEqual('read_only', json.loads(body)['error']['code'])
+
+    def test_readiness_and_metrics_requests_leave_the_mailbox_tree_unchanged(self):
+        self.put('tasks/p/T1.json', {'id': 'T1'})
+        before = sorted((str(p), p.stat().st_mtime_ns) for p in self.root.rglob('*'))
+        self.request('GET', '/readyz')
+        self.request('GET', '/metrics')
+        self.assertEqual(before, sorted((str(p), p.stat().st_mtime_ns) for p in self.root.rglob('*')))
+
+
+class MetricsTests(ObservabilityTests):
+    def test_metrics_answer_uses_the_prometheus_text_content_type_and_security_headers(self):
+        status, body, headers = self.request('GET', '/metrics')
+        self.assertEqual(200, status)
+        self.assertEqual('text/plain; version=0.0.4; charset=utf-8', headers['Content-Type'])
+        self.assertEqual('no-store', headers['Cache-Control'])
+        text = body.decode()
+        for name, kind in (('dashboard_requests_total', 'counter'), ('dashboard_request_duration_seconds', 'summary')):
+            self.assertIn(f'# TYPE {name} {kind}', text)
+            self.assertIn(f'# HELP {name} ', text)
+
+    def test_each_route_family_is_counted_under_its_closed_label(self):
+        requests = [('/healthz', 'healthz', 200), ('/readyz', 'readyz', 200), ('/api/dashboard', 'dashboard', 200),
+                    ('/api/context', 'context', 400), ('/api/factory', 'factory', 200), ('/api/governance', 'governance', 200),
+                    ('/missing', 'not_found', 404)]
+        before = {(r, s): self.metric_value('dashboard_requests_total', route=r, status=str(s)) for _, r, s in requests}
+        for path, _, _ in requests:
+            self.request('GET', path)
+        for _, route, status in requests:
+            with self.subTest(route=route):
+                self.assertEqual(before[(route, status)] + 1, self.metric_value('dashboard_requests_total', route=route, status=str(status)))
+
+    def test_static_files_are_counted_as_static_and_metrics_counts_itself(self):
+        with patch.object(server, 'ROOT', self.root):
+            (self.root / 'static').mkdir()
+            (self.root / 'static' / 'app.js').write_text('x')
+            static_before = self.metric_value('dashboard_requests_total', route='static', status='200')
+            self.request('GET', '/app.js')
+        self.assertEqual(static_before + 1, self.metric_value('dashboard_requests_total', route='static', status='200'))
+        first = self.metric_value('dashboard_requests_total', route='metrics', status='200')
+        self.assertEqual(first + 1, self.metric_value('dashboard_requests_total', route='metrics', status='200'))
+
+    def test_query_text_never_becomes_a_label_value(self):
+        self.request('GET', '/x?secret=TOPSECRET')
+        self.request('GET', '/healthz?token=TOPSECRET')
+        _, body, _ = self.request('GET', '/metrics')
+        self.assertNotIn(b'TOPSECRET', body)
+        self.assertNotIn(b'secret', body)
+        self.assertGreaterEqual(self.metric_value('dashboard_requests_total', route='not_found', status='404'), 1)
+
+    def test_every_label_in_the_exposition_belongs_to_the_closed_route_set(self):
+        for path in ('/healthz', '/a/b/c', '/api/unknown', '/unity/Build/other.js', '/metrics/extra'):
+            self.request('GET', path)
+        self.raw(b'garbage\r\n\r\n')
+        _, body, _ = self.request('GET', '/metrics')
+        found = set(re.findall(r'route="([^"]*)"', body.decode()))
+        self.assertTrue(found)
+        self.assertLessEqual(found, ROUTE_LABELS)
+        self.assertIn('invalid', found)
+
+    def test_rejected_methods_are_labelled_by_path_with_their_numeric_status(self):
+        post_before = self.metric_value('dashboard_requests_total', route='dashboard', status='405')
+        head_before = self.metric_value('dashboard_requests_total', route='healthz', status='501')
+        self.request('POST', '/api/dashboard')
+        self.request('HEAD', '/healthz')
+        self.assertEqual(post_before + 1, self.metric_value('dashboard_requests_total', route='dashboard', status='405'))
+        self.assertEqual(head_before + 1, self.metric_value('dashboard_requests_total', route='healthz', status='501'))
+
+    def test_failed_projection_is_counted_as_a_500_for_its_route(self):
+        before = self.metric_value('dashboard_requests_total', route='factory', status='500')
+        with patch.object(server.Handler, 'factory_payload', side_effect=OSError(RAW_FAILURE)), self.assertLogs('dashboard', level='ERROR'):
+            self.request('GET', '/api/factory')
+        self.assertEqual(before + 1, self.metric_value('dashboard_requests_total', route='factory', status='500'))
+
+    def test_duration_sum_and_count_follow_the_request_count(self):
+        count_before = self.metric_value('dashboard_request_duration_seconds_count', route='healthz')
+        sum_before = self.metric_value('dashboard_request_duration_seconds_sum', route='healthz')
+        for _ in range(3):
+            self.request('GET', '/healthz')
+        self.assertEqual(count_before + 3, self.metric_value('dashboard_request_duration_seconds_count', route='healthz'))
+        self.assertGreater(self.metric_value('dashboard_request_duration_seconds_sum', route='healthz'), sum_before)
+
+    def test_concurrent_requests_are_all_counted_exactly_once(self):
+        total, workers = 40, 8
+        before = self.metric_value('dashboard_requests_total', route='healthz', status='200')
+        count_before = self.metric_value('dashboard_request_duration_seconds_count', route='healthz')
+        barrier = threading.Barrier(workers)
+        failures = []
+
+        def hammer():
+            barrier.wait()
+            for _ in range(total // workers):
+                if self.request('GET', '/healthz')[0] != 200:
+                    failures.append(1)
+
+        threads = [threading.Thread(target=hammer) for _ in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertEqual([], failures)
+        self.assertEqual(before + total, self.metric_value('dashboard_requests_total', route='healthz', status='200'))
+        self.assertEqual(count_before + total, self.metric_value('dashboard_request_duration_seconds_count', route='healthz'))
+
+
+class RouteLabelTests(unittest.TestCase):
+    def test_route_label_maps_paths_to_the_closed_set(self):
+        cases = {None: 'invalid', '/healthz': 'healthz', '/readyz?x=1': 'readyz', '/metrics': 'metrics', '/api/dashboard?mode=demo': 'dashboard',
+                 '/api/context': 'context', '/api/factory': 'factory', '/api/governance': 'governance', '/': 'static', '/app.js': 'static',
+                 '/unity/Build/unity.wasm': 'static', '/x?secret': 'not_found', '/api/dashboard/': 'not_found', '': 'not_found'}
+        for path, label in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(label, server.route_label(path))
+
+    def test_request_path_drops_the_query_and_is_none_without_a_usable_target(self):
+        cases = {None: None, 'http://[': None, '/healthz?token=SECRETVALUE': '/healthz', '/api/dashboard': '/api/dashboard', '': ''}
+        for target, path in cases.items():
+            with self.subTest(target=target):
+                self.assertEqual(path, server.request_path(target))
+
+    def test_route_label_of_a_malformed_target_is_invalid(self):
+        self.assertEqual('invalid', server.route_label('http://['))
+
+    def test_static_files_constant_lists_the_allow_listed_assets_and_unity_build_files(self):
+        self.assertEqual({'/', '/app.js', '/theme.js', '/style.css', '/factory3d.js', '/governance.js'} | set(server.UNITY_BUILD_FILES),
+                         set(server.STATIC_FILES))
+
+    def test_request_metrics_render_is_deterministic_and_sorted(self):
+        metrics = server.RequestMetrics()
+        metrics.record('static', 200, 0.5)
+        metrics.record('dashboard', 500, 0.25)
+        metrics.record('dashboard', 500, 0.25)
+        lines = metrics.render().decode().splitlines()
+        self.assertEqual('dashboard_requests_total{route="dashboard",status="500"} 2', lines[2])
+        self.assertEqual('dashboard_requests_total{route="static",status="200"} 1', lines[3])
+        self.assertIn('dashboard_request_duration_seconds_sum{route="dashboard"} 0.500000', lines)
+        self.assertIn('dashboard_request_duration_seconds_count{route="dashboard"} 2', lines)
+        self.assertTrue(metrics.render().endswith(b'\n'))
+
 if __name__ == '__main__':
     unittest.main()

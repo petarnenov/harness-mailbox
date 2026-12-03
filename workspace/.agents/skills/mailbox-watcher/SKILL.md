@@ -21,7 +21,7 @@ This skill observes and reports. Its only write is starting the watcher process 
 ## Each check
 
 1. Read the watch-runs published since your previous check (by `slot`). Collect the incident ids in their `opened` and `resolved` lists, and read those incident records. Remember in this session which ids you have already reported; never report the same opened or resolved id twice.
-2. **What is wrong now** — for each newly opened incident: what (`detector` in plain words), which subject (worker, task or component), since when (`anomaly_since`), the evidence paths, and who must act: the orchestrator for `worker_unresponsive`, `worker_blocked`, `task_orphaned` and `dispatch_refused`; the user or the orchestrator session for `status_runner_stale` (`status_round_runner.py start` needs a running orchestrator); the user for `dashboard_unreachable` (`make up`).
+2. **What is wrong now** — for each newly opened incident: what (`detector` in plain words), which subject (worker, task or component), since when (`anomaly_since`), the evidence paths, and who must act: the orchestrator for `worker_unresponsive`, `worker_blocked`, `task_orphaned`, `dispatch_refused` and `gate_request_waiting`; the orchestrator and the user for `telemetry_errors`; the user or the orchestrator session for `status_runner_stale` (`status_round_runner.py start` needs a running orchestrator); the user for `dashboard_unreachable` (`make up`).
 3. **What happened and cleared** — for each newly resolved incident: what it was, when it started (`anomaly_since`), when it ended (`resolved_at`), how long it lasted (`duration_minutes`) and its fixed `cause`. Say that it cleared without action from this skill.
 4. **Notifications** — in Claude Code send a `PushNotification` for each newly opened incident (one line, under 200 characters, leading with the subject and what is wrong) and at most one digest notification per check for newly resolved incidents. Send none when nothing changed. Other hosts report in the conversation only.
 5. When the newest watch-run is older than 30 minutes, or `status` says the watcher is not running, say so and run `start` again.
@@ -37,5 +37,7 @@ This skill observes and reports. Its only write is starting the watcher process 
 | `worker_blocked` | 2 ticks | 1 tick | a worker reported blocked with an unanswered question |
 | `dispatch_refused` | 1 tick | 1 tick | the newest dispatch gate result for a task is a refusal |
 | `dashboard_unreachable` | 2 ticks | 1 tick | the dashboard health probe on the local loopback failed |
+| `gate_request_waiting` | 1 tick | 1 tick | a G1, G2 or gate request to the orchestrator has waited at least 60 minutes without a decision |
+| `telemetry_errors` | 1 tick | 1 tick | a Claude Code session active in the last 30 minutes reported at least 5 API errors or tool failures, at least half of its requests and tool results |
 
-While the status round runner is not fresh, the worker detectors are unknown and keep their state. The dashboard shows the same incidents on its Health tab.
+While the status round runner is not fresh, the worker detectors are unknown and keep their state. When the orchestrator's decision records cannot be read, only `gate_request_waiting` is unknown and keeps its state. The dashboard shows the same incidents on its Health tab.

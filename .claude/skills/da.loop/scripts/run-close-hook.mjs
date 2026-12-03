@@ -24,6 +24,9 @@ const FINAL_STATUSES = new Set(['done', 'escalated', 'stopped']);
 const STATUS = /\bstatus: ([a-z-]+)/;
 const RECURRED_LINE = /^recurred: (?:none|K\d+(?:,\s*K\d+)*)\s*$/gm;
 const LESSONS_EVIDENCE = /\bLESSONS=(?:OK|FAIL)\b/;
+const LOOP_VERSION = /\bloop: da\.loop@(\d{4}-\d{2}-\d{2})\.(\d+)/;
+const G2_GATE_FROM = { date: '2026-12-03', minor: 1 };
+const G2_GATE_LINE = /^\s*-?\s*G2: (?:approved|authorized)\b/m;
 const OPEN_TASK = /^- \[ \] T\d+\b/m;
 const ADR_VERDICT = /^ADR-review: (PASS|BLOCK)\b/gm;
 const CODE_WRITER = 'da-python-writer';
@@ -58,6 +61,20 @@ export const mentionsLogName = (text, logName) => {
 export function requiresAdrReview(root, text) {
     return (sectionLines(text, 'Delegations') ?? []).join('\n').includes(CODE_WRITER) && adrDirs(root).length > 0;
 }
+
+// Numeric compare on the date, then on the minor.
+function loopVersionAtLeast(header, from) {
+    const match = header.match(LOOP_VERSION);
+    if (!match) {
+        return false;
+    }
+    const [, date, minor] = match;
+    return date !== from.date ? date > from.date : Number(minor) >= from.minor;
+}
+
+// Presence check only: it proves a G2 line was written, not that the user's approval was real.
+const needsG2Line = (header, status) => status === 'done' && /\btier: HIGH\b/.test(header)
+    && loopVersionAtLeast(header, G2_GATE_FROM);
 
 const lastAdrVerdict = (text) => [...text.matchAll(ADR_VERDICT)].map((match) => match[1]).pop();
 
@@ -99,6 +116,9 @@ export function closingGaps(logName, text, ledger, { adrRequired = false, dirtyP
     }
     if (adrRequired && lastAdrVerdict(text) !== 'PASS') {
         gaps.push('the last `ADR-review:` line is not `PASS` (code writer used in a repository with ADRs)');
+    }
+    if (needsG2Line(header, status) && !G2_GATE_LINE.test((sectionLines(text, 'Gates') ?? []).join('\n'))) {
+        gaps.push('`tier: HIGH` run without a `G2: approved|authorized` line under `## Gates` (step 9)');
     }
     if (status === 'done' && OPEN_TASK.test((sectionLines(text, 'Tasks') ?? []).join('\n'))) {
         gaps.push('`status: done` with an unticked task (step 9)');

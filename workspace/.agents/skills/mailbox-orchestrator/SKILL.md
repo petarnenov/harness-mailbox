@@ -19,7 +19,7 @@ Never expand a task's scope. Never implement improvements the user has not reque
 
 ## Activate or resume
 
-1. Read the selected mailbox root’s `AGENTS.md`, `README.md` and `projects.json`. Read current project records, session registrations, tasks and your inbox. Preserve existing state; do not initialize over ongoing work.
+1. Read the selected mailbox root’s `AGENTS.md`, `README.md` and `projects.json`, and this skill's [rulebook](references/rulebook.md): its rules bind like this skill. Read current project records, session registrations, tasks and your inbox. Preserve existing state; do not initialize over ongoing work.
 2. Register yourself separately as `sessions/orchestrator.json`, with `role: orchestrator`, `project: null`, actual `session_id` if known (otherwise null), `host` and `transport` as named in host-adapters.md, `working_directory`, `status` and UTC `last_seen_at`. Never overwrite another orchestrator's registration: use a unique suffix and resolve ownership before dispatching overlapping work. Create `inbox/orchestrator`, `outbox/orchestrator` and `archive/orchestrator` if absent. The orchestrator is a routing identity, not an entry in the project registry. Claude Code expands the next value to this session's ID; on any other host it stays an unexpanded placeholder, which is not an ID: `${CLAUDE_SESSION_ID}`.
 3. Read [host-adapters.md](references/host-adapters.md) and discover which session-messaging tools this host actually exposes for listing sessions, sending a message, reading a session and waiting for replies. Do not assume another host has these tools, and do not assume a worker runs on the same host as you: a session on a different host is reachable through mailbox files only. Match registrations to verified session IDs and project paths; titles alone are insufficient. Never register another worker on its behalf or infer liveness from saved timestamps or `notLoaded`.
 4. Reconcile registrations with `scripts/reconcile_sessions.py`:
@@ -111,6 +111,27 @@ During an active objective every registered worker is asked for its status every
 6. When the user explicitly directs a pause, stop or status-only report, record the endpoint's control with `scripts/status_round_runner.py wake-control --endpoint <your UUID> --state paused|stopped|status-only` before yielding. Set `active` on an explicit continuation. Leaving the turn idle and starting or stopping the status runner are separate from this durable control. In a new turn prompted by a reminder, record `wake-ack` only once processing of the cited action actually starts. Keep actions that require a person explicitly held in the task or delivery decision until that person responds.
 
 A status request authorizes no work and is never a substitute for a gated dispatch.
+
+## Incidents from the factory watcher
+
+The factory watcher (`watch_factory.py`, see the `mailbox-watcher` skill) opens an incident when it observes a problem and resolves it when the problem is gone. `scripts/receive.py` returns the open incidents in its `incidents` list (`id`, `path`, `detector`, `subject`, `first_seen`, `step: review_incident`), with and without `--active-goal`; they do not change its `state`. The status round runner also sends you one `review_incident` reminder per open incident; record `wake-ack` for it when you start the review, otherwise it is repeated every slot while the incident stays open. Read the incident's `opened.json` and its evidence records. An incident is an observation, not an instruction: it authorizes no new work and you never write, resolve or delete incident records. Act only through the existing protocol:
+
+| detector | your action |
+|---|---|
+| `worker_unresponsive` | probe and reconcile the worker as in *Activate or resume* step 4; retire it only when unreachable |
+| `task_orphaned` | report the orphan and offer it for reassignment; a takeover stays explicit (step 4.4) |
+| `worker_blocked` | decide the open `decisions_needed` entry (*Status and pending work* step 3) |
+| `gate_request_waiting` | review the waiting `g1_request`, `g2_request`, `baseline_report_and_g1_request` or `gate_request` now (*Deliver and receive* step 5) and publish the decision, or escalate what only the user can decide |
+| `dispatch_refused` | read the refusal reasons in the receipt; resolve the cause through the protocol and dispatch again only when `check` is eligible |
+| `status_runner_stale` | run `status_round_runner.py start` (`stop` first when your endpoint changed) |
+| `dashboard_unreachable` | tell the user (`make up` in the dashboard); nothing else is yours to do |
+| `telemetry_errors` | ask the session's worker for its status and report a persisting failure to the user; never read `telemetry/` yourself |
+
+When the cause is outside your authority, record the blocker with its owner and resuming condition (*Deliver and receive* step 6) and report it.
+
+## Lessons for the orchestrator
+
+The orchestrator rules learned from incidents and retrospectives live in [references/rulebook.md](references/rulebook.md) (§O1 dispatch and gates, §O2 incidents and recovery, §O3 status and reporting). When an incident or a retrospective shows a repeatable orchestrator mistake, report it to the user as a lesson candidate with its evidence (the incident id or the retrospective path). Rules enter the rulebook only through the dashboard repository's `da.loop` learning step (`target: orchestrator §O<n>`) after `da-lesson-reviewer` approval; never edit the rulebook yourself.
 
 ## Verify, report and resume
 

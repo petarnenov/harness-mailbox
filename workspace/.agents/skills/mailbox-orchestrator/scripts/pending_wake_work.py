@@ -287,6 +287,9 @@ class PendingWork:
     def gate(self):
         return gate_api(self.receive)
 
+    def gate_loadable(self):
+        return bool(self.gate)
+
     def gate_check(self, task_item):
         if not self.gate:
             return {}
@@ -530,6 +533,15 @@ class PendingWork:
             if not held(delivery) and self.owns_coordinator_action(bindings):
                 yield self.action('orchestrator', self.endpoint, 'orchestrator_request', step, item, task_id)
 
+    def coordinator_incidents(self):
+        registration = self.registration('orchestrator', self.endpoint) or {}
+        for incident in self.receive.open_incidents(self.root):
+            yield dict(route='orchestrator', endpoint=self.endpoint, kind='incident', step='review_incident',
+                       record_id=incident['id'], record_path=incident['path'], task_id=None, issue_key=None,
+                       action_key='incident:' + incident['id'], host=registration.get('host'),
+                       session_id=registration.get('session_id'),
+                       working_directory=registration.get('working_directory'))
+
     @cached_property
     def decisions(self):
         result = defaultdict(list)
@@ -768,7 +780,8 @@ def pending_work(root, orchestrator_endpoint, status_round, *, next_status=None)
     coordinator = work.registration('orchestrator', orchestrator_endpoint)
     if not coordinator or held(coordinator):
         return []
-    result = [*work.jira_work(), *work.coordinator_decisions(), *work.coordinator_inbox(work.decisions)]
+    result = [*work.jira_work(), *work.coordinator_decisions(), *work.coordinator_inbox(work.decisions),
+              *work.coordinator_incidents()]
     if next_status is None:
         next_status = next_work_status(root, orchestrator_endpoint, status_round)
     result.extend(capacity_actions(work, coordinator, next_status))

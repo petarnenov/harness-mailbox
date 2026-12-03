@@ -5,7 +5,7 @@ user-invocable: false
 globs: []
 ---
 
-RULEBOOK: da-python@2026-12-02.4
+RULEBOOK: da-python@2026-12-03.1
 
 # Python production rules
 
@@ -35,6 +35,7 @@ Apply these rules to production code in this repository: root modules `server.py
 - **§K3.1 (P1)** Keep the security headers on every response (`Content-Security-Policy` without inline script, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`) and serve only the allow-listed static files.
 - **§K3.2 (P2)** Validate query parameters at the boundary and answer invalid input with `400` and a structured `{error: {code, message}}` body; do not turn failures into empty successful results.
 - **§K3.3 (P2)** Emit JSON with `allow_nan=False`; numeric outputs are finite, and missing values stay `null` rather than zero.
+- **§K3.4** (P1) Parse a client-supplied request target in any hook that runs before or while a response is sent (logging, metrics, labels) only through one helper that catches ValueError and returns a fixed fallback, so a malformed target still gets its normal answer (K13).
 
 ## §K4. Frontend
 - **§K4.1 (P1)** Insert record content into the DOM only as text (`textContent`, `createElement`, `setAttribute`); do not use `innerHTML`, `eval` or inline handlers, which the CSP forbids.

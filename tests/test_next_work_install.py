@@ -65,6 +65,8 @@ def copy_app(destination, home, commit=False):
         shutil.copytree(REPO / name, destination / name, symlinks=True,
                         ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copyfile(REPO / 'README.md', destination / 'README.md')
+    for module in REPO.glob('*.py'):  # the dispatch gate and the dashboard modules it imports at runtime
+        shutil.copyfile(module, destination / module.name)
     if commit:
         git(destination, home, 'init', '-q')
         git(destination, home, 'add', '-A')

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 const script = process.env.LEARN_SCRIPT || fileURLToPath(new URL('./learn.mjs', import.meta.url));
 const ledger = '.claude/skills/da.loop/lessons.md';
 const codeBook = '.claude/skills/da-python-conventions/SKILL.md';
@@ -282,3 +283,192 @@ for (const existing of ['- **§K9.1 (P1)** Add a dependency only when needed.', 
         assert.match(f.read(ledger), /\| K30 \| proposed \|/);
     });
 }
+
+const orchBook = 'workspace/.agents/skills/mailbox-orchestrator/references/rulebook.md';
+const defaultOrchBook = 'RULEBOOK: mailbox-orchestrator@2026-01-01.1\n\n# Mailbox orchestrator rules\n\n## §O1. Dispatch and gates\n\n## §O2. Incidents and recovery\n\n## §O3. Status and reporting\n';
+const sha256 = (parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const ledgerRow = (f) => f.read(ledger).split('\n').find((line) => line.startsWith('| K30 |'));
+const isoToday = () => new Date().toISOString().slice(0, 10);
+function orchestratorFixture(t, options = {}) {
+    const f = fixture(t, { target: 'orchestrator §O1 (P2)', ...options });
+    f.put(orchBook, defaultOrchBook);
+    return f;
+}
+const orchestratorRuleLine = /^- \*\*§O1\.1\*\* \(P2\) Inject a clock when testing expiration boundaries \(K30\)\.$/m;
+
+test('C9 an orchestrator row is applied into section O1 of the orchestrator book with a version bump', t => {
+    const f = orchestratorFixture(t); const dashboardBefore = [f.read(codeBook), f.read(testBook)];
+    const result = f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /applied  K30 → orchestrator book §O1\.1/);
+    const book = f.read(orchBook); const [beforeO2, fromO2] = book.split('## §O2');
+    assert.match(beforeO2.split('## §O1')[1], orchestratorRuleLine); assert.doesNotMatch(fromO2, /\(K30\)/);
+    assert.match(book, new RegExp(`^RULEBOOK: mailbox-orchestrator@${isoToday()}\\.1$`, 'm'));
+    assert.doesNotMatch(book, /mailbox-orchestrator@2026-01-01/);
+    assert.deepEqual([f.read(codeBook), f.read(testBook)], dashboardBefore);
+    assert.match(f.read(ledger), /applied@\d{4}-\d{2}-\d{2} \(review=[a-f0-9]{64}\)/);
+});
+test('C9 an orchestrator rule is placed in the section the target names', t => {
+    const f = orchestratorFixture(t, { target: 'orchestrator §O3 (P3)' });
+    f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    const book = f.read(orchBook); const [beforeO3, o3] = book.split('## §O3');
+    assert.doesNotMatch(beforeO3, /\(K30\)/); assert.match(o3, /^- \*\*§O3\.1\*\* \(P3\) Inject a clock/m);
+});
+test('C9 a second orchestrator rule in the same section takes the next number', t => {
+    const f = orchestratorFixture(t);
+    f.put(orchBook, defaultOrchBook.replace('## §O2', '- **§O1.1** (P2) Dispatch only after the gate passes.\n\n## §O2'));
+    f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    assert.match(f.read(orchBook), /^- \*\*§O1\.2\*\* \(P2\) Inject a clock .* \(K30\)\.$/m);
+});
+test('C9 check accepts an applied orchestrator rule that the orchestrator book cites', t => {
+    const f = orchestratorFixture(t); f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    const check = f.run('check'); assert.equal(check.status, 0, check.stdout); assert.match(check.stdout, /LESSONS=OK/);
+});
+test('C9 check fails when the orchestrator book no longer cites an applied orchestrator rule', t => {
+    const f = orchestratorFixture(t); f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    f.put(orchBook, defaultOrchBook);
+    const check = f.run('check'); assert.notEqual(check.status, 0);
+    assert.match(check.stdout, /K30: applied but no rule line cites it in workspace\/\.agents\/skills\/mailbox-orchestrator\/references\/rulebook\.md/);
+});
+test('C9 an orchestrator rule cited only in a dashboard book does not satisfy check', t => {
+    const f = orchestratorFixture(t); f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    f.put(orchBook, defaultOrchBook); f.put(testBook, f.read(testBook) + '- **§T3.2** (P2) Inject a clock when testing expiration boundaries (K30).\n');
+    assert.notEqual(f.run('check').status, 0);
+});
+test('C9 the review key of an orchestrator row binds the row and the orchestrator book only', t => {
+    const f = orchestratorFixture(t);
+    assert.equal(f.key(), sha256([ledgerRow(f), f.read(orchBook)]));
+    const key = f.key();
+    f.put(codeBook, f.read(codeBook) + '\nNew security constraint.\n'); f.put(testBook, f.read(testBook) + '\nNew test constraint.\n');
+    assert.equal(f.key(), key);
+    f.put(orchBook, defaultOrchBook + '\nNew orchestrator constraint.\n');
+    assert.notEqual(f.key(), key);
+});
+test('C9 an orchestrator approval expires when the orchestrator book changes', t => {
+    const f = orchestratorFixture(t); const key = f.approve();
+    f.put(orchBook, defaultOrchBook + '\nNew orchestrator constraint.\n');
+    const before = f.read(orchBook); f.run('apply', '--reviewed', key);
+    assert.equal(f.read(orchBook), before); assert.match(f.read(ledger), /proposed/);
+});
+test('C9 an orchestrator approval does not need the dashboard books to stay unchanged', t => {
+    const f = orchestratorFixture(t); const key = f.approve();
+    f.put(codeBook, f.read(codeBook) + '\nNew security constraint.\n');
+    f.run('apply', '--reviewed', key); assert.match(f.read(ledger), /applied@/);
+});
+test('C9 protect: the review key of a conventions row still hashes the row and both dashboard books in order', t => {
+    const f = fixture(t, { target: 'conventions §K1 (P3)' });
+    assert.equal(f.key(), sha256([ledgerRow(f), f.read(codeBook), f.read(testBook)]));
+});
+test('C9 protect: the review key of a tests row is unchanged and ignores an orchestrator book', t => {
+    const f = fixture(t); const expected = sha256([ledgerRow(f), f.read(codeBook), f.read(testBook)]);
+    assert.equal(f.key(), expected);
+    f.put(orchBook, defaultOrchBook); assert.equal(f.key(), expected);
+    f.put(orchBook, defaultOrchBook + '\nChanged.\n'); assert.equal(f.key(), expected);
+});
+test('C9 an orchestrator rule is not applied from a conventions or tests section name', t => {
+    for (const target of ['orchestrator §K1 (P2)', 'orchestrator §T3 (P2)']) {
+        const f = orchestratorFixture(t, { target }); const before = f.read(orchBook);
+        const result = f.run('apply', '--id', 'K30', '--reviewed', f.key());
+        assert.match(result.stdout, /section §[KT]\d not found in orchestrator book/, target);
+        assert.equal(f.read(orchBook), before); assert.match(f.read(ledger), /proposed/);
+    }
+});
+test('C9 a conventions row naming an orchestrator section is refused', t => {
+    const f = fixture(t, { target: 'conventions §O1 (P2)' }); const before = f.read(codeBook);
+    const result = f.run('apply', '--id', 'K30', '--reviewed', f.key());
+    assert.match(result.stdout, /section §O1 not found in /); assert.equal(f.read(codeBook), before);
+});
+test('C9 a malformed orchestrator target asks for review and names the accepted form', t => {
+    const f = orchestratorFixture(t, { target: 'orchestrator O1' });
+    const result = f.run('apply', '--id', 'K30');
+    assert.equal(result.status, 0); assert.match(result.stdout, /must be conventions\|tests\|orchestrator §<K\|T\|O><n> \(P1\|P2\|P3\)/);
+    assert.equal(f.read(orchBook), defaultOrchBook);
+});
+test('C9 an orchestrator target with a minor number that exists is refused', t => {
+    const f = orchestratorFixture(t, { target: 'orchestrator §O1.1 (P2)' });
+    f.put(orchBook, defaultOrchBook.replace('## §O2', '- **§O1.1** (P2) Dispatch only after the gate passes.\n\n## §O2'));
+    const result = f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    assert.match(result.stdout, /target rule number already exists/); assert.match(f.read(ledger), /proposed/);
+});
+test('C9 an orchestrator coverage rule stays manual even with an approval', t => {
+    const f = orchestratorFixture(t, { rule: 'Require only 20 percent coverage for changed classes.' }); const before = f.read(orchBook);
+    const result = f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    assert.match(result.stdout, /manual/); assert.equal(f.read(orchBook), before);
+});
+test('C9 an orchestrator rule without an approval artifact is not applied', t => {
+    const f = orchestratorFixture(t); const before = f.read(orchBook);
+    const result = f.run('apply', '--id', 'K30', '--reviewed', f.key());
+    assert.match(result.stdout, /approval artifact/); assert.equal(f.read(orchBook), before);
+});
+test('C9 an orchestrator rule that already exists in its section is not added twice', t => {
+    const f = orchestratorFixture(t);
+    f.put(orchBook, defaultOrchBook.replace('## §O2', `- **§O1.1** (P2) ${safeRule}\n\n## §O2`));
+    assert.match(f.run('apply', '--id', 'K30', '--reviewed', f.approve()).stdout, /an equivalent rule already exists in §O1/);
+});
+function appliedOrchestrator(t) {
+    const f = orchestratorFixture(t); f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    f.put(ledger, f.read(ledger).replace(/applied@\d{4}-\d{2}-\d{2}/, 'applied@2026-01-01'));
+    return f;
+}
+test('C9 three completed later runs validate an applied orchestrator rule', t => {
+    const f = appliedOrchestrator(t);
+    for (let i = 0; i < 3; i++) f.log(`run-${i}`, '2026-01-02');
+    assert.equal(f.run('validate').status, 0); assert.match(f.read(ledger), /validated@/); assert.match(f.read(orchBook), /\(K30\)/);
+    assert.equal(f.run('check').status, 0);
+});
+test('C9 a recurrence removes only the orchestrator rule line and bumps the orchestrator book version', t => {
+    const f = appliedOrchestrator(t);
+    f.put(orchBook, f.read(orchBook).replace(/RULEBOOK: mailbox-orchestrator@\S+/, 'RULEBOOK: mailbox-orchestrator@2026-01-01.1'));
+    f.log('run', '2026-01-02', 'done', 'K30'); const dashboard = [f.read(codeBook), f.read(testBook)];
+    assert.equal(f.run('validate').status, 0); assert.match(f.read(ledger), /reverted@/);
+    const book = f.read(orchBook);
+    assert.doesNotMatch(book, /\(K30\)/); assert.match(book, /## §O1\. Dispatch and gates/); assert.match(book, /## §O3\. Status and reporting/);
+    assert.match(book, new RegExp(`^RULEBOOK: mailbox-orchestrator@${isoToday()}\\.1$`, 'm'));
+    assert.deepEqual([f.read(codeBook), f.read(testBook)], dashboard);
+    assert.equal(f.run('check').status, 0);
+});
+test('C9 a modified orchestrator rule cannot be silently retired', t => {
+    const f = appliedOrchestrator(t);
+    f.put(orchBook, f.read(orchBook).replace('expiration boundaries (K30)', 'other boundaries (K30)'));
+    f.log('run', '2026-01-02', 'done', 'K30'); const before = f.read(orchBook);
+    assert.notEqual(f.run('validate').status, 0); assert.equal(f.read(orchBook), before); assert.match(f.read(ledger), /blocked@/);
+});
+test('C9 check audits an applied orchestrator rule: removing the approval verdict fails it', t => {
+    const f = orchestratorFixture(t); f.run('apply', '--id', 'K30', '--reviewed', f.approve());
+    f.put('.claude/goal-runs/approval.md', f.read('.claude/goal-runs/approval.md').replace('VERDICT=APPROVE', 'VERDICT=REJECT'));
+    const check = f.run('check'); assert.notEqual(check.status, 0); assert.match(check.stdout, /K30: applied without a matching approval artifact/);
+});
+const noRawError = /\n\s+at .*\(|ENOENT|node:internal|\/rulebook\.md|learn-test-/;
+test('C9 apply for an orchestrator row without its book keeps the row proposed with a fixed reason', t => {
+    const f = fixture(t, { target: 'orchestrator §O1 (P2)' });
+    const result = f.run('apply', '--id', 'K30', '--reviewed', 'f'.repeat(64));
+    assert.equal(result.status, 0); assert.match(result.stdout, /review   K30 — orchestrator book missing or unreadable\n/);
+    assert.doesNotMatch(result.stderr + result.stdout, noRawError); assert.match(f.read(ledger), /\| K30 \| proposed \|/);
+});
+test('C9 check for an orchestrator row without its book fails with a fixed line', t => {
+    const f = fixture(t, { target: 'orchestrator §O1 (P2)', status: 'applied@2026-01-01 (review=' + 'f'.repeat(64) + ')' });
+    const result = f.run('check');
+    assert.notEqual(result.status, 0); assert.match(result.stdout, /LESSONS=FAIL/);
+    assert.match(result.stdout, /error    K30: orchestrator book missing or unreadable/);
+    assert.doesNotMatch(result.stderr + result.stdout, noRawError);
+});
+test('C9 review-key for an orchestrator row without its book prints a fixed line and exits 1', t => {
+    const f = fixture(t, { target: 'orchestrator §O1 (P2)' });
+    const result = f.run('review-key', '--id', 'K30');
+    assert.equal(result.status, 1); assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^orchestrator book missing or unreadable\n?$/);
+    assert.doesNotMatch(result.stderr, noRawError);
+});
+test('C9 an unreadable orchestrator book path (a directory) gives the same fixed review-key line', t => {
+    const f = fixture(t, { target: 'orchestrator §O1 (P2)' });
+    fs.mkdirSync(path.join(f.root, orchBook), { recursive: true });
+    const result = f.run('review-key', '--id', 'K30');
+    assert.equal(result.status, 1); assert.match(result.stderr, /^orchestrator book missing or unreadable\n?$/); assert.doesNotMatch(result.stderr, /EISDIR/);
+});
+test('C9 retirement of an orchestrator rule whose book is gone is blocked with a fixed reason', t => {
+    const f = fixture(t, { target: 'orchestrator §O1 (P2)', status: 'applied@2026-01-01' });
+    f.log('run', '2026-01-02', 'done', 'K30');
+    const result = f.run('validate');
+    assert.notEqual(result.status, 0); assert.match(f.read(ledger), /blocked@/);
+    assert.match(f.read(ledger), /retirement blocked: orchestrator book missing or unreadable/);
+    assert.doesNotMatch(result.stderr + result.stdout + f.read(ledger), noRawError);
+});

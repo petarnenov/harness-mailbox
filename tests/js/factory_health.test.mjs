@@ -273,6 +273,8 @@ const DETECTOR_LABELS = {
   worker_blocked: 'Worker blocked',
   dispatch_refused: 'Dispatch refused',
   dashboard_unreachable: 'Dashboard unreachable',
+  gate_request_waiting: 'Gate request waiting for a decision',
+  telemetry_errors: 'Session reporting many errors',
 };
 const UNAVAILABLE = ['Health data unavailable'];
 
@@ -318,6 +320,26 @@ test('normalizeIncidents rejects missing, malformed and wrong-typed shapes', () 
   for (const [label, value] of Object.entries(cases)) {
     assert.equal(dashboard.normalizeIncidents(value), null, label);
   }
+});
+
+test('open and resolved incidents of the gate and telemetry detectors render with their label', () => {
+  for (const detector of ['gate_request_waiting', 'telemetry_errors']) {
+    const { active, resolved } = render(health({ incidents: incidents([{ ...OPENED, detector }], [{ ...CLOSED, detector }]) }));
+    assert.equal(textsOf(active)[0], DETECTOR_LABELS[detector], 'open ' + detector);
+    assert.equal(textsOf(resolved)[0], DETECTOR_LABELS[detector], 'resolved ' + detector);
+    assert.ok(textsOf(active).includes(OPENED.subject), 'open subject ' + detector);
+    assert.ok(textsOf(resolved).includes(CLOSED.subject), 'resolved subject ' + detector);
+  }
+});
+
+test('the new detectors are kept by normalizeIncidents while a near-miss name is dropped', () => {
+  const kept = ['gate_request_waiting', 'telemetry_errors'];
+  const dropped = ['gate_request', 'telemetry_error', 'Telemetry_errors', ''];
+  const result = plain(dashboard.normalizeIncidents(incidents(
+    [...kept, ...dropped].map(detector => ({ ...OPENED, detector })),
+    [...kept, ...dropped].map(detector => ({ ...CLOSED, detector })))));
+  assert.deepEqual(result.open.map(item => item.detector), kept);
+  assert.deepEqual(result.resolved.map(item => item.detector), kept);
 });
 
 test('a detector named after an Object.prototype member is dropped', () => {

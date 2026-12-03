@@ -1,9 +1,12 @@
 """Read-only mailbox projection. No Jira access and no writes to mailbox data."""
 import json
+import logging
 import math
 import os
 import re
 import sys
+import threading
+import time
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -15,6 +18,7 @@ from dependency_graph import build_graph
 from delivery_process import CLOSED_TASK_STATUSES, STAGES, project_delivery
 
 ROOT = Path(__file__).parent
+logger = logging.getLogger('dashboard')
 UNITY_BUILD_FILES = {'/unity/Build/unity.loader.js': ('unity/Build/unity.loader.js', 'text/javascript; charset=utf-8'),
                      '/unity/Build/unity.framework.js': ('unity/Build/unity.framework.js', 'text/javascript; charset=utf-8'),
                      '/unity/Build/unity.wasm': ('unity/Build/unity.wasm', 'application/wasm'),
@@ -1230,13 +1234,104 @@ def error_body(status):
     return {'error': {'code': code, 'message': message}}
 
 
+STATIC_FILES = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/theme.js': ('theme.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8'), '/factory3d.js': ('factory3d.js', 'text/javascript; charset=utf-8'), '/governance.js': ('governance.js', 'text/javascript; charset=utf-8'), **UNITY_BUILD_FILES}
+API_ROUTES = {'/healthz': 'healthz', '/readyz': 'readyz', '/metrics': 'metrics', '/api/dashboard': 'dashboard', '/api/context': 'context', '/api/factory': 'factory', '/api/governance': 'governance'}
+METRICS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8'
+
+
+def request_path(target):
+    """The request target without its query, or None when none was parsed or it is malformed."""
+    if target is None:
+        return None
+    try:
+        return urlsplit(target).path
+    except ValueError:
+        return None
+
+
+def route_label(target):
+    """The closed route label for a request target; 'invalid' when no usable path was parsed."""
+    route_path = request_path(target)
+    if route_path is None:
+        return 'invalid'
+    if route_path in API_ROUTES:
+        return API_ROUTES[route_path]
+    return 'static' if route_path in STATIC_FILES else 'not_found'
+
+
+def is_ready(root):
+    try:
+        return root.is_dir() and os.access(root, os.R_OK | os.X_OK)
+    except (OSError, ValueError):
+        return False
+
+
+class RequestMetrics:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.requests = Counter()
+        self.seconds = Counter()
+        self.counts = Counter()
+
+    def record(self, route, status, seconds):
+        with self.lock:
+            self.requests[(route, str(status))] += 1
+            self.seconds[route] += seconds
+            self.counts[route] += 1
+
+    def render(self):
+        with self.lock:
+            requests, seconds, counts = dict(self.requests), dict(self.seconds), dict(self.counts)
+        lines = ['# HELP dashboard_requests_total Requests answered by route and status.', '# TYPE dashboard_requests_total counter']
+        lines += [f'dashboard_requests_total{{route="{route}",status="{status}"}} {total}' for (route, status), total in sorted(requests.items())]
+        lines += ['# HELP dashboard_request_duration_seconds Time to start answering requests by route.', '# TYPE dashboard_request_duration_seconds summary']
+        for route in sorted(counts):
+            lines.append(f'dashboard_request_duration_seconds_sum{{route="{route}"}} {seconds[route]:.6f}')
+            lines.append(f'dashboard_request_duration_seconds_count{{route="{route}"}} {counts[route]}')
+        return ('\n'.join(lines) + '\n').encode()
+
+
+METRICS = RequestMetrics()
+
+
+def log_json(severity, **fields):
+    logger.log(severity, json.dumps(fields, allow_nan=False))
+
+
 class Handler(BaseHTTPRequestHandler):
+    request_id = None
+    started = 0.0
+
+    def handle_one_request(self):
+        self.request_id = str(uuid.uuid4())
+        self.started = time.monotonic()
+        self.path = None
+        super().handle_one_request()
+
+    def log_request(self, code='-', size='-'):
+        duration = time.monotonic() - self.started
+        status = int(code)
+        METRICS.record(route_label(self.path), status, duration)
+        path = request_path(self.path)
+        log_json(logging.INFO, level='info', event='request', method=self.command, path=path, status=status,
+                 duration_ms=round(duration * 1000, 3), request_id=self.request_id)
+
+    def log_error(self, format, *args):
+        log_json(logging.WARNING, level='warning', event='http_error', message=format % args, request_id=self.request_id)
+
+    def log_message(self, format, *args):
+        log_json(logging.INFO, level='info', event='http_message', message=format % args, request_id=self.request_id)
+
+    def log_projection_failure(self, name):
+        logger.exception(json.dumps({'level': 'error', 'event': 'projection_failed', 'projection': name, 'request_id': self.request_id}))
+
     def reply(self, status, data, content_type='application/json; charset=utf-8'):
         payload = json.dumps(data, allow_nan=False).encode() if isinstance(data, (dict, list)) else data
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Request-Id', self.request_id)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'")
         if self.close_connection:
@@ -1273,8 +1368,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.dashboard_payload(query)
         except InvalidRequest as invalid:
             return self.reply(400, {'error': {'code': 'invalid_request', 'message': str(invalid)}})
-        except Exception as failure:
-            self.log_error('Dashboard projection failed: %r', failure)
+        except Exception:
+            self.log_projection_failure('dashboard')
             return self.reply(500, {'error': {'code': 'internal_error', 'message': 'Dashboard data could not be read'}})
         return self.reply(200, payload)
 
@@ -1283,8 +1378,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.context_payload(query)
         except InvalidRequest as invalid:
             return self.reply(400, {'error': {'code': 'invalid_request', 'message': str(invalid)}})
-        except Exception as failure:
-            self.log_error('Context projection failed: %r', failure)
+        except Exception:
+            self.log_projection_failure('context')
             return self.reply(500, {'error': {'code': 'internal_error', 'message': 'Context data could not be read'}})
         if payload is None:
             return self.reply(404, {'error': {'code': 'not_found', 'message': 'Context node not found'}})
@@ -1295,8 +1390,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.factory_payload(query)
         except InvalidRequest as invalid:
             return self.reply(400, {'error': {'code': 'invalid_request', 'message': str(invalid)}})
-        except Exception as failure:
-            self.log_error('Factory projection failed: %r', failure)
+        except Exception:
+            self.log_projection_failure('factory')
             return self.reply(500, {'error': {'code': 'internal_error', 'message': 'Factory data could not be read'}})
         return self.reply(200, payload)
 
@@ -1305,15 +1400,24 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.governance_payload(query)
         except InvalidRequest as invalid:
             return self.reply(400, {'error': {'code': 'invalid_request', 'message': str(invalid)}})
-        except Exception as failure:
-            self.log_error('Governance projection failed: %r', failure)
+        except Exception:
+            self.log_projection_failure('governance')
             return self.reply(500, {'error': {'code': 'internal_error', 'message': 'Governance data could not be read'}})
         return self.reply(200, payload)
+
+    def reply_readiness(self):
+        if is_ready(mode_root('live')):
+            return self.reply(200, {'status': 'ready'})
+        return self.reply(503, {'status': 'not_ready'})
 
     def do_GET(self):
         parsed = urlsplit(self.path)
         if parsed.path == '/healthz':
             return self.reply(200, {'status': 'ok'})
+        if parsed.path == '/readyz':
+            return self.reply_readiness()
+        if parsed.path == '/metrics':
+            return self.reply(200, METRICS.render(), METRICS_CONTENT_TYPE)
         if parsed.path == '/api/dashboard':
             return self.reply_dashboard(parse_qs(parsed.query))
         if parsed.path == '/api/context':
@@ -1322,9 +1426,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_factory(parse_qs(parsed.query))
         if parsed.path == '/api/governance':
             return self.reply_governance(parse_qs(parsed.query))
-        files = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/theme.js': ('theme.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8'), '/factory3d.js': ('factory3d.js', 'text/javascript; charset=utf-8'), '/governance.js': ('governance.js', 'text/javascript; charset=utf-8'), **UNITY_BUILD_FILES}
-        if parsed.path in files:
-            filename, mime = files[parsed.path]
+        if parsed.path in STATIC_FILES:
+            filename, mime = STATIC_FILES[parsed.path]
             return self.reply(200, (ROOT / 'static' / filename).read_bytes(), mime)
         return self.reply(404, {'error': {'code': 'not_found', 'message': 'Not found'}})
 
@@ -1334,6 +1437,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format='%(message)s')
     ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PORT', '8080'))), Handler).serve_forever()
 
 
