@@ -9,15 +9,6 @@
             "command": "f=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs\"; [ -f \"$f\" ] || exit 0; command -v node >/dev/null || { echo \"da.loop hook not run: node is not on PATH\" >&2; exit 1; }; exec node \"$f\""
           }
         ]
-      },
-      {
-        "matcher": "Agent|AskUserQuestion",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "f=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs\"; [ -f \"$f\" ] || exit 0; command -v node >/dev/null || { echo \"da.loop hook not run: node is not on PATH\" >&2; exit 1; }; exec node \"$f\""
-          }
-        ]
       }
     ],
     "Stop": [
@@ -30,10 +21,6 @@
           {
             "type": "command",
             "command": "f=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/run-close-hook.mjs\"; [ -f \"$f\" ] || exit 0; command -v node >/dev/null || { echo \"da.loop hook not run: node is not on PATH\" >&2; exit 1; }; exec node \"$f\""
-          },
-          {
-            "type": "command",
-            "command": "f=\"$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs\"; [ -f \"$f\" ] || exit 0; command -v node >/dev/null || { echo \"da.loop hook not run: node is not on PATH\" >&2; exit 1; }; exec node \"$f\""
           }
         ]
       }

@@ -5,7 +5,7 @@ user-invocable: false
 globs: []
 ---
 
-RULEBOOK: da-python-tests@2026-11-23.1
+RULEBOOK: da-python-tests@2026-12-04.1
 
 # Python test rules
 
@@ -51,5 +51,5 @@ These rules cover `tests/*.py`, `tests/js/*.test.mjs` and `workspace/.agents/ski
 
 ## §T8. Commands and evidence
 - **§T8.1 (P2)** Run `make test`, `make lint`, `make check` and `make coverage` from the repository root; they run in isolated containers. Do not substitute host Python or Node runs as gate evidence.
-- **§T8.2 (P2)** The integrated gate is `make check` plus `make coverage` on the settled change; do not claim either passed unless it was run against that revision.
+- **§T8.2 (P2)** The integrated gate is the Final gates set in stack.md: `make check`, plus `make coverage` when a Python production module is touched. Run each once per tree state: `make coverage` already runs both `unittest` suites and fails on a red test, so never add a separate `make test` run for the Python suite, and reuse a run while the tree fingerprint (stack.md) is unchanged. Do not claim either passed unless it was run against that revision.
 - **§T8.3 (P2)** Record the tested revision, the exact command and the coverage report path with every coverage claim.

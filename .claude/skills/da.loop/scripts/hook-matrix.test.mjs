@@ -35,24 +35,23 @@ test('a checkout that names every hook is wired wherever the host has the gate a
     assert.deepEqual(states(hookMatrix(wiredCheckout(t))), {
         'g1-spec-review': ['wired', 'wired', 'wired'],
         'run-close': ['wired', 'wired', 'none'],
-        adr: ['wired', 'none', 'none'],
         'path-guard': ['wired', 'none', 'none'],
     });
 });
 
 test('a file that lost its hook, or is missing, makes only that cell missing and names the file', (t) => {
     const root = wiredCheckout(t);
-    fs.writeFileSync(path.join(root, '.claude/agents/da-python-writer.md'), 'path-guard.py\n');
+    fs.writeFileSync(path.join(root, '.claude/agents/da-python-writer.md'), '\n');
     fs.rmSync(path.join(root, '.codex/hooks.json'));
     const matrix = hookMatrix(root);
     const cells = Object.fromEntries(matrix.map(({ gate, cells: byHost }) => [gate, byHost]));
-    assert.deepEqual(cells.adr.claude, { state: 'missing', missing: ['.claude/agents/da-python-writer.md'] });
+    assert.deepEqual(cells['path-guard'].claude, { state: 'missing', missing: ['.claude/agents/da-python-writer.md'] });
     assert.deepEqual(cells['g1-spec-review'].codex, { state: 'missing', missing: ['.codex/hooks.json'] });
-    assert.equal(cells['path-guard'].claude.state, 'wired');
+    assert.equal(cells['g1-spec-review'].claude.state, 'wired');
     const { ok, lines } = formatHookMatrix(matrix);
     assert.equal(ok, false);
     assert.equal(lines[0], 'HOOKS=MISSING');
-    assert.ok(lines.includes('missing  adr on claude: .claude/agents/da-python-writer.md'));
+    assert.ok(lines.includes('missing  path-guard on claude: .claude/agents/da-python-writer.md'));
     assert.ok(lines.includes('missing  run-close on codex: .codex/hooks.json'));
 });
 
@@ -71,7 +70,6 @@ test('the report prints one aligned row per gate under the host header', (t) => 
         'gate            claude   codex    copilot',
         'g1-spec-review  wired    wired    wired',
         'run-close       wired    wired    none',
-        'adr             wired    none     none',
         'path-guard      wired    none     none',
     ]);
 });

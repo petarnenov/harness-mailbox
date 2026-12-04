@@ -24,7 +24,7 @@ const jsonCommands = (file, key) => {
     return found;
 };
 
-const HOOK_SCRIPTS = ['g1-spec-review-hook.mjs', 'run-close-hook.mjs', 'adr-gate-hook.mjs'];
+const HOOK_SCRIPTS = ['g1-spec-review-hook.mjs', 'run-close-hook.mjs'];
 
 function checkout(t, hookBody) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-wiring-test-'));
@@ -53,20 +53,19 @@ const run = (command, projectDir, bin) => spawnSync('/bin/sh', ['-c', command], 
 test('the project settings run the same gate hooks as the skill frontmatter, so they work without the skill', () => {
     assert.deepEqual(settingsCommands(), frontmatterCommands('.claude/skills/da.loop/SKILL.md'));
     const { hooks } = JSON.parse(read('.claude/settings.json'));
-    assert.deepEqual(hooks.PreToolUse.map((group) => group.matcher), ['AskUserQuestion', 'Agent|AskUserQuestion']);
+    assert.deepEqual(hooks.PreToolUse.map((group) => group.matcher), ['AskUserQuestion']);
 });
 
 const everyHookCommand = () => [
     ...settingsCommands(),
     ...frontmatterCommands('.claude/skills/da.loop/SKILL.md'),
-    ...frontmatterCommands('.claude/agents/da-python-writer.md').filter((command) => command.includes('.mjs')),
     ...jsonCommands('.codex/hooks.json', 'command'),
     ...jsonCommands('.github/hooks/da-loop.json', 'bash'),
 ];
 
 test('every hook command on every host reports a missing node instead of passing silently', () => {
     const commands = everyHookCommand();
-    assert.equal(commands.length, 15);
+    assert.equal(commands.length, 10);
     for (const command of commands) {
         assert.ok(command.includes(`{ echo "${NODE_MISSING}" >&2; exit 1; }`), command);
         assert.ok(!command.includes('! command -v node >/dev/null ||'), command);

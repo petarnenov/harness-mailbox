@@ -11,7 +11,7 @@ The workflow in `SKILL.md` is shared across supported hosts. This file records r
 | renderer | `.claude/skills/da.loop/scripts/render-agents.mjs` | same renderer | same renderer |
 | G1 hook config | `.claude/settings.json`, skill frontmatter and `.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs` | `.codex/hooks.json` | `.github/hooks/da-loop.json` |
 | run close hook | `.claude/settings.json` and skill frontmatter (Stop) and `.claude/skills/da.loop/scripts/run-close-hook.mjs` | `.codex/hooks.json` (Stop), trust once with `/hooks` | none (no Stop event); pre-flight reports the unclosed run at the next start |
-| ADR gate | writer agent Stop hook (`.claude/skills/da.loop/scripts/adr-gate-hook.mjs --event writer-done`) marks the run; `.claude/settings.json` and skill PreToolUse (`Agent\|AskUserQuestion`) and Stop gate it | none (no per-agent hook); step 5 text and closing contract (`ADR-review: PASS`) | none (no per-agent hook); step 5 text and closing contract via pre-flight |
+| ADR gate | checked once inside the step 7 review and step 8 fix confirmations; closing contract (`ADR-review: PASS`) via `run-close-hook.mjs` on Stop | same: review text and closing contract via `run-close-hook.mjs` on Stop | same: review text and closing contract via pre-flight (no Stop event) |
 | path guard | `.claude/hooks/path-guard.py` | role boundary in the agent prompt plus diff review | role boundary in the agent prompt plus diff review |
 | run logs | `.claude/goal-runs/` | same | same |
 

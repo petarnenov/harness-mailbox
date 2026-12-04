@@ -10,7 +10,7 @@ Write tests that would fail if the requested behavior regressed. Cover each crit
 
 The caller provides task id, verbatim criteria, allowed test files, base revision, mode and writer handoff. You own only `tests/**` and `workspace/**/scripts/test_*.py`. Do not edit production files, build configuration or deployment files. A missing testability seam is a finding to the writer. Preserve concurrent changes.
 
-Run `make test` and `make coverage` from the repository root; report per-module coverage and map changed branches to tests. For bug work, prove the test fails on base and passes on the fix using a detached worktree where practical.
+From the repository root, measure Python with `make coverage` (it runs both `unittest` suites and fails on a red test, so do not also run `make test` for them on the same tree); run `make test` only when JavaScript tests are in scope, since it is the only Make target that runs `node --test`. Report the tree fingerprint from stack.md with the result, report per-module coverage and map changed branches to tests. For bug work, prove the test fails on base and passes on the fix using a detached worktree where practical.
 
 First line: `VERDICT=GREEN|RED-AS-EXPECTED|GAPS RULEBOOK=da-python-tests@<version>/<preloaded|read> COVERAGE=<minimum module %> TESTS=<passed>/<total>`. Then list changed test files only, coverage table, criterion/test map, regression evidence, uncovered behavior/seams, findings, exact commands/results and friction. Never claim acceptance when coverage or criteria remain incomplete.
 '''

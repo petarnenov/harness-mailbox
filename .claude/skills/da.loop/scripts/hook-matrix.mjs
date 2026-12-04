@@ -23,12 +23,6 @@ export const GATES = {
         codex: [['.codex/hooks.json', 'run-close-hook.mjs']],
         copilot: null,
     },
-    adr: {
-        claude: [[SETTINGS, 'adr-gate-hook.mjs'], [SKILL, 'adr-gate-hook.mjs'],
-            ['.claude/agents/da-python-writer.md', '--event writer-done']],
-        codex: null,
-        copilot: null,
-    },
     'path-guard': {
         claude: AGENTS.map((agent) => [`.claude/agents/${agent}.md`, 'path-guard.py']),
         codex: null,

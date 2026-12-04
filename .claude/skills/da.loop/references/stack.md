@@ -32,6 +32,10 @@ Run from the repository root (`dashboard/`); the parent mailbox's `Makefile` for
 
 Do not substitute host Python or Node runs as gate evidence; local installations are not required. Only one Make target writing `.coverage-output/` or building images should run at a time.
 
+Final gates of the delivery loop, from the repository root of the settled change: `make check`, plus `make coverage` when a Python production module is touched, and the integration seam check (`make up`, `make health`, the affected view) when the server, frontend or a shared record format changed. `make coverage` runs the same two `unittest` suites as `make test` (`tests/` and the orchestrator scripts) under coverage, chained with `&&`, so it fails when a test fails; it does not run `node --test` or lint, and no Make target runs those without the Python suite, so with a touched Python module the Python suite runs once in each of the two gates and never a third time. The integration seam check runs once on the final tree, after the last review fix (verified against `Makefile` and `scripts/workflow.sh` on 2026-12-04).
+
+Tree fingerprint (identifies the tree a gate tested; ignored files such as `.claude/goal-runs/` and `.coverage-output/` do not count), from the repository root: `{ git rev-parse HEAD; git diff HEAD --binary; git ls-files -z --others --exclude-standard | xargs -0 shasum; } | shasum | cut -c1-12`. A gate result is reused while the fingerprint is unchanged.
+
 ## Tests and coverage
 
 - Python: standard-library `unittest`; fixtures are temporary mailbox directories. `requirements-dev.txt` pins `coverage==7.17.3` for the tools image.

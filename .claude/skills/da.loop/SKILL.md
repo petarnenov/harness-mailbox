@@ -9,21 +9,15 @@ hooks:
       hooks:
         - type: command
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
-    - matcher: "Agent|AskUserQuestion"
-      hooks:
-        - type: command
-          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
   Stop:
     - hooks:
         - type: command
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
         - type: command
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/run-close-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
-        - type: command
-          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-03.1
+LOOP: da.loop@2026-12-04.1
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -81,7 +75,7 @@ first line in Evidence. The wrapper resolves a `node` even when the non-interact
 environment blocker for the listed agents/books/toolchain: report the lines, never delegate to a missing or
 stale agent, and fix it only as authorized maintenance (the files are in this repository and go through review
 like code). Pre-flight runs `node --test` on `scripts/learn.test.mjs`, `scripts/run-close-hook.test.mjs`,
-`scripts/adr-gate-hook.test.mjs`, `scripts/g1-spec-review-hook.test.mjs`, `scripts/hook-wiring.test.mjs` and
+`scripts/g1-spec-review-hook.test.mjs`, `scripts/hook-wiring.test.mjs` and
 `scripts/hook-matrix.test.mjs` using its resolved Node executable on **every host**; any regression failure blocks
 preflight. One `TESTS=OK <file>` line per file records success. Pre-flight also reports every run log since
 `da.loop@2026-11-20.1` that broke the closing contract (below) as `stale`: close that run before starting new work.
@@ -207,7 +201,7 @@ A run is closed only when all of these hold:
 - for `done` with `tier: HIGH` and a header `loop:` of `da.loop@2026-12-03.1` or later: a `G2: approved` or
   `G2: authorized` line under `## Gates` (the close hook checks that the line is present, not the decision itself);
 - when the repository tracks an ADR directory and `## Delegations` names `da-python-writer`: a last
-  `ADR-review:` line that says `PASS` (step 5, ADR compliance check);
+  `ADR-review:` line that says `PASS` (step 7 review, ADR compliance);
 - a clean working tree: everything the run changed is committed and `git status --porcelain=v1 -uall` prints
   nothing (step 10.8), whatever the final status.
 
@@ -333,10 +327,26 @@ misreported as a clean gate; escalate if they prevent proving the requested beha
 with no usable output is unavailable evidence, never a pass; diagnose it through the documented Make target and
 preserve the actual exit status.
 
-Name one owner for each integrated gate in the plan (`make check`, `make coverage`, `make build` or `make up` with `make health` when runtime or Docker files changed). Task agents report `pending: integrated` rather than
+Name one owner for each integrated gate in the plan (`make check`, `make coverage`, `make build` or `make up` with `make health` when runtime or Docker files changed). Agents other than the test-writer report `pending: integrated` rather than
 running the full gate independently. Reuse evidence only when command, cwd, exit code, output path and
 relevant file/dependency/configuration hashes still match. Preserve compiler exit codes; a failed compiler
 startup is unavailable evidence, never zero errors.
+
+Run each gate once per tree state; these runs are duplicates and are not repeated:
+- `make coverage` runs the same two `unittest` suites as `make test` under coverage and fails when a test fails.
+  It is a final gate only when a Python production module is touched; then `make check` still runs for lint and
+  the `node --test` suite, which no other Make target runs, so the Python suite runs twice in that case and never a
+  third time (`references/stack.md`, Final gates).
+- The test-writer measures coverage with `make coverage` and reports the tree fingerprint from
+  `references/stack.md`. While that fingerprint equals the current tree, the main conversation reads
+  `.coverage-output/coverage.json` instead of rerunning it. In a multi-task run the main conversation does not rerun
+  the gates after every task; it runs them once on the settled change, unless the test-writer's last run already
+  matches that tree.
+- The slow whole-stack check (the step 6 integration seam check with `make up`, `make health` and the affected
+  view) runs once, on the final tree after the last review fix, never on intermediate heads. The review does not
+  wait for it; a failure routes like any verification failure, and a resulting writer fix goes through the step 8
+  reviewer fix confirmation.
+- Rerun a gate on the same tree only to diagnose a failure, never to repeat a pass; record each rerun with its reason.
 
 ### 5. Implement per task
 
@@ -379,27 +389,14 @@ missing book once, without rerunning valid work; a second failure blocks accepta
 `writer|test-writer`. Keep friction to at most three concrete bullets when present. Log report paths, not
 duplicated full prose.
 
-**ADR compliance check after every code-writer delegation.** This applies when the repository tracks a directory
-named `adr` (any case, any depth; `git ls-files ':(icase)**/adr/**'`). As soon as a `da-python-writer`
-delegation finishes, and before any other agent, question or the end of the turn:
-1. Save `git diff <BASE_SHA> -- <the writer's files>` to the scratchpad.
-2. Brief `da-python-reviewer` with `mode: adr`, the ADR directories, the diff path, the task ids and any
-   user-approved ADR deviations from `## Decisions`.
-3. Record `ADR-review: PASS|BLOCK <report path>` under `## Review`, and write each violation as a finding.
-
-Only ADRs with `status: accepted` bind. A violation is blocking: route it to the writer, fix it and run the ADR
-check again. Never lift the gate by editing an ADR, by recording an exception the user did not approve, or by
-writing the line without the review. The test-writer, the integrated gates and step 7 start only after the last
-ADR check passed.
-
-Enforcement on Claude Code:
-- The writer agent's Stop hook (`scripts/adr-gate-hook.mjs --event writer-done`) marks the active run in
-  `<log>.adrpending`.
-- The skill's PreToolUse (`Agent|AskUserQuestion`) and Stop hooks then deny every agent except
-  `da-python-reviewer`, every question and the end of the turn until a new `ADR-review:` line exists. The Stop
-  hook blocks at most three times per log (`<log>.adrhook`).
-
-On Codex and Copilot there is no per-agent hook, so this text is the rule, backed by the closing contract.
+**ADR compliance is checked once, inside the code review.** This applies when the repository tracks a directory
+named `adr` (any case, any depth; `git ls-files ':(icase)**/adr/**'`). The step 7 review brief and every step 8 fix
+confirmation name the ADR directories and any user-approved ADR deviations from `## Decisions`; the reviewer checks
+the diff against every ADR with `status: accepted` in the same pass. Record `ADR-review: PASS|BLOCK <report path>`
+from that report under `## Review` and write each violation as a blocking finding routed to the writer. There is no
+separate per-writer ADR review: it re-read the same diff the step 7 review covers. Never lift the gate by editing an
+ADR, by recording an exception the user did not approve, or by writing the line without the review. On every host
+the closing contract (`run-close-hook.mjs`, pre-flight) requires the last `ADR-review:` line to say `PASS`.
 
 ### 6. Verify
 
@@ -415,7 +412,7 @@ Red→green evidence must fail for the expected behavioral reason, then pass aft
 errors (Docker daemon unavailable, missing tools image, fixture setup) are not red proof. Coverage comes from actual
 reports. Product failure routes to writer; wrong test or fixture routes to test-writer. No review acceptance
 on unresolved verification failures.
-When the server, frontend or a shared record format changes, verify the integration seam: rebuild and start the dashboard (`make up`, `make health`) and check the affected view against demo or fixture data, recording the evidence. When the gate or a workspace script changes, run it against a temporary mailbox fixture; never against the live mailbox without explicit authorization.
+When the server, frontend or a shared record format changes, verify the integration seam once, on the final tree (step 4, gates once per tree state): rebuild and start the dashboard (`make up`, `make health`) and check the affected view against demo or fixture data, recording the evidence. When the gate or a workspace script changes, run it against a temporary mailbox fixture; never against the live mailbox without explicit authorization.
 Tick a proven task, update its AC rows and start the next ready task. Integrated evidence stays pending until
 the relevant final checks pass; do not mark a goal-wide criterion passed from a scoped test alone.
 
@@ -425,10 +422,12 @@ Use one `da-python-reviewer` review per settled coherent change by default, cove
 criteria, production and tests across modules. The main conversation saves `git diff <BASE_SHA> -- <allowed files>`
 (plus the initial dirty-tree snapshot where applicable) to a file in the scratchpad and passes that path; the
 reviewer's shell is limited to read-only git. LOW isolated changes can use the main conversation's diff check; rules
-requiring the reviewer (anything HIGH) still apply. Early task review is justified for risky decisions or to
+requiring the reviewer (anything HIGH) still apply, and a run that delegated to `da-python-writer` in a repository that
+tracks ADRs always uses `da-python-reviewer`, whatever its tier, because only that review can record `ADR-review:`. Early task review is justified for risky decisions or to
 unblock dependent work, not automatic. After early reviews, final review focuses on integration seams
 (record format ↔ reader, `/api/dashboard` ↔ frontend, graph projection ↔ dispatch gate) and later changes.
-Reviewers use logged gate results instead of launching duplicate builds. Missing AC implementation is
+Reviewers use logged gate results instead of launching duplicate builds. The review covers the ADR compliance check
+(step 5). Missing AC implementation is
 blocking; outside-scope changes are findings. Write every finding under `## Review` (id, severity, file:line,
 one-line scenario) so a later session can reuse it; never log only a pointer to a chat report. Findings are
 never posted externally automatically.
@@ -436,7 +435,10 @@ never posted externally automatically.
 ### 8. Fix and G2
 
 Reopen the owner of an in-scope finding. Blocking/should-fix issues require scoped verification and reviewer
-confirmation of the fix; nits need affected gates, without a new full review. Reuse the reviewer context when
+confirmation of the fix, which also re-checks ADR compliance of the changed code and records a new `ADR-review:` line;
+nits need affected gates, without a new full review. Any `da-python-writer` change made after the last `ADR-review:`
+line (a nit fix or an integration seam failure fix included) gets that reviewer fix confirmation before the run
+closes. Reuse the reviewer context when
 possible and send the changed diff plus finding ids. Out-of-scope/pre-existing issues are neither fixed nor
 proposed (standing rule on strict task scope); they stay untouched and unreported unless they block a criterion.
 Completion requires every in-scope AC passed and no unresolved blocking/should-fix finding; a reviewer

@@ -16,7 +16,6 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { adrDirs } from './adr-gate-hook.mjs';
 
 const MAX_STOP_BLOCKS = 3;
 const RECENT_MS = 2 * 60 * 60 * 1000;
@@ -31,6 +30,24 @@ const OPEN_TASK = /^- \[ \] T\d+\b/m;
 const ADR_VERDICT = /^ADR-review: (PASS|BLOCK)\b/gm;
 const CODE_WRITER = 'da-python-writer';
 const LISTED_DIRTY_PATHS = 5;
+
+/**
+ * Directories named `adr` (any case) that hold tracked files, relative to the checkout root, sorted.
+ * @param {string} root checkout root
+ * @returns {string[]}
+ */
+export function adrDirs(root) {
+    const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', ':(icase)adr/**', ':(icase)**/adr/**'],
+        { encoding: 'utf8' });
+    if (listed.status !== 0) {
+        return [];
+    }
+    const dirs = listed.stdout.split('\0').filter(Boolean).map((file) => {
+        const parts = file.split('/');
+        return parts.slice(0, parts.findIndex((part) => part.toLowerCase() === 'adr') + 1).join('/');
+    });
+    return [...new Set(dirs)].sort();
+}
 
 // Lines under `## <name>` up to the next `## ` heading; null when the heading is missing.
 function sectionLines(text, name) {

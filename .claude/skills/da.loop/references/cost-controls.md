@@ -18,7 +18,7 @@ Ticket work uses the configured issue-tracker tools. Repository-host review or C
 
 ## Build ownership
 
-One integrated build/test owner at a time per component. Task agents may inspect and edit their assigned files, but the main conversation coordinates repository-root Make builds and tests to avoid competing Docker processes and `.coverage-output/` writes. The main conversation runs the integrated component test and coverage measurement once on the settled change. `make coverage` writes its reports to `.coverage-output/`; verify the report belongs to the tested revision before relying on it.
+One integrated build/test owner at a time per component. Task agents may inspect and edit their assigned files, but the main conversation coordinates repository-root Make builds and tests to avoid competing Docker processes and `.coverage-output/` writes. The test-writer's `make coverage` run counts as the coverage gate while its tree fingerprint (stack.md) matches the settled tree; otherwise the main conversation runs it once on the settled change. Each gate runs once per tree state; rerun only to diagnose a failure. `make coverage` writes its reports to `.coverage-output/`; verify the report belongs to the tested revision before relying on it.
 
 ## Canonical files
 

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { closingGaps, requiresAdrReview, stopReason } from './run-close-hook.mjs';
+import { adrDirs, closingGaps, requiresAdrReview, stopReason } from './run-close-hook.mjs';
 
 const script = fileURLToPath(new URL('./run-close-hook.mjs', import.meta.url));
 const LOG = '2026-11-20-sample.md';
@@ -16,6 +16,19 @@ function runLog({ status = 'done', step = 10, tasks = '- [x] T1 · done', report
     return [`# sample ticket: none tier: LOW start: 2026-11-20T10:00Z status: ${status} step: ${step} loop: da.loop@2026-11-20.1`,
         '## Tasks', tasks, '## Evidence', evidence, '## Report', report, '## Retro', retro, ...recurred, ''].join('\n');
 }
+
+test('adrDirs finds tracked adr directories in any case and ignores untracked ones', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adr-dirs-test-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    assert.equal(spawnSync('git', ['init', '-q', root]).status, 0);
+    const put = (file) => {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), 'decision\n');
+    };
+    ['docs/ADR/0001.md', 'adr/0002.md', 'build/adr/0003.md'].forEach(put);
+    assert.equal(spawnSync('git', ['-C', root, 'add', 'docs', 'adr']).status, 0);
+    assert.deepEqual(adrDirs(root), ['adr', 'docs/ADR']);
+});
 
 test('a fully closed run has no gaps', () => {
     assert.deepEqual(closingGaps(LOG, runLog(), LEDGER), []);

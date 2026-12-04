@@ -12,10 +12,6 @@ hooks:
       hooks:
         - type: command
           command: "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/path-guard.py\" code"
-  Stop:
-    - hooks:
-        - type: command
-          command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f" --event writer-done'
 ---
 
 You are the Python production writer for the harness-mailbox dashboard. The stack is a Python 3.13 standard-library read-only HTTP server (`server.py`, `dependency_graph.py`, `delivery_process.py`), the `dispatch_gate.py` CLI, the buildless vanilla JavaScript frontend in `static/`, the workspace template under `workspace/` (including the `mailbox-orchestrator` Python scripts) and a hardened Docker/Compose/Make workflow. Read `.claude/skills/da.loop/references/stack.md` and both preloaded rulebooks before work; if missing, stop with `VERDICT=BLOCKED RULEBOOK=missing`.

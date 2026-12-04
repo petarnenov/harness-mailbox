@@ -23,12 +23,11 @@ const LOOP_FILES = ['da.loop/SKILL.md', 'da.loop/lessons.md', 'da.loop/reference
     'da.sync/SKILL.md', 'da.sync/scripts/sync-da.mjs', 'da.sync/scripts/sync-da.test.mjs',
     'da.sync/assets/lessons.template.md'];
 const HOOK_FILES = ['.claude/hooks/path-guard.py', '.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs',
-    '.claude/skills/da.loop/scripts/run-close-hook.mjs', '.claude/skills/da.loop/scripts/adr-gate-hook.mjs',
-    '.claude/skills/da.loop/scripts/hook-matrix.mjs'];
+    '.claude/skills/da.loop/scripts/run-close-hook.mjs', '.claude/skills/da.loop/scripts/hook-matrix.mjs'];
 const RENDERER = '.claude/skills/da.loop/scripts/render-agents.mjs';
 const LEARN = '.claude/skills/da.loop/scripts/learn.mjs';
 const LOOP_TESTS = ['.claude/skills/da.loop/scripts/learn.test.mjs', '.claude/skills/da.loop/scripts/run-close-hook.test.mjs',
-    '.claude/skills/da.loop/scripts/adr-gate-hook.test.mjs', '.claude/skills/da.loop/scripts/g1-spec-review-hook.test.mjs',
+    '.claude/skills/da.loop/scripts/g1-spec-review-hook.test.mjs',
     '.claude/skills/da.loop/scripts/hook-wiring.test.mjs', '.claude/skills/da.loop/scripts/hook-matrix.test.mjs'];
 const LEDGER = '.claude/skills/da.loop/lessons.md';
 const RUN_LOGS = '.claude/goal-runs';
