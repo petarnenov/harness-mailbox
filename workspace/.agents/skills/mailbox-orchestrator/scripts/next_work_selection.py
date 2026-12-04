@@ -381,7 +381,7 @@ class Selection:
         elif verification:
             kind = 'verification'
         elif (kind == 'implementation' or explicit in ('execution', 'implementation')
-              or any(v in ('implementing', 'implementation', 'baseline_accepted') for v in phases)):
+              or any(v in ('implementing', 'implementation', 'baseline_accepted', 'ready') for v in phases)):
             if not self.implementation_gate(data, delivery, source):
                 return None, 'g1_approval_required'
             kind = 'implementation'

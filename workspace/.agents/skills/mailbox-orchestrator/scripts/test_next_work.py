@@ -308,6 +308,62 @@ class NextWorkSelectionTests(NextWorkCase):
         self.checked_dispatch(result)
         self.assertIn('G2', self.box.read(result['decision_path'])['scope_limit'])
 
+    def unlinked_ready_stage_task(self, stage_on, stage='ready', field='delivery_stage', **task_fields):
+        # No task_kind and no issue link in either direction; only the given stage field is recorded.
+        self.ready()
+        self.issues([{'key': ISSUE, 'projects': [ROUTE], 'task_ids': [TASK]},
+                     {'key': READY_ISSUE, 'projects': [ROUTE], 'local_status': 'pending', 'task_ids': []},
+                     {'key': BUSY_ISSUE, 'projects': [ROUTE], 'task_ids': [BUSY]}])
+        staged = {field: stage}
+        self.box.task(READY, issue_key=None, plan_revision='p1',
+                      **(staged if stage_on == 'task' else {}), **task_fields)
+        self.box.put(f'deliveries/{READY}.json', {
+            'task_id': READY, 'project': ROUTE, 'plan_revision': 'p1', 'integration_branch': 'main',
+            'baseline_report': 'synthetic proof', 'g1_decision_id': EXTRA,
+            **(staged if stage_on == 'delivery' else {})})
+        approval = self.root / f'decisions/{READY}/{EXTRA}.json'
+        approval.unlink(missing_ok=True)
+        return approval
+
+    def approve_g1(self, approval):
+        self.box.put(approval.relative_to(self.root).as_posix(), {
+            'id': EXTRA, 'task_id': READY, 'project': ROUTE, 'type': 'g1_decision', 'decision': 'approved',
+            'created_at': MOMENT, 'plan_revision': 'p1', 'integration_branch': 'main',
+            'worker_session_id': WORKER, 'from_session_id': ORCHESTRATOR})
+
+    def test_ready_stage_without_task_kind_or_issue_link_needs_g1_then_is_implementation(self):
+        recorded = (('task', 'ready', 'delivery_stage'), ('delivery', 'ready', 'delivery_stage'),
+                    ('delivery', 'baseline_accepted', 'delivery_phase'))
+        for stage_on, stage, field in recorded:
+            with self.subTest(stage_on=stage_on, stage=stage, field=field):
+                approval = self.unlinked_ready_stage_task(stage_on, stage, field)
+                self.assertEqual(self.inspect()['reason'], 'g1_approval_required')
+                self.assertEqual(self.envelopes(), [])
+                self.approve_g1(approval)
+                self.assert_eligible(READY, 'implementation')
+
+    def test_ready_stage_keeps_baseline_review_and_verification_classification(self):
+        self.ready()
+        cases = (('baseline_g1', 'ready', 'baseline_g1', None),
+                 ('review', 'review', None, 'gate_pending'),
+                 ('verification', 'ready', 'verification', None))
+        for name, stage, task_kind, reason in cases:
+            with self.subTest(case=name):
+                self.box.task(READY, issue_key=READY_ISSUE, task_kind=task_kind, delivery_stage=stage)
+                if reason:
+                    self.assertEqual(self.inspect()['reason'], reason)
+                else:
+                    self.assert_eligible(READY, task_kind)
+
+    def test_ready_stage_with_approved_g1_and_unfinished_dependency_publishes_nothing(self):
+        self.approve_g1(self.unlinked_ready_stage_task('task', depends_on=[BUSY]))
+        result = self.inspect()
+        self.assertFalse(result['opportunities'], result)
+        [blocked] = result['blocked']
+        self.assertEqual((blocked['scope_ref'], blocked['unmet_prerequisites']), ('task:' + READY, ['task:' + BUSY]))
+        self.assertNotEqual(self.dispatch().get('reason'), 'dispatched')
+        self.assertEqual(self.envelopes(), [])
+
     def test_existing_outstanding_dispatch_occupies_released_endpoint(self):
         self.ready()
         import dispatch_gate
