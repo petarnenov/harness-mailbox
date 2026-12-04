@@ -100,6 +100,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-04 | `20261204T0825Z-untracked-cleanup.md` | LOW | da.loop@2026-12-03.1 | 0 | 0 | 0 | 0 | 0 | unavailable | ≈6m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-04 | `20261204T0851Z-sync-analysis.md` | LOW | da.loop@2026-12-03.1 | 0 | 0 | 0 | 0 | 0 | unavailable | ≈4m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-04 | `20261204T0855Z-ready-stage-next-work.md` | MEDIUM | da.loop@2026-12-03.1 | 5,maxparallel1 | 1 (test fix after review) | 0 | 0 | 0 | unavailable | ≈20m | 0 / 0 / 0 / 0 | 1 |
+| 2026-12-04 | `20261204-harness-parity.md` | HIGH | da.loop@2026-12-04.2 | 9 tracked, 3 native probe attempts | unavailable | unavailable | resolved | unavailable | ≥1404536 | ≥2420s | 0 / 0 / 0 / 0 | unavailable |
 
 ## Lessons
 
