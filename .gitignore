@@ -49,6 +49,17 @@ htmlcov/
 /.watch-factory.lock
 /telemetry/
 
+# Live mailbox installation in a checkout that is also the mailbox root; the tracked source is under workspace/
+/.agents/skills/mailbox-*/
+/.github/agents/mailbox-*.agent.md
+/.github/skills/
+/.mailbox-watcher.lock
+/CLAUDE.md
+/copilot-mailbox/
+/install-team.sh
+/team
+/templates/
+
 # Unity WebGL template output that the dashboard does not serve
 static/unity/index.html
 static/unity/TemplateData/

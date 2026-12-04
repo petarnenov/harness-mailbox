@@ -97,6 +97,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-03 | `20261203T1433Z-box-hover-balloon.md` | HIGH | da.loop@2026-12-02.3 | 6,maxparallel2inclroot | 1 (spec) | 0 | 2 (spec, resolved) | 0 | ≥254k | 1442s | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-03 | `20261203T1647Z-obs-gov-findings.md` | HIGH | da.loop@2026-12-02.3 | 15,maxparallel5 | 1 (F1 fix) | 0 | 2 (spec, final; resolved) | 0 | ≥1.4M | ≈45m | 1 / 1 / 0 / 0 | 1 |
 | 2026-12-04 | `20261204T0752Z-fast-task-process.md` | HIGH | da.loop@2026-12-03.1 | 5,maxparallel1 | 1 (G1 spec BLOCK → PASS) | 0 | 2 (spec, round 1; resolved) | 1 | unavailable | ≈30m | 1 / 1 / 0 / 0 | 1 |
+| 2026-12-04 | `20261204T0825Z-untracked-cleanup.md` | LOW | da.loop@2026-12-03.1 | 0 | 0 | 0 | 0 | 0 | unavailable | ≈6m | 0 / 0 / 0 / 0 | 0 |
 
 ## Lessons
 
