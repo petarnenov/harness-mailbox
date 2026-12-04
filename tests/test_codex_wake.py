@@ -390,7 +390,7 @@ try:
 except OSError:
     inherited = False
 if argv[0] == 'app-server':
-    path = Path(argv[-1].removeprefix('unix://'))
+    path = Path(argv[argv.index('--listen') + 1].removeprefix('unix://'))
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(str(path))
         path.chmod(0o600)
@@ -399,7 +399,7 @@ if argv[0] == 'app-server':
             (folder / 'server-stopped').write_text('yes')
             sys.exit(0)
         signal.signal(signal.SIGTERM, stopped)
-        (folder / 'server').write_text(json.dumps({'pid': os.getpid(), 'inherited': inherited}))
+        (folder / 'server').write_text(json.dumps({'argv': argv, 'pid': os.getpid(), 'inherited': inherited}))
         while True:
             time.sleep(0.1)
 else:
@@ -457,6 +457,20 @@ class CodexLaunchTests(unittest.TestCase):
         for child in (tui['pid'], app['pid']):
             with self.assertRaises(ProcessLookupError):
                 os.kill(child, 0)
+
+    def test_telemetry_config_is_routed_to_private_server_not_remote_ui(self):
+        setting = 'otel={exporter="none"}'
+        self.command[2:2] = ['-c', setting]
+        self.assertEqual(codex.launch(self.command, self.root, 'sample', self.cwd), 9)
+        app, tui = self.read('server'), self.read('tui')
+        self.assertIn(setting, app['argv'])
+        self.assertNotIn(setting, tui['argv'])
+        self.assertEqual(tui['argv'][2:], ['--model', 'synthetic', '--', 'Startup test'])
+
+    def test_non_telemetry_config_and_prompt_remain_remote_arguments(self):
+        command = ['codex', '--no-daemon', '-c', 'model_reasoning_effort="high"',
+                   '--', 'otel=literal prompt', '-c']
+        self.assertEqual(codex.split_telemetry_options(command), ([], command[2:]))
 
     def test_supervisor_stops_both_children_on_team_stop(self):
         received = []

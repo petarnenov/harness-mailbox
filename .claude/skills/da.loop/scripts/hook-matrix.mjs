@@ -21,12 +21,12 @@ export const GATES = {
     'run-close': {
         claude: [[SETTINGS, 'run-close-hook.mjs'], [SKILL, 'run-close-hook.mjs']],
         codex: [['.codex/hooks.json', 'run-close-hook.mjs']],
-        copilot: null,
+        copilot: [['.github/hooks/da-loop.json', 'run-close-hook.mjs']],
     },
     'path-guard': {
         claude: AGENTS.map((agent) => [`.claude/agents/${agent}.md`, 'path-guard.py']),
-        codex: null,
-        copilot: null,
+        codex: [['.codex/hooks.json', 'path-guard.py']],
+        copilot: [['.github/hooks/da-loop.json', 'path-guard.py'], ...AGENTS.map((agent) => [`.github/agents/${agent}.agent.md`, 'path-guard.py'])],
     },
 };
 

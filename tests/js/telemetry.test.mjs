@@ -62,8 +62,8 @@ function loadDashboard() {
 
 const { context: dashboard, named } = loadDashboard();
 const SESSION = 'ea1c0b7c-5368-4ef4-90dd-c097dd166fcd';
-const ABSENT_TEXT = 'No telemetry. Start the local collector with make telemetry-up; team-launched Claude Code sessions then report here.';
-const HEADERS = ['Session', 'Requests', 'API errors', 'Failed tools', 'Tokens in/out', 'Cost (USD, approx.)', 'Active', 'Last event'];
+const ABSENT_TEXT = 'No telemetry. Start the local collector with make telemetry-up; team-launched agent sessions then report here.';
+const HEADERS = ['Harness', 'Session', 'Requests', 'API errors', 'Failed tools', 'Tokens in/out', 'Cost (USD, approx.)', 'Active', 'Last event'];
 
 function session(overrides = {}) {
   return { session_id: SESSION, project: 'probe', role: 'worker', worker: '2', api_requests: 3, api_errors: 0, tool_results: 4,
@@ -130,7 +130,7 @@ test('normalizeTelemetry rejects missing, malformed and wrong-typed shapes', () 
     'errors negative': badSession({ api_errors: -1 }),
     'failures infinite': badSession({ tool_failures: Infinity }),
     'tokens NaN': badSession({ input_tokens: NaN }),
-    'cost null': badSession({ cost_usd: null }),
+    'unknown host': badSession({ host: 'unknown' }),
     'active missing': badSession({ active_seconds: undefined }),
     'one bad among good': telemetry({ sessions: [session(), session({ api_errors: 'x' })] }),
   };
@@ -145,7 +145,7 @@ test('absent telemetry shows exactly the fixed collector hint', () => {
   assert.equal(find(area, 'table').length, 0);
 });
 
-test('present telemetry shows the window line and a table with eight columns', () => {
+test('present telemetry shows the window line and a table with nine columns', () => {
   const area = render(telemetry());
   assert.equal(texts(area)[0], 'Window 2026-12-02T10:00:00Z → 2026-12-02T10:57:46Z');
   const [table] = find(area, 'table');
@@ -153,13 +153,13 @@ test('present telemetry shows the window line and a table with eight columns', (
   assert.deepEqual(find(head, 'th').map((cell) => cell.textContent), HEADERS);
   const [row] = find(table, 'tbody').flatMap((body) => body.children);
   assert.deepEqual(find(row, 'td').map((cell) => cell.textContent), [
-    'probe / worker #2 · ea1c0b7c', '3', '0', '0', '1200 / 340', '0.1235', '45 s', '2026-12-02T10:57:46Z']);
+    'Claude Code', 'probe / worker #2 · ea1c0b7c', '3', '0', '0', '1200 / 340', '0.1235', '45 s', '2026-12-02T10:57:46Z']);
 });
 
 test('a session without labels is described as unknown and a worker number is shown only when present', () => {
   const area = render(telemetry({ sessions: [session({ project: null, role: null, worker: null }), session({ worker: null, session_id: 'abcdefghij' })] }));
   const rows = find(area, 'tbody').flatMap((body) => body.children);
-  assert.deepEqual(rows.map((row) => find(row, 'td')[0].textContent), ['unknown / unknown · ea1c0b7c', 'probe / worker · abcdefgh']);
+  assert.deepEqual(rows.map((row) => find(row, 'td')[1].textContent), ['unknown / unknown · ea1c0b7c', 'probe / worker · abcdefgh']);
 });
 
 test('active time is shown in seconds below a minute and in minutes and seconds above', () => {
@@ -223,6 +223,19 @@ test('the telemetry panel sits inside the health view after the resolved inciden
   assert.equal((PAGE.match(/id="health-telemetry"/g) ?? []).length, 1);
   assert.equal((PAGE.match(/id="health-telemetry-body"/g) ?? []).length, 1);
   assert.ok(health.indexOf('id="health-telemetry"') > health.indexOf('id="health-incidents-resolved"'));
-  assert.ok(health.includes('<h2>Claude Code telemetry</h2>'));
-  assert.ok(health.includes('Prompts, responses and tool details are not exported; account and e-mail attributes are dropped by the collector. Cost is Claude Code'));
+  assert.ok(health.includes('<h2>Agent telemetry</h2>'));
+  assert.ok(health.includes('Only telemetry metadata is displayed. Cost is approximate where reported; a dash means unavailable.'));
+});
+
+test('mixed hosts with the same session ID retain distinct labels and render unavailable quantities as dashes', () => {
+  const rows = [session(), session({ host: 'codex', input_tokens: null, output_tokens: 0, cost_usd: null, active_seconds: null }),
+    session({ host: 'copilot', input_tokens: 0, output_tokens: null, cost_usd: null, active_seconds: null, api_errors: 5 })];
+  const normalized = dashboard.normalizeTelemetry(telemetry({ sessions: rows }));
+  assert.deepEqual(plain(normalized.sessions.map(row => row.host)), ['claude-code', 'codex', 'copilot']);
+  const rendered = find(render(telemetry({ sessions: rows })), 'tbody')[0].children;
+  const cells = rendered.map(row => find(row, 'td').map(cell => cell.textContent));
+  assert.deepEqual(cells.map(row => row[0]), ['Claude Code', 'Codex', 'Copilot']);
+  assert.deepEqual(cells[1].slice(5, 8), ['— / 0', '—', '—']);
+  assert.deepEqual(cells[2].slice(5, 8), ['0 / —', '—', '—']);
+  assert.equal(rendered[2].className, 'telemetry-alert');
 });

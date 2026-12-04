@@ -190,7 +190,7 @@ const loopVersion = (header) => (header.match(/\bloop: da\.loop@(\S+)/) || [])[1
 const atLeast = (version, since) => version.localeCompare(since, 'en', { numeric: true }) >= 0;
 
 // A finished run under the closing contract that skipped its report, retro or ledger row is unfinished work;
-// this catches it on every host, including Copilot, which has no Stop hook.
+// this catches it on every host, including older Copilot versions without a Stop hook.
 function checkRunClosing(root, report) {
     const dir = path.join(root, RUN_LOGS);
     const ledgerFile = path.join(root, LEDGER);

@@ -1,18 +1,38 @@
 """Behavioral tests for the role-restricted PreToolUse guard, run as the hook runs it."""
 import json
+import io
+import runpy
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 
 GUARD = Path(__file__).resolve().parents[1] / '.claude/hooks/path-guard.py'
 SCRATCHPAD = '/tmp/claude-1000/session/scratchpad'
 
 
+def run_guard(role, payload, host=None):
+    argv = [str(GUARD), role] + ([f'--host={host}'] if host else [])
+    raw = payload if isinstance(payload, str) else json.dumps(payload)
+    result = subprocess.run([sys.executable, *argv], text=True, capture_output=True, timeout=20, input=raw)
+    # Execute the identical entrypoint in-process so the integrated coverage
+    # gate measures the guard, while still checking the real subprocess contract.
+    output = io.StringIO()
+    with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(raw)), patch.object(sys, 'stdout', output):
+        try:
+            runpy.run_path(str(GUARD), run_name='__main__')
+        except SystemExit as exc:
+            if exc.code != 0:
+                raise
+    if result.stdout != output.getvalue():
+        raise AssertionError('hook subprocess and instrumented execution differ')
+    return result
+
+
 def decide(role, tool_name, tool_input):
-    result = subprocess.run([sys.executable, str(GUARD), role], text=True, capture_output=True, timeout=20,
-                            input=json.dumps({'tool_name': tool_name, 'tool_input': tool_input}))
+    result = run_guard(role, {'tool_name': tool_name, 'tool_input': tool_input})
     if result.returncode != 0:
         raise AssertionError(result.stderr)
     if not result.stdout.strip():
@@ -164,6 +184,98 @@ class EditPathTests(unittest.TestCase):
     def test_test_role_may_not_edit_a_production_path_written_through_the_tests_directory(self):
         self.assertEqual('deny', edit('test', 'tests/../server.py'))
         self.assertEqual('deny', edit('test', 'tests/js/../../static/app.js'))
+
+
+
+
+class CopilotRoleTests(unittest.TestCase):
+    def decision(self, role, tool, args):
+        result = run_guard(role, {'toolName': tool, 'toolArgs': args}, 'copilot')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)['permissionDecision'] if result.stdout.strip() else 'allow'
+
+    def test_project_hook_routes_only_the_runtime_delegated_role(self):
+        for agent, expected in (('da-python-writer', 'allow'), ('da-python-test-writer', 'deny'),
+                                ('da-python-reviewer', 'deny'), ('da-lesson-reviewer', 'deny'),
+                                ('unknown', 'allow'), (None, 'allow')):
+            payload = {'agentType': agent, 'toolName': 'edit', 'toolArgs': {'path': 'server.py'}}
+            result = run_guard('auto', payload, 'copilot')
+            with self.subTest(agent=agent):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual = json.loads(result.stdout)['permissionDecision'] if result.stdout.strip() else 'allow'
+                self.assertEqual(actual, expected)
+
+    def test_codex_project_hook_uses_native_agent_type_and_patch_shape(self):
+        for agent, role in (('da-python-writer', 'code'), ('da-python-test-writer', 'test'),
+                            ('da-python-reviewer', 'readonly'), ('da-lesson-reviewer', 'readonly')):
+            for path in ('server.py', 'tests/test_x.py'):
+                patch = f"*** Begin Patch\n*** Update File: {path}\n@@\n-old\n+new\n*** End Patch\n"
+                payload = {'agent_type': agent, 'tool_name': 'apply_patch', 'tool_input': {'command': patch}}
+                result = run_guard('auto', payload, 'codex')
+                with self.subTest(agent=agent, path=path):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    actual = json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'] if result.stdout.strip() else 'allow'
+                    self.assertEqual(actual, edit(role, path))
+
+    def test_native_edit_roles_match_claude(self):
+        for tool in ('edit', 'create', 'str_replace_editor'):
+            for role in ('code', 'test', 'readonly'):
+                for path in ('server.py', 'tests/test_x.py'):
+                    with self.subTest(tool=tool, role=role, path=path):
+                        self.assertEqual(self.decision(role, tool, {'path': path}), edit(role, path))
+
+    def test_native_shell_roles_match_claude(self):
+        for role in ('code', 'test', 'readonly'):
+            for command in ('git diff', 'make test', 'touch server.py'):
+                with self.subTest(role=role, command=command):
+                    self.assertEqual(self.decision(role, 'bash', {'command': command}), shell(role, command))
+
+    def test_native_patch_checks_every_source_and_destination(self):
+        for role in ('code', 'test', 'readonly'):
+            for path in ('server.py', 'tests/test_x.py'):
+                patch = f"*** Begin Patch\n*** Update File: {path}\n@@\n-old\n+new\n*** End Patch\n"
+                with self.subTest(role=role, path=path):
+                    self.assertEqual(self.decision(role, 'apply_patch', patch), edit(role, path))
+            mixed = ("*** Begin Patch\n*** Update File: server.py\n*** Move to: tests/test_x.py\n"
+                     "@@\n-old\n+new\n*** End Patch\n")
+            self.assertEqual(self.decision(role, 'apply_patch', mixed), 'deny')
+
+    def test_edit_without_single_file_path_is_denied(self):
+        for role in ('code', 'test', 'readonly'):
+            self.assertEqual(self.decision(role, 'edit', {}), 'deny')
+            self.assertEqual(self.decision(role, 'apply_patch', {'patch': 'example'}), 'deny')
+
+    def test_native_patch_add_delete_move_and_multiple_files(self):
+        for role in ('code', 'test', 'readonly'):
+            for operation in ('Add File', 'Delete File', 'Update File'):
+                for file in ('server.py', 'tests/test_x.py'):
+                    raw = f"*** Begin Patch\n*** {operation}: {file}\n*** End Patch\n"
+                    self.assertEqual(self.decision(role, 'apply_patch', raw), edit(role, file))
+            for src, dst in (('server.py', 'tests/test_x.py'), ('tests/test_x.py', 'server.py')):
+                raw = f"*** Begin Patch\n*** Update File: {src}\n*** Move to: {dst}\n*** End Patch\n"
+                self.assertEqual(self.decision(role, 'apply_patch', raw), 'deny')
+            raw = "*** Begin Patch\n*** Add File: server.py\n*** Delete File: tests/test_x.py\n*** End Patch\n"
+            self.assertEqual(self.decision(role, 'apply_patch', raw), 'deny')
+        self.assertEqual(self.decision('code', 'apply_patch', '*** Begin Patch\n*** Unknown: server.py\n*** End Patch'), 'deny')
+        self.assertEqual(self.decision('code', 'apply_patch', '*** Begin Patch\n*** End Patch'), 'deny')
+
+    def test_malformed_native_payloads_deny_in_both_host_shapes(self):
+        for host, identity_key, tool_key, arg_key in (
+                ('copilot', 'agentType', 'toolName', 'toolArgs'),
+                ('codex', 'agent_type', 'tool_name', 'tool_input')):
+            delegated = {identity_key: 'da-python-writer', tool_key: 'Bash'}
+            for payload in ('{broken', [], {identity_key: []}, {**delegated, tool_key: []},
+                            {**delegated, arg_key: '{broken'}, {**delegated, arg_key: []},
+                            {**delegated, arg_key: {'command': None}}, {**delegated, tool_key: 'Edit', arg_key: {}}):
+                with self.subTest(host=host, payload=payload):
+                    result = run_guard('auto', payload, host)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    out = json.loads(result.stdout)
+                    decision = out if host == 'copilot' else out['hookSpecificOutput']
+                    self.assertEqual(decision['permissionDecision'], 'deny')
+            root_result = run_guard('auto', {tool_key: 'Bash', arg_key: {'command': 'touch marker'}}, host)
+            self.assertEqual(root_result.stdout, '')
+
 
 
 if __name__ == '__main__':

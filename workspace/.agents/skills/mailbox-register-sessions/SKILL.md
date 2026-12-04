@@ -11,7 +11,7 @@ Run this workflow immediately when invoked. Use the mailbox root supplied by the
 
 Read mailbox AGENTS.md, README.md and projects.json. Enumerate the current registry dynamically; do not assume a fixed project count or hardcoded project names. Run `scripts/ensure_structure.py --root <selected-mailbox-root>` from this skill directory. It creates missing routing and task directories only. It preserves existing files and never registers workers on their behalf. If the registry or core instructions are missing, report the missing file rather than inventing project paths or rules.
 
-Your own endpoint ID identifies the caller to exclude and the reply destination. Claude Code expands the next value to this session's ID; on any other host it stays an unexpanded placeholder, which is not an ID: `${CLAUDE_SESSION_ID}`.
+Your own endpoint ID identifies the caller to exclude and the reply destination. In Codex CLI, use the thread tool or the native `CODEX_THREAD_ID` reported by your own shell; do not infer an ID from transcript filenames. Claude Code expands the next value to this session's ID; on any other host it stays an unexpanded placeholder, which is not an ID: `${CLAUDE_SESSION_ID}`.
 
 ## Discover actual endpoints
 

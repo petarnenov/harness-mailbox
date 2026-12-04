@@ -1701,6 +1701,14 @@ class TelemetryErrorsTest(WatchCase):
                         session[field] = value
                     self.assertEqual(self.found(session), [])
 
+    def test_unavailable_usage_does_not_suppress_error_incident_for_new_hosts(self):
+        for host in ('codex', 'copilot'):
+            with self.subTest(host=host):
+                session = telemetry_session(NOW, host=host, input_tokens=None, output_tokens=None,
+                                            cache_read_tokens=None, cost_usd=None, active_seconds=None)
+                found = self.found(session)
+                self.assertEqual(['telemetry_errors'], [item['detector'] for item in found])
+
     def test_absent_or_misshapen_telemetry_yields_no_anomaly(self):
         failing = telemetry_session(NOW)
         shapes = [{}, {'telemetry': None}, {'telemetry': {'state': 'absent'}}, {'telemetry': {'state': 'absent', 'sessions': []}},
@@ -1738,6 +1746,161 @@ class TelemetryErrorsTest(WatchCase):
     def test_the_detector_rule_is_open_one_resolve_one(self):
         rule = wf.DETECTORS['telemetry_errors']
         self.assertEqual((rule.open_after, rule.resolve_after, wf.TELEMETRY_ERROR_MIN), (1, 1, 5))
+
+
+class TelemetryReaderWatcherIntegrationTest(WatchCase):
+    """Real OTLP files, dashboard reader, and watcher incident lifecycle."""
+    SESSION = '8187b04f-18ac-4a1e-b7cb-a2d85b8bab0f'
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(sys, 'path', list(sys.path))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.dashboard = wf.load_dashboard_server()
+
+    @staticmethod
+    def attr(key, value):
+        kind = 'boolValue' if isinstance(value, bool) else 'stringValue'
+        return {'key': key, 'value': {kind: value}}
+
+    def publish(self, host, requests=(), tools=(), moment=NOW):
+        """Each outcome is True (failed), False (successful), or None (unknown)."""
+        identity = {'attributes': [self.attr('mailbox.project', 'p')]}
+        nano = str(int(moment.timestamp()) * 10**9)
+        if host == 'copilot':
+            spans = []
+            for operation, outcomes in (('chat', requests), ('execute_tool', tools)):
+                for failed in outcomes:
+                    spans.append({'name': operation, 'endTimeUnixNano': nano,
+                                  'attributes': [self.attr('gen_ai.conversation.id', self.SESSION)],
+                                  'status': {'code': 99 if failed is None else 2 if failed else 0}})
+            payload = {'resourceSpans': [{'resource': identity, 'scopeSpans': [{'spans': spans}]}]}
+        else:
+            logs = []
+            for operation, outcomes in (('request', requests), ('tool', tools)):
+                for failed in outcomes:
+                    if host == 'claude-code':
+                        name = ('api_error' if failed else 'api_request') if operation == 'request' else 'tool_result'
+                        attrs = [self.attr('session.id', self.SESSION)]
+                        if operation == 'request' and failed:
+                            logs.append({'timeUnixNano': nano, 'attributes': [*attrs, self.attr('event.name', 'api_request')]})
+                        if operation == 'tool':
+                            attrs.append(self.attr('success', 'false' if failed else 'true'))
+                    else:
+                        name = 'codex.websocket_request' if operation == 'request' else 'codex.tool_result'
+                        attrs = [self.attr('conversation.id', self.SESSION)]
+                        if failed is not None:
+                            attrs.append(self.attr('success', not failed))
+                    logs.append({'timeUnixNano': nano, 'attributes': [*attrs, self.attr('event.name', name)]})
+            payload = {'resourceLogs': [{'resource': identity, 'scopeLogs': [{'logRecords': logs}]}]}
+        self.write(f'telemetry/{host}.jsonl', json.dumps(payload) + '\n')
+
+    def projection(self):
+        warnings = []
+        telemetry = self.dashboard.TelemetryReader(self.root, warnings).read()
+        self.assertEqual([], warnings)
+        self.assertEqual('present', telemetry['state'])
+        return telemetry
+
+    def counts(self, row):
+        return tuple(row[k] for k in ('api_requests', 'api_errors', 'tool_results', 'tool_failures'))
+
+    def subjects(self, telemetry):
+        return {item['subject'] for item in wf.telemetry_anomalies({'telemetry': telemetry}, NOW)}
+
+    def test_api_only_five_errors_open_an_incident_without_observed_tool_events(self):
+        for host in ('codex', 'copilot'):
+            with self.subTest(host=host):
+                self.publish(host, requests=[True] * 5)
+        telemetry = self.projection()
+        self.assertEqual(2, len(telemetry['sessions']))
+        for row in telemetry['sessions']:
+            self.assertEqual((5, 5, None, None), self.counts(row))
+        self.assertEqual({f'p/{host}/{self.SESSION}' for host in ('codex', 'copilot')}, self.subjects(telemetry))
+
+    def test_unknown_outcomes_contribute_denominator_but_not_proven_failures(self):
+        for host in ('codex', 'copilot'):
+            for unknowns, expected in ((5, True), (6, False)):
+                for unknown_api in (True, False):
+                    with self.subTest(host=host, unknowns=unknowns, unknown_api=unknown_api):
+                        known = [True] * 5
+                        unknown = [None] * unknowns
+                        requests, tools = (unknown, known) if unknown_api else (known, unknown)
+                        self.publish(host, requests=requests, tools=tools)
+                        telemetry = self.projection()
+                        row, = telemetry['sessions']
+                        self.assertEqual((unknowns, None, 5, 5) if unknown_api else (5, 5, unknowns, None),
+                                         self.counts(row))
+                        self.assertEqual({f'p/{host}/{self.SESSION}'} if expected else set(), self.subjects(telemetry))
+                        (self.root / 'telemetry' / f'{host}.jsonl').unlink()
+
+    def test_unknown_outcome_in_a_category_suppresses_its_failure_total(self):
+        for host in ('codex', 'copilot'):
+            with self.subTest(host=host):
+                self.publish(host, requests=[True] * 5 + [None])
+                telemetry = self.projection()
+                row, = telemetry['sessions']
+                self.assertEqual((6, None, None, None), self.counts(row))
+                self.assertEqual(set(), self.subjects(telemetry))
+                (self.root / 'telemetry' / f'{host}.jsonl').unlink()
+
+    def test_invalid_or_missing_counts_reject_new_host_rows(self):
+        self.publish('codex', requests=[True] * 5)
+        row, = self.projection()['sessions']
+        for field in ('api_requests', 'api_errors', 'tool_results', 'tool_failures'):
+            for value in (-1, True, '5', 5.0, 'missing'):
+                with self.subTest(field=field, value=value):
+                    invalid = dict(row)
+                    if value == 'missing':
+                        del invalid[field]
+                    else:
+                        invalid[field] = value
+                    self.assertEqual(set(), self.subjects({'sessions': [invalid]}))
+
+    def test_inconsistent_new_host_pairs_are_rejected_even_with_known_api_errors(self):
+        self.publish('codex', requests=[True] * 5)
+        row, = self.projection()['sessions']
+        for total, failures in ((None, 0), (None, 5), (0, 1), (2, 3)):
+            with self.subTest(total=total, failures=failures):
+                invalid = {**row, 'tool_results': total, 'tool_failures': failures}
+                self.assertEqual(set(), self.subjects({'sessions': [invalid]}))
+
+    def test_explicit_claude_host_still_requires_all_four_counts(self):
+        self.publish('claude-code', requests=[True] * 5)
+        row, = self.projection()['sessions']
+        self.assertEqual((5, 5, 0, 0), self.counts(row))
+        self.assertEqual({f'p/{self.SESSION}'}, self.subjects({'sessions': [row]}))
+        for field in ('api_requests', 'api_errors', 'tool_results', 'tool_failures'):
+            with self.subTest(field=field):
+                self.assertEqual(set(), self.subjects({'sessions': [{**row, field: None}]}))
+
+    def test_same_id_across_three_hosts_has_independent_open_and_resolution_records(self):
+        hosts = ('claude-code', 'codex', 'copilot')
+        subjects = {'claude-code': f'p/{self.SESSION}',
+                    'codex': f'p/codex/{self.SESSION}', 'copilot': f'p/copilot/{self.SESSION}'}
+        for host in hosts:
+            self.publish(host, requests=[True] * 5)
+        # Use the real server for each tick; only clock and network probe remain injected.
+        def records(kind):
+            return {r['subject']: r['id'] for r in self.incident_records(kind) if r['detector'] == 'telemetry_errors'}
+
+        result = self.tick_at(0, load_server=wf.load_dashboard_server)
+        self.assertEqual((0, ''), (result.code, result.stderr), result)
+        opened = records('opened')
+        self.assertEqual(set(subjects.values()), set(opened))
+        self.assertEqual(3, len(set(opened.values())))
+        self.assertEqual({}, records('resolved'))
+        for offset, recovering in enumerate(('codex', 'claude-code', 'copilot'), 1):
+            self.publish(recovering, requests=[False] * 5, moment=NOW + timedelta(minutes=15 * offset))
+            for host in hosts:
+                if host not in ('codex', 'claude-code', 'copilot')[:offset]:
+                    self.publish(host, requests=[True] * 5, moment=NOW + timedelta(minutes=15 * offset))
+            result = self.tick_at(offset, load_server=wf.load_dashboard_server)
+            self.assertEqual((0, ''), (result.code, result.stderr), result)
+            self.assertEqual(opened, records('opened'))
+            resolved_subjects = {subjects[h] for h in ('codex', 'claude-code', 'copilot')[:offset]}
+            self.assertEqual({subject: opened[subject] for subject in resolved_subjects}, records('resolved'))
 
 
 class ExistingDetectorsUnchangedTest(WatchCase):

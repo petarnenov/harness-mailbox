@@ -113,12 +113,20 @@ WATCHER_ALLOWED_TOOLS = (
 )
 
 
-def native_command(args, worker, directories):
+def fallback_watcher_command(root, launcher):
+    # Exec gives the foreground reporter the same process marker and inherited
+    # lock as the Claude CLI; detached journal children inherit the marker too.
+    return [sys.executable, "-u", str(launcher.parent / "watcher_reporter.py"), str(root)]
+
+
+def native_command(args, worker, directories, telemetry=False):
     # Each provider receives an argv vector in its own interactive CLI syntax.
     command = [args.harness]
     if args.harness == "codex":
         # Bind the interactive agent to the pane lifetime, including its running turn.
         command.append("--no-daemon")
+        if telemetry:
+            command.extend(["-c", CODEX_TELEMETRY_CONFIG])
     if args.model:
         command.extend(["--model", args.model])
     if args.reasoning_effort:
@@ -173,12 +181,29 @@ def native_command(args, worker, directories):
 TELEMETRY_ENDPOINT = "http://127.0.0.1:4318"
 TELEMETRY_SETTINGS = {
     "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_SERVICE_NAME": "claude-code",
     "OTEL_METRICS_EXPORTER": "otlp",
     "OTEL_LOGS_EXPORTER": "otlp",
     "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
     "OTEL_EXPORTER_OTLP_ENDPOINT": TELEMETRY_ENDPOINT,
     "OTEL_METRICS_INCLUDE_ACCOUNT_UUID": "false",
     "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
+}
+# Replace the entire Codex OTel table, so no inherited exporter or header helper
+# can redirect mailbox telemetry to a different destination.
+CODEX_TELEMETRY_CONFIG = (
+    'otel={exporter={otlp-http={endpoint="http://127.0.0.1:4318/v1/logs",protocol="json"}},'
+    'trace_exporter="none",metrics_exporter="none",log_user_prompt=false,'
+    'log_agent_responses=false,log_guardian_assessments=false,log_sse_deltas=false,tool_result={max_bytes=0}}'
+)
+COPILOT_TELEMETRY_SETTINGS = {
+    "COPILOT_OTEL_ENABLED": "true",
+    "COPILOT_OTEL_EXPORTER_TYPE": "otlp-http",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": TELEMETRY_ENDPOINT,
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+    "OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT": "NO_CONTENT",
+    "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "false",
+    "OTEL_SERVICE_NAME": "github-copilot",
 }
 TELEMETRY_DROPPED = frozenset(
     ["OTEL_LOG_USER_PROMPTS", "OTEL_LOG_ASSISTANT_RESPONSES", "OTEL_LOG_TOOL_DETAILS",
@@ -197,18 +222,28 @@ def telemetry_requested(root):
         return False
 
 
-def telemetry_environment(environ, root, route, worker, worker_number, watcher=False):
-    """Return a new environment for Claude Code, with telemetry for the local collector when opted in."""
+def telemetry_environment(environ, root, route, worker, worker_number, watcher=False, harness="claude"):
+    """Return a new environment for the selected host, with opt-in local telemetry."""
     result = dict(environ)
     if not telemetry_requested(root):
         return result
-    for name in TELEMETRY_DROPPED:
-        result.pop(name, None)
+    if harness == "claude":
+        for name in TELEMETRY_DROPPED:
+            result.pop(name, None)
+        result.update(TELEMETRY_SETTINGS)
+    else:
+        # Inherited per-signal endpoints, credentials and content/file exporters
+        # must not be used by the mailbox-managed local export.
+        for name in tuple(result):
+            if name.startswith(("OTEL_", "COPILOT_OTEL_")):
+                result.pop(name)
+        if harness == "copilot":
+            result.update(COPILOT_TELEMETRY_SETTINGS)
     attributes = ["mailbox.project=" + quote(route, safe=""),
                   "mailbox.role=" + ("watcher" if watcher else "worker" if worker else "orchestrator")]
     if worker:
         attributes.append("mailbox.worker=" + worker_number)
-    result.update(TELEMETRY_SETTINGS, OTEL_RESOURCE_ATTRIBUTES=",".join(attributes))
+    result["OTEL_RESOURCE_ATTRIBUTES"] = ",".join(attributes)
     return result
 
 
@@ -295,7 +330,7 @@ def launch_wakeable_codex(plugin, command, root, route, cwd):
 
 
 def main(on_ready=None):
-    parser = ParticipantParser(description="Start an orchestrator or worker with the selected harness.",
+    parser = ParticipantParser(description="Start an orchestrator, worker or factory watcher.",
                                allow_abbrev=False)
     parser.add_argument("role", choices=("orchestrator", "worker", "watcher"))
     parser.add_argument("project", nargs="?", help="registered project ID for the worker")
@@ -317,8 +352,8 @@ def main(on_ready=None):
     watcher = args.role == "watcher"
     if worker and (not args.project or args.objective is not None or args.access_projects):
         parser.exit(2, "Specify one registered project for this worker.\n")
-    if watcher and (args.objective is not None or args.access_projects or args.harness != "claude"):
-        parser.exit(2, "The factory watcher takes no objective or projects and requires --harness claude.\n")
+    if watcher and (args.objective is not None or args.access_projects):
+        parser.exit(2, "The factory watcher takes no objective or projects.\n")
     if not worker and (args.project is not None or args.worker_number is not None):
         parser.exit(2, "Use --project to specify the orchestrator's projects.\n")
     if args.worker_number is None:
@@ -359,23 +394,27 @@ def main(on_ready=None):
         os.environ["HARNESS_MAILBOX_WORKER_NUMBER"] = args.worker_number
     else:
         os.environ.pop("HARNESS_MAILBOX_WORKER_NUMBER", None)
-    if args.harness == "claude":
-        launch_environment = telemetry_environment(os.environ, root, route, worker, args.worker_number, watcher)
+    if not watcher or args.harness == "claude":
+        launch_environment = telemetry_environment(os.environ, root, route, worker, args.worker_number, watcher, args.harness)
         os.environ.clear()
         os.environ.update(launch_environment)
     directories = [root] if worker else list(dict.fromkeys(extra_directories))
-    if args.harness == "copilot":
+    if watcher and args.harness != "claude":
+        command = fallback_watcher_command(root, plugin / "start")
+    elif args.harness == "copilot":
         command = copilot_command(args, worker, plugin, cwd, directories)
     else:
-        command = native_command(args, worker, directories)
+        command = native_command(args, worker, directories, telemetry_requested(root))
     try:
         if on_ready is not None:
             on_ready()
         mark_agent_pane(root)
-        if args.harness == "codex":
+        if args.harness == "codex" and not watcher:
             launch_wakeable_codex(plugin, command, root, route, cwd)
         os.execvp(command[0], command)
     except OSError:
+        if watcher and args.harness != "claude":
+            parser.exit(1, "Factory watcher could not start. Check the installation.\n")
         parser.exit(1, {"copilot": "Copilot CLI", "codex": "Codex CLI", "claude": "Claude Code"}[args.harness]
                     + " could not start. Check the installation.\n")
 

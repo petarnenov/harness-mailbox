@@ -5,7 +5,7 @@ argument-hint: "<target-project-path> [--dry-run]"
 globs: []
 ---
 
-SYNC: da.sync@2026-11-05.1
+SYNC: da.sync@2026-12-04.1
 
 # DA Sync — stack-aware project replication
 
@@ -135,7 +135,7 @@ Adapt the following by evidence, not by global find-and-replace:
   Keep production/test separation and read-only review unless target instructions explicitly define a stricter one.
 - **`da.loop/references/stack.md`**: rewrite as the target's concise operational fact sheet. Keep
   `cost-controls.md` generic and verify model/host claims instead of copying assumptions.
-- **scripts**: adapt agent/book lists, required toolchain, module checks, host files and command allow-lists in
+- **scripts**: adapt agent/book lists (including the runtime ROLE_BY_AGENT map in path-guard.py), required toolchain, module checks, host files and command allow-lists in
   `preflight.mjs`, `render-agents.mjs`, `learn.mjs` and `path-guard.py`. Keep `g1-spec-review-hook.mjs`,
   `da-node.sh` and the learning algorithm unless a target contract requires a change.
 - **`da.commit`**: replace source-project commit assumptions, Jira key source, and branch guidance,
@@ -159,10 +159,10 @@ Canonical Claude agents and skill frontmatter already carry their hooks. Preserv
   isolated temporary target copy, then merge only da-owned registrations into the real config. Preserve unrelated
   target model, MCP, provider and agent settings byte-for-byte where possible and test this with a pre-existing
   MCP/provider fixture. The isolated copy must contain the adapted canonical agents and renderer.
-- **Codex G1 hook:** merge the target-prefix `PreToolUse` and `Stop` entries into existing `.codex/hooks.json`, deduplicating
+- **Codex project hooks:** merge the target-prefix `PreToolUse` and `Stop` entries into existing `.codex/hooks.json`, deduplicating
   by command. Do not remove other hooks.
 - **Copilot:** render `.github/agents/*.agent.md` and retain `.github/hooks/da-loop.json`; merge rather than replace
-  if the target already owns that file.
+  if the target already owns that file. Verify the target-prefix runtime agent identity maps to the correct guard role and the Stop hooks remain registered.
 - **Claude settings:** do not copy source settings. Add only an explicitly reviewed target-specific SessionStart
   notice if the target wants one.
 - **Guidance:** update target `AGENTS.md`/`CLAUDE.md` with invocation, canonical/rendered ownership and rulebook

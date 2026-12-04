@@ -1,13 +1,23 @@
 {
-  "description": "da.loop gates: no G1 approval request before the spec review is recorded (see .claude/skills/da.loop/SKILL.md step 4) and no turn end before the run log meets the closing contract. Trust them with /hooks after reviewing scripts/g1-spec-review-hook.mjs and scripts/run-close-hook.mjs.",
+  "description": "da.loop gates: no G1 approval request before the spec review is recorded (see .claude/skills/da.loop/SKILL.md step 4) and no turn end before the run log meets the closing contract. Trust them with /hooks after reviewing scripts/g1-spec-review-hook.mjs, scripts/run-close-hook.mjs and .claude/hooks/path-guard.py.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "request_user_input",
+        "matcher": "request_user_input|request_user_input_async",
         "hooks": [
           {
             "type": "command",
             "command": "f=\"$(git rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs\"; [ -f \"$f\" ] || exit 0; command -v node >/dev/null || { echo \"da.loop hook not run: node is not on PATH\" >&2; exit 1; }; exec node \"$f\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$(git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/path-guard.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" auto --host=codex",
             "timeout": 10
           }
         ]

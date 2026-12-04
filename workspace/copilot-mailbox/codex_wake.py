@@ -154,9 +154,27 @@ def socket_ready(process, endpoint, received):
     return False
 
 
+def split_telemetry_options(command):
+    """The private app-server, not the remote TUI, owns OTLP exporters."""
+    server_options, cli_options = [], []
+    args = iter(command[2:])
+    for arg in args:
+        if arg == "--":
+            cli_options.extend([arg, *args])
+            break
+        if arg == "-c":
+            value = next(args)
+            target = server_options if value.startswith("otel=") else cli_options
+            target.extend((arg, value))
+        else:
+            cli_options.append(arg)
+    return server_options, cli_options
+
+
 def supervise(command, endpoint, received):
     address = f"unix://{endpoint}"
-    server = subprocess.Popen([command[0], "app-server", "--listen", address],
+    server_options, cli_options = split_telemetry_options(command)
+    server = subprocess.Popen([command[0], "app-server", "--listen", address, *server_options],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, close_fds=True)
     try:
@@ -164,7 +182,7 @@ def supervise(command, endpoint, received):
             return 128 + received[0] if received else None
         # The app-server is local and owned by this launcher. The interactive TUI
         # keeps its normal stdin, stdout, policy, working directory and model.
-        cli = subprocess.Popen([command[0], "--remote", address, *command[2:]], close_fds=True)
+        cli = subprocess.Popen([command[0], "--remote", address, *cli_options], close_fds=True)
         try:
             while cli.poll() is None and not received and server.poll() is None:
                 time.sleep(0.1)

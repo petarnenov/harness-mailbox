@@ -91,13 +91,15 @@ test('a Copilot payload is recognised without flags and defaults to PreToolUse',
     assertDeniedWithHostShape(hook(copilotAsk({ message: 'G1 approve?' })), 'copilot');
 });
 
-test('a Copilot question not starting with G1, or unparsable toolArgs, is allowed', (t) => {
+test('non-G1 Copilot questions pass; malformed arguments are denied while review is missing', (t) => {
     const { writeLog, hook } = repo(t);
     writeLog(header());
     const args = ['--host', 'copilot', '--event', 'PreToolUse'];
     assert.equal(hook(copilotAsk({ message: 'Which G1 option?' }), args).stdout, '');
     assert.equal(hook(copilotAsk({ message: 'G10 cleanup?' }), args).stdout, '');
-    assert.equal(hook(copilotAsk('{not json'), args).stdout, '');
+    assertDeniedWithHostShape(hook(copilotAsk('{not json'), args), 'copilot');
+    assertDeniedWithHostShape(hook(codexAsk({ questions: {} })), 'codex');
+    assertDeniedWithHostShape(hook(claudeAsk({ questions: [null] })), 'claude');
 });
 
 test('a recorded review line (PASS or BLOCK) lets the G1 request through on every host', (t) => {
@@ -256,4 +258,15 @@ test('malformed stdin JSON fails the hook with a non-zero exit and prints no dec
         assert.equal(out.stdout, '');
         assert.match(out.stderr, /SyntaxError/);
     }
+});
+
+
+test('Codex asynchronous G1 question is gated by the same review', (t) => {
+    const { writeLog, hook } = repo(t);
+    writeLog(header());
+    const payload = { hook_event_name: 'PreToolUse', tool_name: 'request_user_input_async',
+        tool_input: { questions: [{ title: 'G1 approve the specs?', options: ['Approve', 'Reject'] }] } };
+    assertDeniedWithHostShape(hook(payload), 'codex');
+    writeLog(header() + '\n## Review\n' + REVIEW_LINE);
+    assert.equal(hook(payload).stdout, '');
 });

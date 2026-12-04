@@ -318,7 +318,7 @@ class TelemetryAggregationTests(TelemetryFixture):
         ])
         session = self.only_session(self.read())
         self.assertEqual({
-            'session_id': SESSION_A, 'project': 'probe', 'role': 'worker', 'worker': '2', 'api_requests': 2, 'api_errors': 2,
+            'host': 'claude-code', 'session_id': SESSION_A, 'project': 'probe', 'role': 'worker', 'worker': '2', 'api_requests': 2, 'api_errors': 2,
             'tool_results': 3, 'tool_failures': 1, 'input_tokens': 11, 'output_tokens': 22, 'cache_read_tokens': 33,
             'cost_usd': 0.0001, 'active_seconds': 3, 'last_event': '2026-12-02T10:57:49Z'}, session)
 
@@ -454,9 +454,130 @@ class TelemetryContentSafetyTests(TelemetryFixture):
 
     def test_the_session_fields_are_exactly_the_contract_keys(self):
         self.write(ACTIVE, [request_line()])
-        self.assertEqual({'session_id', 'project', 'role', 'worker', 'api_requests', 'api_errors', 'tool_results', 'tool_failures',
+        self.assertEqual({'host', 'session_id', 'project', 'role', 'worker', 'api_requests', 'api_errors', 'tool_results', 'tool_failures',
                           'input_tokens', 'output_tokens', 'cache_read_tokens', 'cost_usd', 'active_seconds', 'last_event'},
                          set(self.only_session(self.read())))
+
+
+def codex_line(event, session=SESSION_A, extra=(), identity=None):
+    line = log_line(event, session, extra=extra, identity=identity)
+    record = line['resourceLogs'][0]['scopeLogs'][0]['logRecords'][0]
+    record['attributes'][0] = string('conversation.id', session)
+    return line
+
+
+def copilot_line(name, session=SESSION_A, extra=(), status=0, identity=None):
+    span = {'name': name, 'endTimeUnixNano': str(BASE_NANO),
+            'attributes': [string('gen_ai.conversation.id', session), *extra],
+            'status': {'code': status, 'message': RAW_FAILURE}}
+    return {'resourceSpans': [{'resource': resource() if identity is None else identity,
+                               'scopeSpans': [{'spans': [span]}]}]}
+
+
+def number(key, value):
+    return attribute(key, ('intValue', str(value)))
+
+
+class MultiHostTelemetryTests(TelemetryFixture):
+    def test_same_session_id_is_separate_per_host_and_only_provider_requests_count(self):
+        self.write(ACTIVE, [request_line()])
+        self.write('codex.jsonl', [
+            codex_line('codex.websocket_request', extra=[attribute('success', ('boolValue', True))]),
+            codex_line('codex.api_request', extra=[attribute('success', ('boolValue', False))]),
+            codex_line('codex.sse_event', extra=[string('event.kind', 'response.completed'),
+                                                number('input_token_count', 20), number('output_token_count', 5),
+                                                number('cached_token_count', 0)]),
+            codex_line('codex.turn_cost', extra=[attribute('usage.estimated_usd', ('doubleValue', 0.25))]),
+            codex_line('codex.tool_result', extra=[string('success', 'false')]),
+            codex_line('codex.websocket_connect'),
+            codex_line('codex.sse_event', extra=[string('event.kind', 'response.delta'), number('input_token_count', 999)]),
+        ])
+        self.write('copilot.jsonl', [
+            copilot_line('chat', extra=[number('gen_ai.usage.input_tokens', 30), number('gen_ai.usage.output_tokens', 8),
+                                        number('gen_ai.usage.cache_read.input_tokens', 4)]),
+            copilot_line('chat', status=2),
+            copilot_line('execute_tool', status='STATUS_CODE_ERROR'),
+            copilot_line('execute_tool', extra=[number('process.exit.code', 1)]),
+            copilot_line('execute_tool', extra=[number('process.exit.code', 0)]),
+            copilot_line('invoke_agent', extra=[number('gen_ai.usage.input_tokens', 999)]),
+        ])
+        rows = self.read()['sessions']
+        self.assertEqual(3, len(rows))
+        self.assertEqual({SESSION_A}, {row['session_id'] for row in rows})
+        by_host = {row['host']: row for row in rows}
+        fields = ('api_requests', 'api_errors', 'tool_results', 'tool_failures', 'input_tokens',
+                  'output_tokens', 'cache_read_tokens', 'cost_usd', 'active_seconds')
+        self.assertEqual((1, 0, 0, 0, 2, 168, 14725, 0.005, 0), tuple(by_host['claude-code'][k] for k in fields))
+        self.assertEqual((2, 1, 1, 1, 20, 5, 0, 0.25, None), tuple(by_host['codex'][k] for k in fields))
+        self.assertEqual((2, 1, 3, 2, 30, 8, 4, None, None), tuple(by_host['copilot'][k] for k in fields))
+        self.assertEqual([], self.warnings)
+
+    def test_missing_usage_and_attribution_are_null_not_zero_or_guessed(self):
+        for host, line in (
+            ('codex', codex_line('codex.websocket_request', identity={})),
+            ('copilot', copilot_line('chat', identity={})),
+        ):
+            with self.subTest(host=host):
+                self.write(host + '.jsonl', [line])
+        rows = self.read()['sessions']
+        self.assertEqual(2, len(rows))
+        for row in rows:
+            self.assertEqual((None,) * 8, tuple(row[k] for k in ('project', 'role', 'worker', 'input_tokens',
+                                                                'output_tokens', 'cache_read_tokens', 'cost_usd', 'active_seconds')))
+            self.assertEqual(1, row['api_requests'])
+
+    def test_codex_http_status_fallback_and_unknown_outcomes(self):
+        for extra, expected in (
+            ([number('http.response.status_code', 503)], 1),
+            ([number('http.response.status_code', 200)], 0),
+            ([], None),
+            ([number('http.response.status_code', 999)], None),
+        ):
+            with self.subTest(extra=extra):
+                self.write('codex.jsonl', [codex_line('codex.api_request', extra=extra)])
+                row = self.only_session(self.read())
+                self.assertEqual((1, expected, None, None),
+                                 tuple(row[k] for k in ('api_requests', 'api_errors', 'tool_results', 'tool_failures')))
+
+    def test_missing_outcome_is_not_misrepresented_as_a_known_failure_total(self):
+        for events in ([codex_line('codex.websocket_request'),
+                        codex_line('codex.websocket_request', extra=[string('success', 'false')])],
+                       [codex_line('codex.websocket_request', extra=[string('success', 'false')]),
+                        codex_line('codex.websocket_request')]):
+            self.write('codex.jsonl', events)
+            row = self.only_session(self.read())
+            self.assertEqual((2, None), (row['api_requests'], row['api_errors']))
+
+    def test_newest_seven_rotations_and_active_tail_are_independent_per_host(self):
+        for host, event in (('claude-code', request_line()), ('codex', codex_line('codex.websocket_request')),
+                            ('copilot', copilot_line('chat'))):
+            for index in range(9):
+                self.write(rotated_name(index).replace('claude-code', host), json.dumps(event).encode())
+            self.write(host + '.jsonl', encode([event]) + json.dumps(event).encode())
+        self.assertEqual({'claude-code': 8, 'codex': 8, 'copilot': 8},
+                         {row['host']: row['api_requests'] for row in self.read()['sessions']})
+        self.assertEqual([], self.warnings)
+
+    def test_unknown_events_and_ids_are_ignored_and_malformed_lines_warn_per_file(self):
+        self.write('codex.jsonl', encode([codex_line('codex.user_prompt'), codex_line('codex.api_request', session=''),
+                                          codex_line('codex.websocket_request')]) + b'{bad\n')
+        self.write('copilot.jsonl', encode([copilot_line('invoke_agent'), copilot_line('chat', session=''),
+                                            copilot_line('chat')]) + b'{"resourceSpans":[null]}\n')
+        self.write('unknown.jsonl', [request_line(SESSION_B)])
+        self.assertEqual({'codex': 1, 'copilot': 1},
+                         {row['host']: row['api_requests'] for row in self.read()['sessions']})
+        self.assertEqual([f'telemetry/{host}.jsonl: {SKIPPED_LINES}' for host in ('codex', 'copilot')], self.warnings)
+
+    def test_private_content_is_not_projected_from_new_hosts(self):
+        hostile = [string('user.email', EMAIL), string('prompt', PROMPT), string('gen_ai.tool.name', RAW_FAILURE)]
+        self.write('codex.jsonl', [codex_line('codex.tool_result', extra=hostile, identity=resource(extra=hostile))])
+        self.write('copilot.jsonl', [copilot_line('execute_tool', extra=hostile, identity=resource(extra=hostile))])
+        result = self.read()
+        self.assertEqual(2, len(result['sessions']))
+        self.assertTrue(all(row['tool_results'] == 1 for row in result['sessions']))
+        for private in (EMAIL, PROMPT, RAW_FAILURE, 'gen_ai.tool.name'):
+            self.assertNotIn(private, json.dumps(result))
+        self.assertEqual([], self.warnings)
 
 
 class TelemetryEndpointTests(TelemetryFixture):
@@ -530,7 +651,7 @@ class TelemetryEndpointTests(TelemetryFixture):
         self.assertEqual(1, page.count('id="health-telemetry"'))
         self.assertEqual(1, page.count('id="health-telemetry-body"'))
         self.assertIn('id="health-telemetry"', health_view)
-        self.assertIn('<h2>Claude Code telemetry</h2>', health_view)
+        self.assertIn('<h2>Agent telemetry</h2>', health_view)
         self.assertLess(health_view.index('id="health-incidents-resolved"'), health_view.index('id="health-telemetry"'))
 
 

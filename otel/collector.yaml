@@ -8,9 +8,11 @@ processors:
     error_mode: propagate
     logs:
       log_record:
+        - 'resource.attributes["service.name"] != "claude-code"'
         - 'attributes["event.name"] != "api_request" and attributes["event.name"] != "api_error" and attributes["event.name"] != "tool_result"'
     metrics:
       metric:
+        - 'resource.attributes["service.name"] != "claude-code"'
         - 'name != "claude_code.active_time.total"'
   transform/claude:
     error_mode: propagate
@@ -18,23 +20,112 @@ processors:
       - context: resource
         statements:
           - 'keep_keys(attributes, ["service.name", "mailbox.project", "mailbox.role", "mailbox.worker"])'
+          - 'set(resource.schema_url, "")'
+      - context: scope
+        statements:
+          - 'keep_keys(attributes, [])'
+          - 'set(name, "")'
+          - 'set(version, "")'
+          - 'set(scope.schema_url, "")'
       - context: log
         statements:
           - 'keep_keys(attributes, ["event.name", "event.timestamp", "session.id", "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "success"])'
           - 'set(body, attributes["event.name"])'
+          - 'set(event_name, "")'
+          - 'set(severity_text, "")'
     metric_statements:
       - context: resource
         statements:
           - 'keep_keys(attributes, ["service.name", "mailbox.project", "mailbox.role", "mailbox.worker"])'
+          - 'set(resource.schema_url, "")'
+      - context: scope
+        statements:
+          - 'keep_keys(attributes, [])'
+          - 'set(name, "")'
+          - 'set(version, "")'
+          - 'set(scope.schema_url, "")'
       - context: datapoint
         statements:
           - 'keep_keys(attributes, ["session.id", "type"])'
+  filter/codex:
+    error_mode: propagate
+    logs:
+      log_record:
+        - 'not (resource.attributes["service.name"] == "codex_exec" or resource.attributes["service.name"] == "codex-app-server" or resource.attributes["service.name"] == "codex_cli_rs")'
+        - 'not IsString(attributes["conversation.id"]) or attributes["conversation.id"] == ""'
+        - 'not (attributes["event.name"] == "codex.websocket_request" or attributes["event.name"] == "codex.api_request" or (attributes["event.name"] == "codex.sse_event" and attributes["event.kind"] == "response.completed") or attributes["event.name"] == "codex.tool_result" or attributes["event.name"] == "codex.turn_cost")'
+  transform/codex:
+    error_mode: propagate
+    log_statements:
+      - context: resource
+        statements:
+          - 'keep_keys(attributes, ["service.name", "mailbox.project", "mailbox.role", "mailbox.worker"])'
+          - 'set(resource.schema_url, "")'
+      - context: scope
+        statements:
+          - 'keep_keys(attributes, [])'
+          - 'set(name, "")'
+          - 'set(version, "")'
+          - 'set(scope.schema_url, "")'
+      - context: log
+        statements:
+          - 'keep_keys(attributes, ["conversation.id", "event.name", "event.timestamp", "event.kind", "success", "input_token_count", "output_token_count", "cached_token_count", "usage.estimated_usd", "http.response.status_code"])'
+          - 'set(body, "event")'
+          - 'set(event_name, "")'
+          - 'set(severity_text, "")'
+  filter/copilot:
+    error_mode: propagate
+    traces:
+      span:
+        - 'resource.attributes["service.name"] != "github-copilot"'
+        - 'not (attributes["gen_ai.operation.name"] == "chat" or attributes["gen_ai.operation.name"] == "execute_tool")'
+        - 'not IsString(attributes["gen_ai.conversation.id"]) or attributes["gen_ai.conversation.id"] == ""'
+  transform/copilot:
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - 'keep_keys(attributes, ["service.name", "mailbox.project", "mailbox.role", "mailbox.worker"])'
+          - 'set(attributes["service.name"], "github-copilot")'
+          - 'set(resource.schema_url, "")'
+      - context: scope
+        statements:
+          - 'keep_keys(attributes, [])'
+          - 'set(name, "")'
+          - 'set(version, "")'
+          - 'set(scope.schema_url, "")'
+      - context: span
+        statements:
+          # Native names may contain model or tool details. Canonicalize before dropping the operation attribute.
+          - 'set(name, "chat") where attributes["gen_ai.operation.name"] == "chat"'
+          - 'set(name, "execute_tool") where attributes["gen_ai.operation.name"] == "execute_tool"'
+          - 'keep_keys(attributes, ["gen_ai.conversation.id", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens", "status.code", "process.exit.code"])'
+          - 'set(status.message, "")'
+          - 'set(trace_state, "")'
+          - 'set(events, nil)'
+          - 'set(links, nil)'
   batch:
     send_batch_size: 100
     send_batch_max_size: 200
 exporters:
   file/claude:
     path: /telemetry/claude-code.jsonl
+    format: json
+    rotation:
+      max_megabytes: 3
+      max_days: 7
+      max_backups: 40
+      localtime: false
+  file/codex:
+    path: /telemetry/codex.jsonl
+    format: json
+    rotation:
+      max_megabytes: 3
+      max_days: 7
+      max_backups: 40
+      localtime: false
+  file/copilot:
+    path: /telemetry/copilot.jsonl
     format: json
     rotation:
       max_megabytes: 3
@@ -54,3 +145,11 @@ service:
       receivers: [otlp]
       processors: [filter/claude, transform/claude, batch]
       exporters: [file/claude]
+    logs/codex:
+      receivers: [otlp]
+      processors: [filter/codex, transform/codex, batch]
+      exporters: [file/codex]
+    traces/copilot:
+      receivers: [otlp]
+      processors: [filter/copilot, transform/copilot, batch]
+      exporters: [file/copilot]

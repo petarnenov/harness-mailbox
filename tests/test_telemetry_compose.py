@@ -134,7 +134,13 @@ class CollectorConfigurationTests(unittest.TestCase):
         self.assertNotIn(' or ', condition)
 
     def test_attribute_allowlists_hold_only_identity_event_and_usage_keys(self):
-        self.assertEqual([IDENTITY_KEYS, RECORD_KEYS, IDENTITY_KEYS, POINT_KEYS], keep_keys(self.config))
+        self.assertEqual([IDENTITY_KEYS, set(), RECORD_KEYS, IDENTITY_KEYS, set(), POINT_KEYS,
+                          IDENTITY_KEYS, set(), {'conversation.id', 'event.name', 'event.timestamp', 'event.kind', 'success',
+                                              'input_token_count', 'output_token_count', 'cached_token_count', 'usage.estimated_usd',
+                                              'http.response.status_code'},
+                          IDENTITY_KEYS, set(), {'gen_ai.conversation.id', 'gen_ai.usage.input_tokens', 'gen_ai.usage.output_tokens',
+                                              'gen_ai.usage.cache_read.input_tokens', 'status.code', 'process.exit.code'}],
+                         keep_keys(self.config))
 
     def test_no_identity_or_content_attribute_is_named_anywhere_in_the_configuration(self):
         for key in CONTENT_KEYS:
@@ -142,26 +148,58 @@ class CollectorConfigurationTests(unittest.TestCase):
                 self.assertNotIn(f'"{key}"', self.config)
 
     def test_a_failing_statement_stops_the_pipeline_instead_of_exporting_unfiltered_data(self):
-        self.assertEqual(['propagate', 'propagate'], re.findall(r'error_mode: (\w+)', self.config))
+        self.assertEqual(['propagate'] * 6, re.findall(r'error_mode: (\w+)', self.config))
 
     def test_rotation_keeps_files_below_the_reader_limit_with_bounded_backups_and_days(self):
-        self.assertEqual('3', re.search(r'max_megabytes: (\d+)', self.config).group(1))
+        self.assertEqual(['3'] * 3, re.findall(r'max_megabytes: (\d+)', self.config))
         self.assertLess(3 * 1024 * 1024, server.TELEMETRY_FILE_BYTES)
-        self.assertEqual('40', re.search(r'max_backups: (\d+)', self.config).group(1))
-        self.assertEqual('7', re.search(r'max_days: (\d+)', self.config).group(1))
-        self.assertIn('localtime: false', self.config)
+        self.assertEqual(['40'] * 3, re.findall(r'max_backups: (\d+)', self.config))
+        self.assertEqual(['7'] * 3, re.findall(r'max_days: (\d+)', self.config))
+        self.assertEqual(3, self.config.count('localtime: false'))
 
-    def test_the_exporter_writes_one_json_file_into_the_mounted_telemetry_directory(self):
-        self.assertIn('path: /telemetry/' + server.TELEMETRY_ACTIVE_NAME, self.config)
-        self.assertIn('format: json', self.config)
+    def test_exporters_write_separate_json_files_into_the_mounted_directory(self):
+        self.assertEqual(['claude-code', 'codex', 'copilot'], re.findall(r'path: /telemetry/([\w-]+)\.jsonl', self.config))
+        self.assertEqual(3, self.config.count('format: json'))
         self.assertEqual(2, self.config.count('exporters: [file/claude]'))
 
-    def test_only_logs_and_metrics_pipelines_exist_with_filtering_before_export(self):
+    def test_only_four_pipelines_exist_with_filtering_before_export(self):
         pipelines = self.config.split('pipelines:')[1]
-        for name in ('logs', 'metrics'):
-            with self.subTest(name):
-                self.assertIn(f'    {name}:\n      receivers: [otlp]\n      processors: [filter/claude, transform/claude, batch]', pipelines)
-        self.assertNotIn('traces:', pipelines)
+        expected = [('logs', 'claude'), ('metrics', 'claude'), ('logs/codex', 'codex'), ('traces/copilot', 'copilot')]
+        self.assertEqual([name for name, _ in expected], re.findall(r'^    ([\w/]+):$', pipelines, re.M))
+        for name, host in expected:
+            with self.subTest(name=name):
+                self.assertIn(f'    {name}:\n      receivers: [otlp]\n      processors: [filter/{host}, transform/{host}, batch]\n'
+                              f'      exporters: [file/{host}]', pipelines)
+
+    def test_new_host_filters_require_conversation_and_provider_operations(self):
+        codex = '\n'.join(service_block(self.config, 'filter/codex'))
+        copilot = '\n'.join(service_block(self.config, 'filter/copilot'))
+        self.assertIn('not IsString(attributes["conversation.id"]) or attributes["conversation.id"] == ""', codex)
+        self.assertIn('not IsString(attributes["gen_ai.conversation.id"]) or attributes["gen_ai.conversation.id"] == ""', copilot)
+        self.assertEqual({'codex.websocket_request', 'codex.api_request', 'codex.sse_event', 'codex.tool_result', 'codex.turn_cost'},
+                         set(re.findall(r'attributes\["event.name"\] == "([^"]+)"', codex)))
+        self.assertIn('attributes["event.name"] == "codex.sse_event" and attributes["event.kind"] == "response.completed"', codex)
+        self.assertIn('not (attributes["gen_ai.operation.name"] == "chat" or attributes["gen_ai.operation.name"] == "execute_tool")', copilot)
+
+    def test_host_transforms_scrub_non_attribute_content_and_canonicalize_dynamic_names(self):
+        claude = '\n'.join(service_block(self.config, 'transform/claude'))
+        codex = '\n'.join(service_block(self.config, 'transform/codex'))
+        copilot = '\n'.join(service_block(self.config, 'transform/copilot'))
+        for block in (claude, codex, copilot):
+            for statement in ('set(resource.schema_url, "")', 'set(scope.schema_url, "")', 'set(name, "")',
+                              'set(version, "")', 'keep_keys(attributes, [])'):
+                self.assertIn(statement, block)
+        self.assertEqual(2, claude.count('set(scope.schema_url, "")'))
+        for statement in ('set(body, attributes["event.name"])', 'set(event_name, "")', 'set(severity_text, "")'):
+            self.assertIn(statement, claude)
+        for statement in ('set(body, "event")', 'set(event_name, "")', 'set(severity_text, "")'):
+            self.assertIn(statement, codex)
+        for statement in ('set(status.message, "")', 'set(trace_state, "")', 'set(events, nil)', 'set(links, nil)'):
+            self.assertIn(statement, copilot)
+        for operation in ('chat', 'execute_tool'):
+            statement = f'set(name, "{operation}") where attributes["gen_ai.operation.name"] == "{operation}"'
+            self.assertIn(statement, copilot)
+            self.assertLess(copilot.index(statement), copilot.index('keep_keys(attributes, ["gen_ai.conversation.id"'))
 
     def test_the_receiver_listens_only_for_otlp_http_and_batches_stay_small(self):
         self.assertIn('http:\n        endpoint: 0.0.0.0:4318', self.config)

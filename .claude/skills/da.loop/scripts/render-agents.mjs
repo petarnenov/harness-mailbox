@@ -18,9 +18,8 @@ const AGENTS = ['da-python-writer', 'da-python-test-writer', 'da-python-reviewer
 // Claude tool → Copilot CLI tool group (docs: read, grep, glob, edit, execute).
 const COPILOT_TOOL = { Read: 'read', Grep: 'grep', Glob: 'glob', Edit: 'edit', Write: 'edit', Bash: 'execute' };
 const GENERATED = 'rendered by .claude/skills/da.loop/scripts/render-agents.mjs from .claude/agents/%s.md — do not edit';
-const HOST_NOTE = 'This host neither preloads the rulebooks nor runs the Claude path-guard hook: read the books named below '
-    + 'when their `RULEBOOK:` lines are not in your context, and treat the file boundary and allowed commands as binding '
-    + 'even though nothing enforces them.';
+const HOST_NOTE = 'Read the books named below when their `RULEBOOK:` lines are not in your context. '
+    + 'Treat the file boundary and allowed commands as binding regardless of hook availability.';
 
 function repoRoot() {
     const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
@@ -44,6 +43,7 @@ function parseClaudeAgent(file) {
         description: unquote(scalar('description')),
         tools: scalar('tools').split(',').map((t) => t.trim()).filter(Boolean),
         body: body.trim() + '\n',
+        guardRole: frontmatter.match(/path-guard\.py[^\n]*?\b(code|test|readonly)\b/)?.[1],
     };
 }
 
@@ -71,12 +71,20 @@ function renderCodex(agent) {
 
 function renderCopilot(agent) {
     const tools = [...new Set(agent.tools.map((t) => COPILOT_TOOL[t]).filter(Boolean))];
+    if (!agent.guardRole) {
+        throw new Error(`${agent.name}: missing canonical path guard role`);
+    }
     return [
         '---',
         `# ${GENERATED.replace('%s', agent.name)}`,
         `name: ${agent.name}`,
         `description: ${JSON.stringify(agent.description)}`,
         `tools: ${JSON.stringify(tools)}`,
+        'hooks:',
+        '  preToolUse:',
+        '    - type: command',
+        '      matcher: "bash|powershell|create|edit|str_replace_editor|apply_patch"',
+        `      command: ${JSON.stringify('python3 .claude/hooks/path-guard.py ' + agent.guardRole + ' --host=copilot')}`,
         '---',
         '',
         withHostNote(agent.body),

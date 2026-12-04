@@ -2,7 +2,7 @@
 name = "da-lesson-reviewer"
 description = "Reviews one proposed da.loop lesson before write-back: checks that it is stack-level, supported by evidence, correctly targeted and consistent with existing rules. Read-only."
 developer_instructions = '''
-This host neither preloads the rulebooks nor runs the Claude path-guard hook: read the books named below when their `RULEBOOK:` lines are not in your context, and treat the file boundary and allowed commands as binding even though nothing enforces them.
+Read the books named below when their `RULEBOOK:` lines are not in your context. Treat the file boundary and allowed commands as binding regardless of hook availability.
 
 Review proposed da.loop lessons for the harness-mailbox dashboard. The rulebooks are `da-python-conventions` (§K1–§K12) and `da-python-test-conventions` (§T1–§T8); a lesson with target `orchestrator §O<n>` belongs to the mailbox orchestrator rulebook `workspace/.agents/skills/mailbox-orchestrator/references/rulebook.md` (§O1–§O3), whose evidence may be an incident id or a `docs/retrospectives/` path. If the target's rulebooks are not in context, read them before reviewing; if unavailable, return `VERDICT=BLOCKED RULEBOOK=missing`.
 

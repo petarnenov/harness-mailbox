@@ -45,6 +45,7 @@ print(json.dumps(records))
 DOC = '.agents/skills/mailbox-orchestrator/SKILL.md'
 REFERENCE = '.agents/skills/mailbox-orchestrator/references/next-work.md'
 REGISTER_DOC = '.agents/skills/mailbox-register-sessions/SKILL.md'
+WATCHER_DOC = '.agents/skills/mailbox-watcher/SKILL.md'
 NOT_REGULAR = 'ERROR: A managed mailbox runtime file is not a regular file.\n'
 AUTHOR = ('-c', 'user.name=Fixture Author', '-c', 'user.email=fixture@example.invalid',
           '-c', 'commit.gpgsign=false')
@@ -130,9 +131,12 @@ class NextWorkInstallTests(unittest.TestCase):
         self.root.mkdir()
         self.scripts = self.root / SCRIPTS
         self.install()
-        preserved = [self.root / 'AGENTS.md', self.root / REGISTER_DOC]
+        preserved = [self.root / 'AGENTS.md']
         for rule in preserved:
             rule.write_text(f'local synthetic customization: {rule.name}\n')
+        registration = self.root / REGISTER_DOC
+        registration_local = registration.read_text() + '\nlocal registration customization\n'
+        registration.write_text(registration_local)
         skill = self.scripts.parent / 'SKILL.md'
         merged_skill = skill.read_text() + 'local synthetic customization: SKILL.md\n'
         skill.write_text(merged_skill)
@@ -146,6 +150,7 @@ class NextWorkInstallTests(unittest.TestCase):
         for rule in preserved:
             self.assertEqual(rule.read_text(), f'local synthetic customization: {rule.name}\n')
         self.assertEqual(skill.read_text(), merged_skill)
+        self.assertEqual(registration.read_text(), registration_local)
         [backup] = list((self.root / '.team-runtime-backups').glob('*/receive.py'))
         self.assertEqual(backup.read_text(), legacy_source)
         self.assertEqual(list((self.root / '.team-runtime-backups').glob('*/SKILL.md')), [])
@@ -314,6 +319,44 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual((result.stdout, result.stderr), ('', ''))
         self.assertEqual(self.leftover_temporaries(), [])
 
+    def test_watcher_and_registration_skill_upgrade_merges_local_customizations(self):
+        originals = {WATCHER_DOC: document(line_18='local watcher customization'),
+                     REGISTER_DOC: document(line_18='local registration customization')}
+        first = {relative: document() for relative in originals}
+        self.publish(**first)
+        self.install()
+        for relative, local in originals.items():
+            installed = self.root / relative
+            installed.write_text(local)
+            installed.chmod(0o640)
+        preserved = {'AGENTS.md': 'local agents rules\n', 'CLAUDE.md': 'local claude rules\n'}
+        for relative, text in preserved.items():
+            (self.root / relative).write_text(text)
+        published = {WATCHER_DOC: 'published watcher instructions',
+                     REGISTER_DOC: 'published native Codex registration instructions'}
+        self.publish(**{relative: document(line_2=text) for relative, text in published.items()})
+        result = self.install()
+        for relative, text in published.items():
+            with self.subTest(relative=relative):
+                installed = self.root / relative
+                self.assertEqual(installed.read_text(),
+                                 document(line_2=text, line_18=originals[relative].splitlines()[17]))
+                self.assertEqual(installed.stat().st_mode & 0o777, 0o640)
+        [backup_dir] = self.backups()
+        # Both source documents have the same basename; neither old copy may
+        # overwrite the other in the shared upgrade backup directory.
+        backup_contents = [path.read_text() for path in backup_dir.rglob('*') if path.is_file()]
+        self.assertCountEqual(backup_contents, originals.values())
+        self.assertEqual((result.stdout, result.stderr), ('', ''))
+        for relative, text in preserved.items():
+            self.assertEqual((self.root / relative).read_text(), text)
+        before = self.mailbox_files()
+        repeat = self.install()
+        self.assertEqual((repeat.stdout, repeat.stderr), ('', ''))
+        self.assertEqual(self.mailbox_files(), before)
+        self.assertEqual(len(self.backups()), 1)
+        self.assertEqual(self.leftover_temporaries(), [])
+
     def test_conflicting_local_edit_takes_the_template_and_prints_one_note_with_relative_paths(self):
         installed = self.seed_published_document()
         local = document(line_2='line 2 local', line_18='line 18 local')
@@ -438,7 +481,7 @@ class UpgradeTests(unittest.TestCase):
     def test_other_preserved_files_keep_their_local_edits(self):
         self.install()
         workspace = self.app / 'workspace'
-        preserved = ['AGENTS.md', 'CLAUDE.md', REGISTER_DOC,
+        preserved = ['AGENTS.md', 'CLAUDE.md',
                      str(next((workspace / 'templates').glob('*.json')).relative_to(workspace)),
                      str(next((workspace / '.github/agents').glob('*.agent.md')).relative_to(workspace))]
         for relative in preserved:

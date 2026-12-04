@@ -187,6 +187,7 @@ def create_team(root, launcher, name, projects, slots, orchestrator, workers):
             tmux("set-option", "-p", "-t", pane, "@mailbox_pane_token", token)
         tmux("set-option", "-t", target + ":", "@mailbox_team_token", token)
         tmux("set-option", "-t", target + ":", "@copilot_projects", ",".join(sorted(slots)))
+        tmux("set-option", "-t", target + ":", "@mailbox_orchestrator_harness", orchestrator.harness)
         if socket:
             control["remember_socket"](root, socket)
         tmux("rename-session", "-t", target, name)
@@ -197,19 +198,19 @@ def create_team(root, launcher, name, projects, slots, orchestrator, workers):
     return socket or None
 
 
-def ensure_watcher(root, launcher, name, socket):
+def ensure_watcher(root, launcher, name, socket, harness):
     """Open the one factory watcher window; a failure never affects the team."""
     try:
         if watcher_running(root):
             return
-        if not shutil.which("claude"):
+        if harness == "claude" and not shutil.which("claude"):
             print("Claude Code is not on PATH, so the factory watcher was not started.", file=sys.stderr)
             return
         environment = ["-e", "PATH=" + os.environ["PATH"]]
         for variable in PROFILE_DIRECTORIES:
             environment.extend(["-e", variable + "=" + os.environ.get(variable, "")])
         tmux("new-window", "-d", "-n", "watcher", "-c", str(root), "-t", "=" + name + ":", *environment,
-             str(launcher.with_name("team")), "--launch-pane", "watcher", "--harness", "claude", socket=socket)
+             str(launcher.with_name("team")), "--launch-pane", "watcher", "--harness", harness, socket=socket)
     except (OSError, KeyError, subprocess.SubprocessError):
         print("Could not start the factory watcher window.", file=sys.stderr)
 
@@ -253,7 +254,13 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
         if sorted(role for role in roles.values() if role) != sorted(["orchestrator", *slots]):
             raise StartupError("A team member is missing. The other tmux panes are still open.")
         coordinator = next(pane for pane, role in roles.items() if role == "orchestrator")
-        ensure_watcher(root, launcher, name, socket)
+        selected_harness = orchestrator.harness
+        if exists:
+            stored_harness = tmux("show-options", "-qv", "-t", "=" + name + ":",
+                                  "@mailbox_orchestrator_harness", socket=socket).stdout.strip()
+            if stored_harness in ("claude", "codex", "copilot"):
+                selected_harness = stored_harness
+        ensure_watcher(root, launcher, name, socket, selected_harness)
         observed = tmux("display-message", "-p", "-t", coordinator, control["IDENTITY"] + " #{socket_path}",
                         socket=socket).stdout.rstrip("\n")
         identity, _, observed_socket = observed.partition(" ")

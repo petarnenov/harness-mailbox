@@ -68,13 +68,13 @@ class TeamFixture(unittest.TestCase):
     def watcher_windows(self):
         return [call for call in self.server.calls if is_watcher_window(call)]
 
-    def expected_watcher_window(self):
+    def expected_watcher_window(self, harness="copilot"):
         name = self.program.__globals__['session_name'](self.root)
         profile = [part for variable in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME', 'GH_CONFIG_DIR',
                                           'XDG_CONFIG_HOME') for part in ('-e', variable + '=')]
         return ('new-window', '-d', '-n', 'watcher', '-c', str(self.root), '-t', '=' + name + ':',
                 '-e', 'PATH=' + os.defpath, *profile,
-                str(self.plugin / 'team'), '--launch-pane', 'watcher', '--harness', 'claude')
+                str(self.plugin / 'team'), '--launch-pane', 'watcher', '--harness', harness)
 
 
 class CopilotTeamTests(TeamFixture):
@@ -139,7 +139,7 @@ class CopilotTeamTests(TeamFixture):
                     '--worker-model', 'builder', '--worker-effort', 'low')
                 self.assertEqual(status, 0, error)
                 self.assertEqual(self.server.status_left.strip(), f'[{orchestrator.capitalize()}]')
-                self.assertEqual(self.watcher_windows(), [self.expected_watcher_window()])
+                self.assertEqual(self.watcher_windows(), [self.expected_watcher_window(orchestrator)])
                 commands = [c for c in self.server.calls
                             if c[0] in ('new-session', 'new-window') and not is_watcher_window(c)]
                 self.assertEqual(len(commands), 3)

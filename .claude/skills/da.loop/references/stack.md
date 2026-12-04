@@ -28,7 +28,7 @@ Run from the repository root (`dashboard/`); the parent mailbox's `Makefile` for
 | Tests | `make test` | `unittest` for `tests/` and the orchestrator scripts, then `node --test tests/js/*.test.mjs`; networking disabled, source mounted read-only |
 | Lint | `make lint` | `sh -n` on scripts, `node --check` on `static/app.js`, `static/theme.js` and `static/factory3d.js` |
 | Tests + lint | `make check` | integrated gate |
-| Coverage | `make coverage` | Python branch coverage for `server`, `dependency_graph`, `dispatch_gate`, `delivery_process`, `factory_floor` and the orchestrator scripts; reports in `.coverage-output/` (`coverage.json`, `html/`) |
+| Coverage | `make coverage` | Python branch coverage for `.claude/hooks`, `server`, `dependency_graph`, `dispatch_gate`, `delivery_process`, `factory_floor` and the orchestrator scripts; reports in `.coverage-output/` (`coverage.json`, `html/`) |
 
 Do not substitute host Python or Node runs as gate evidence; local installations are not required. Only one Make target writing `.coverage-output/` or building images should run at a time.
 

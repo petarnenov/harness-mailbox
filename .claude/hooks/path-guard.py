@@ -37,10 +37,10 @@ ANY_CHAIN = re.compile(r"[;|&<>`\n]|\$\(")
 
 
 def deny(reason):
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": reason}}))
+    decision = {"permissionDecision": "deny", "permissionDecisionReason": reason}
+    if "--host=copilot" not in sys.argv:
+        decision = {"hookSpecificOutput": {"hookEventName": "PreToolUse", **decision}}
+    print(json.dumps(decision))
     sys.exit(0)
 
 
@@ -97,13 +97,80 @@ def guard_shell(role, cmd):
     deny("shell commands that write files are not allowed; use Edit/Write: " + cmd[:200])
 
 
-role = sys.argv[1]
-event = json.load(sys.stdin)
-tool = event.get("tool_name", "")
-args = event.get("tool_input", {}) or {}
+ROLE_BY_AGENT = {"da-python-writer": "code", "da-python-test-writer": "test",
+                 "da-python-reviewer": "readonly", "da-lesson-reviewer": "readonly"}
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
-if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-    guard_edit(role, args.get("file_path") or args.get("notebook_path") or "")
-elif tool == "Bash":
-    guard_shell(role, args.get("command", ""))
-sys.exit(0)
+
+def guard_patch(role, args):
+    # Copilot sends raw text; Codex sends tool_input.command.
+    if isinstance(args, dict):
+        args = args.get("patch", args.get("command", ""))
+    if not isinstance(args, str):
+        deny("unrecognized patch payload")
+    lines = args.splitlines()
+    if not lines or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
+        deny("unrecognized patch payload")
+    paths = []
+    for line in lines[1:-1]:
+        match = re.fullmatch(r"\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)", line)
+        if match:
+            paths.append(match.group(1))
+        elif line.startswith("*** ") and line != "*** End of File":
+            deny("unrecognized patch operation")
+    if not paths:
+        deny("patch has no recognized file paths")
+    for written_path in paths:
+        guard_edit(role, written_path)
+
+
+def main():
+    role = sys.argv[1]
+    copilot = "--host=copilot" in sys.argv
+    try:
+        event = json.load(sys.stdin)
+    except (ValueError, RecursionError):
+        deny("invalid path guard event")
+    if not isinstance(event, dict):
+        deny("invalid path guard event")
+    if role == "auto":
+        # Native project hooks supply delegated role identity. Root calls have no role.
+        identity = event.get("agentType" if copilot else "agent_type")
+        if identity is not None and not isinstance(identity, str):
+            deny("invalid delegated agent identity")
+        role = ROLE_BY_AGENT.get(identity)
+        if role is None:
+            return
+    tool = event.get("tool_name", event.get("toolName", ""))
+    if not isinstance(tool, str):
+        deny("invalid path guard tool")
+    args = event.get("tool_input", event.get("toolArgs", {}))
+    if tool == "apply_patch":
+        guard_patch(role, args)
+        return
+    if copilot:
+        tool = {"bash": "Bash", "powershell": "Bash", "create": "Write",
+                "edit": "Edit", "str_replace_editor": "Edit"}.get(tool, tool)
+    if tool not in (*EDIT_TOOLS, "Bash"):
+        return
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, RecursionError):
+            deny("invalid path guard tool arguments")
+    if not isinstance(args, dict):
+        deny("invalid path guard tool arguments")
+    if tool in EDIT_TOOLS:
+        written_path = args.get("file_path") or args.get("notebook_path") or (args.get("path") if copilot else None)
+        if not isinstance(written_path, str) or not written_path:
+            deny("file edit has no recognized path; use a single-file edit tool")
+        guard_edit(role, written_path)
+    elif tool == "Bash":
+        command = args.get("command")
+        if not isinstance(command, str) or not command:
+            deny("invalid shell command")
+        guard_shell(role, command)
+
+
+if __name__ == "__main__":
+    main()

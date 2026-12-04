@@ -213,3 +213,35 @@ test('source and target must differ', (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /source and target must be different projects/);
 });
+
+test('renamed native agent identities retain role-specific guard and rendered registrations', (t) => {
+  const { source, target, prefix } = fixture(t, 'sample-notes-app');
+  const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+  const agents = ['python-writer', 'python-test-writer', 'python-reviewer', 'lesson-reviewer'];
+  const files = [
+    '.claude/hooks/path-guard.py', '.codex/hooks.json', `.github/hooks/${SOURCE_PREFIX}-loop.json`,
+    `.claude/skills/${SOURCE_PREFIX}.loop/scripts/render-agents.mjs`,
+    ...agents.map((agent) => `.claude/agents/${SOURCE_PREFIX}-${agent}.md`),
+  ];
+  for (const file of files) write(source, file, fs.readFileSync(path.join(repo, file)));
+  const copied = run(source, target, true);
+  assert.equal(copied.status, 0, copied.stderr);
+  assert.equal(spawnSync('git', ['init', '-q', target]).status, 0);
+  const renderer = path.join(target, `.claude/skills/${prefix}.loop/scripts/render-agents.mjs`);
+  assert.equal(spawnSync(process.execPath, [renderer], { cwd: target }).status, 0);
+  assert.equal(spawnSync(process.execPath, [renderer, '--check'], { cwd: target }).status, 0);
+  for (const host of ['codex', 'copilot']) {
+    for (const [agent, denied] of [['python-writer', false], ['python-test-writer', true],
+      ['python-reviewer', true], ['lesson-reviewer', true]]) {
+      const name = `${prefix}-${agent}`;
+      const payload = host === 'codex'
+        ? { agent_type: name, tool_name: 'Edit', tool_input: { file_path: 'server.py' } }
+        : { agentType: name, toolName: 'edit', toolArgs: { path: 'server.py' } };
+      const result = spawnSync('python3', ['.claude/hooks/path-guard.py', 'auto', '--host=' + host],
+        { cwd: target, input: JSON.stringify(payload), encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(Boolean(result.stdout.trim()), denied, name + ' ' + host);
+      assert.match(fs.readFileSync(path.join(target, '.github/agents', name + '.agent.md'), 'utf8'), /path-guard\.py/);
+    }
+  }
+});

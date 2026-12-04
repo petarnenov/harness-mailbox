@@ -17,7 +17,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/run-close-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-04.1
+LOOP: da.loop@2026-12-04.2
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -210,7 +210,7 @@ turn. `escalated` and `stopped` runs close the same way. Never end a turn with `
 work, or set `waiting-user` when a user decision is needed.
 
 Enforcement:
-- `scripts/run-close-hook.mjs` runs on Stop (Claude `.claude/settings.json` and skill frontmatter, `.codex/hooks.json`). It checks the run log
+- `scripts/run-close-hook.mjs` runs on Stop (Claude `.claude/settings.json` and skill frontmatter, `.codex/hooks.json`) and Copilot agentStop (`.github/hooks/da-loop.json`). It checks the run log
   modified last, if that was within the last two hours. A turn cannot end while that log is `running`, or while it
   has a final status with closing gaps, a dirty working tree included. The hook blocks at most three times per log; the counter is
   `<log>.closehook`, which is gitignored.
@@ -318,7 +318,7 @@ the G1 package (frozen criteria, T1..Tn, plan, verification plan/AC matrix, tier
 `G1-spec-review: PASS|BLOCK <report path>` under `## Review`, fix the findings in the specs or list them as
 open questions, and include the verdict in the G1 package. Present G1 with the host's question tool (header `G1`; on Copilot, whose
 `ask_user` has no header, start the question text with `G1`) when available. The G1 hook (Claude `.claude/settings.json` and frontmatter, `.codex/hooks.json`, `.github/hooks/da-loop.json`) denies a G1
-question — and on Claude/Codex a turn ending at G1 — until that line exists; on Codex the hook must have been
+question — and on all three supported CLIs a turn ending at G1 — until that line exists; on Codex the hook must have been
 trusted once with `/hooks`, and on a host where the hook is not active this text is the rule.
 
 Run affected existing test baselines once after authorization and before code changes through the documented
@@ -354,9 +354,9 @@ Use `da-python-writer` and `da-python-test-writer` for Python and JavaScript cod
 tool; Codex/Copilot: project custom agent). Docker/Compose, Make, shell scripts and docs stay inline
 unless delegation adds value (then assign a writer with an explicit file list). Production writers cannot edit tests, test resources or test config; test-writers cannot edit
 production, build config or deployment configuration. A missing testability seam routes to the production writer. Neither
-role may skip/delete tests, disable checks or lower coverage to pass. On Claude the `.claude/hooks/path-guard.py`
-hook enforces the file boundary for delegated roles; on Codex and Copilot nothing enforces it (their hooks are
-session-wide, not per agent), so the main conversation checks `git diff --name-only` of each delegation against
+role may skip/delete tests, disable checks or lower coverage to pass. On Claude and supporting Codex/Copilot CLI versions the `.claude/hooks/path-guard.py`
+hook checks the file boundary for delegated roles. The native project hook uses the runtime agent identity
+(`agent_type`/ `agentType`), not the main conversation; regardless of hook availability, the main conversation checks `git diff --name-only` of each delegation against
 the role's allowed files before accepting its report, and the reviewer treats a crossed boundary as a finding.
 
 Bugfix/regression: test-writer first, capture failure against the unfixed code for the reported behavior, then

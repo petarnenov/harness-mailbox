@@ -1,4 +1,8 @@
 """Factory watcher autostart: the team window and the watcher role of the launcher, with fake tmux and claude."""
+import contextlib
+import io
+import importlib
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -8,8 +12,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
 import unittest
+import uuid
 from unittest.mock import patch
 import fcntl
 
@@ -22,10 +28,8 @@ WATCHER_SCRIPT = '.agents/skills/mailbox-orchestrator/scripts/watch_factory.py'
 ALLOWED_TOOLS = (f'Bash({WATCHER_SCRIPT}:*),Bash(python3 {WATCHER_SCRIPT}:*),'
                  'Read,Glob,Grep,PushNotification')
 WATCHER_ARGV = ['--allowedTools', ALLOWED_TOOLS, '--', '/loop 15m /mailbox-watcher']
-NOT_ON_PATH = 'Claude Code is not on PATH, so the factory watcher was not started.\n'
 WINDOW_FAILED = 'Could not start the factory watcher window.\n'
 ALREADY_RUNNING = 'A factory watcher is already running in this mailbox.\n'
-REQUIRES_CLAUDE = 'The factory watcher takes no objective or projects and requires --harness claude.\n'
 
 
 class WatcherWindowTests(base.TeamFixture):
@@ -79,21 +83,20 @@ class WatcherWindowTests(base.TeamFixture):
         self.assertEqual(len(self.watcher_windows()), 1)
         self.assertEqual([role for _, role in self.server.panes.values() if role == ''], [''])
 
-    def test_missing_claude_still_starts_the_team_and_prints_one_fixed_line(self):
+    def test_missing_claude_still_starts_selected_codex_watcher(self):
         code, errors, attached = self.invoke('alpha', '--orchestrator-harness', 'codex',
                                              '--worker-harness', 'codex', missing='claude')
-        self.assertEqual((code, errors), (0, NOT_ON_PATH))
-        self.assertEqual(self.watcher_windows(), [])
-        self.assertEqual([call[0] for call in self.server.calls].count('new-window'), 1)
+        self.assertEqual((code, errors), (0, ''))
+        self.assertEqual(self.watcher_windows(), [self.expected_watcher_window('codex')])
         attached.assert_called_once()
 
-    def test_missing_claude_on_the_reconnect_path_changes_nothing(self):
+    def test_missing_claude_on_reconnect_restarts_copilot_watcher(self):
         self.new_team()
         self.lose_watcher()
         code, errors, attached = self.invoke('alpha', missing='claude')
-        self.assertEqual((code, errors), (0, NOT_ON_PATH))
-        self.assertFalse(any(call[0] in ('new-window', 'new-session', 'kill-session')
-                             for call in self.server.calls))
+        self.assertEqual((code, errors), (0, ''))
+        self.assertEqual(self.watcher_windows(), [self.expected_watcher_window()])
+        self.assertFalse(any(call[0] in ('new-session', 'kill-session') for call in self.server.calls))
         attached.assert_called_once()
 
     def assert_team_survives_failed_watcher_window(self):
@@ -283,15 +286,130 @@ class WatcherLauncherTests(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             self.assertTrue(self.report('--harness', 'claude')['lock_held'])
 
-    def test_watcher_requires_the_claude_harness_and_takes_no_objective_or_projects(self):
-        cases = {'default harness': (), 'copilot': ('--harness', 'copilot'), 'codex': ('--harness', 'codex'),
-                 'objective': ('--harness', 'claude', '--objective', 'ship'),
-                 'projects': ('--harness', 'claude', '--project', 'alpha')}
-        for name, args in cases.items():
-            with self.subTest(name):
-                result = self.launch(*args)
-                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, '', REQUIRES_CLAUDE))
-                self.assertFalse((self.root / '.mailbox-watcher.lock').exists())
+    def test_watcher_takes_no_objective_or_projects_on_any_harness(self):
+        for harness in ('claude', 'copilot', 'codex'):
+            for args in (('--objective', 'ship'), ('--project', 'alpha'), ('alpha',)):
+                with self.subTest(harness=harness, args=args):
+                    result = self.launch('--harness', harness, *args)
+                    self.assertEqual((result.returncode, result.stdout), (2, ''))
+                    self.assertTrue(result.stderr.strip())
+                    self.assertFalse((self.root / '.mailbox-watcher.lock').exists())
+
+    def test_non_claude_reporter_exec_inherits_lock_and_releases_it_on_exit(self):
+        script = self.root / WATCHER_SCRIPT
+        script.parent.mkdir(parents=True)
+        script.write_text("""
+import fcntl, json, os
+def load_incidents(root):
+    return []
+class WatchError(Exception):
+    pass
+class Services:
+    pass
+class Parser:
+    def parse_args(self, argv):
+        return argv
+def build_parser():
+    return Parser()
+def watcher_fields(root, services):
+    return {'running': False}
+def newest_watch_run(root):
+    return None
+def execute(argv, services):
+    if argv[-1] == 'start':
+        with open(os.path.join(os.environ['HARNESS_MAILBOX_ROOT'], '.mailbox-watcher.lock')) as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = False
+            except BlockingIOError:
+                held = True
+        print(json.dumps({'held': held, 'pid': os.getpid(), 'cwd': os.getcwd(),
+                          'route': os.environ['HARNESS_MAILBOX_ROUTE']}), flush=True)
+        raise SystemExit(0)
+""", encoding='utf-8')
+        for harness in ('copilot', 'codex'):
+            with self.subTest(harness=harness):
+                result = self.launch('--harness', harness, TMUX_PANE='%9')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout.splitlines()[-1])
+                self.assertTrue(report['held'])
+                self.assertEqual(report['cwd'], str(self.root))
+                self.assertEqual(report['route'], 'watcher')
+                self.assertIn(f"@mailbox_agent_pid {report['pid']}",
+                              self.tmux_log.read_text(encoding='utf-8'))
+                with (self.root / '.mailbox-watcher.lock').open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    duplicate = self.launch('--harness', harness)
+                    self.assertEqual(duplicate.returncode, 1)
+                    self.assertEqual(duplicate.stdout, '')
+                self.assertFalse((self.root / 'inbox').exists())
+
+    def test_non_claude_reporter_starts_one_real_detached_journal_and_releases_locks(self):
+        script = self.root / WATCHER_SCRIPT
+        script.parent.mkdir(parents=True)
+        source = PLUGIN.parent / Path(WATCHER_SCRIPT).parent
+        for name in ('watch_factory.py', 'mailbox_layout.py'):
+            shutil.copy2(source / name, script.parent / name)
+        (self.root / 'projects.json').write_text('{"projects":[]}', encoding='utf-8')
+        # Force the real journal to report unknown without probing any network.
+        dashboard = self.root / 'dashboard'
+        dashboard.mkdir()
+        (dashboard / 'dispatch_gate.py').write_text('', encoding='utf-8')
+        (dashboard / 'context_graph.py').write_text('', encoding='utf-8')
+        (dashboard / 'server.py').write_text('raise ImportError("synthetic missing dashboard")',
+                                             encoding='utf-8')
+
+        def journal(command):
+            result = subprocess.run([sys.executable, str(script), '--root', str(self.root), command],
+                                    env=self.environment, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        process = subprocess.Popen([sys.executable, str(self.launcher), 'watcher', '--harness', 'codex'],
+                                   env=self.environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 10
+            while not list((self.root / 'watch-runs').glob('*.json')):
+                self.assertIsNone(process.poll(), 'reporter exited before journal tick')
+                self.assertLess(time.monotonic(), deadline, 'journal failed to tick')
+                time.sleep(0.05)
+            run, = (self.root / 'watch-runs').glob('*.json')
+            record = json.loads(run.read_text(encoding='utf-8'))
+            status = json.loads(journal('status'))
+            self.assertEqual(record['status'], 'unknown')
+            self.assertTrue(status['running'])
+            self.assertNotEqual(status['pid'], process.pid)
+            self.assertEqual(status['last_slot'], record['slot'])
+            self.assertEqual(journal('start'), 'running\n')
+            self.assertEqual(json.loads(journal('status'))['pid'], status['pid'])
+            duplicate = self.launch('--harness', 'copilot')
+            self.assertEqual(duplicate.returncode, 1)
+            self.assertEqual(duplicate.stdout, '')
+            self.assertEqual(json.loads(journal('status'))['pid'], status['pid'])
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            # The only process stopped is the journal bound to this fixture's lock.
+            journal('stop')
+        self.assertFalse(json.loads(journal('status'))['running'])
+        for lock_name in ('.mailbox-watcher.lock', '.watch-factory.lock'):
+            with (self.root / lock_name).open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_missing_reporter_module_fails_cleanly_and_releases_lock(self):
+        for harness in ('copilot', 'codex'):
+            with self.subTest(harness=harness):
+                result = self.launch('--harness', harness)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertIn('make setup', result.stderr)
+                with (self.root / '.mailbox-watcher.lock').open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_missing_claude_executable_reports_a_fixed_message(self):
         (self.bin / 'claude').unlink()
@@ -330,6 +448,196 @@ class WatcherLauncherTests(unittest.TestCase):
             'set-option -p -t %9 @mailbox_root', str(self.root), ';',
             'set-option -p -t %9 @mailbox_agent_pid', str(report['pid'])]))
         self.assertFalse(any('@copilot_route' in line for line in logged))
+
+
+class ReporterTests(unittest.TestCase):
+    SLOT = '2026-12-04T12:00:00Z'
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        scripts = self.root / Path(WATCHER_SCRIPT).parent
+        source = PLUGIN.parent / Path(WATCHER_SCRIPT).parent
+        scripts.mkdir(parents=True)
+        for module in ('watch_factory.py', 'mailbox_layout.py'):
+            shutil.copy2(source / module, scripts / module)
+        with patch.object(sys, 'path', [str(scripts), *sys.path]), patch.dict(sys.modules):
+            sys.modules.pop('watch_factory', None)
+            sys.modules.pop('mailbox_layout', None)
+            self.watcher = importlib.import_module('watch_factory')
+        self.program = runpy.run_path(str(PLUGIN / 'watcher_reporter.py'))
+
+    def record(self, path, data):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data), encoding='utf-8')
+
+    def open_incident(self, number):
+        identity = str(uuid.UUID(int=number))
+        self.record(f'incidents/{identity}/opened.json', {
+            'type': 'incident_opened', 'id': identity, 'detector': 'dashboard_unreachable',
+            'subject': 'dashboard', 'first_seen': self.SLOT, 'anomaly_since': self.SLOT,
+            'cause': 'untrusted cause', 'evidence': {'secret': 'synthetic private evidence'},
+        })
+        return identity
+
+    def resolve(self, identity, **overrides):
+        self.record(f'incidents/{identity}/resolved.json', {
+            'type': 'incident_resolved', 'id': identity, 'resolved_at': '2026-12-04T12:15:00Z',
+            'duration_minutes': 15, 'detector': 'dashboard_unreachable',
+            'subject': 'dashboard', 'first_seen': self.SLOT, 'anomaly_since': self.SLOT,
+            'last_seen': self.SLOT, **overrides,
+        })
+
+    def run_reporter(self, transitions, statuses=None):
+        output = io.StringIO()
+        chunks = []
+        pending = iter(transitions)
+
+        class EndChecks(Exception):
+            pass
+
+        def advance(seconds):
+            self.assertEqual(seconds, 900)
+            chunks.append(output.getvalue())
+            output.seek(0)
+            output.truncate()
+            try:
+                change = next(pending)
+            except StopIteration:
+                raise EndChecks
+            change()
+
+        watcher = self.watcher
+        services = watcher.Services(clock=lambda: datetime(2026, 12, 4, 13, tzinfo=timezone.utc))
+        with (patch.object(sys, 'path', list(sys.path)),
+              patch.object(sys, 'dont_write_bytecode', True),
+              patch.dict(sys.modules, {'watch_factory': watcher}),
+              patch.object(watcher, 'execute', return_value='started') as command,
+              patch.object(watcher, 'watcher_fields', side_effect=statuses or
+                           [{'running': True}] * (len(transitions) + 1)),
+              patch.object(watcher, 'Services', return_value=services),
+              patch('time.sleep', side_effect=advance), contextlib.redirect_stdout(output)):
+            with self.assertRaises(EndChecks):
+                self.program['report_watcher'](self.root)
+        calls = [call.args[0].command for call in command.call_args_list]
+        return chunks, calls
+
+    def test_open_resolved_between_checks_and_historical_incidents_are_reported_once(self):
+        historical = self.open_incident(1)
+        self.resolve(historical)
+        current = self.open_incident(2)
+        between = str(uuid.UUID(int=3))
+
+        def transition():
+            self.resolve(current)
+            self.resolve(self.open_incident(3))
+
+        chunks, calls = self.run_reporter([lambda: None, transition, lambda: None])
+        self.assertEqual(calls, ['start'])
+        reports = []
+        for chunk in chunks:
+            self.assertNotIn(historical, chunk)
+            self.assertNotIn('synthetic private evidence', chunk)
+            self.assertNotIn('untrusted cause', chunk)
+            reports.append([json.loads(line[line.index('{'):]) for line in chunk.splitlines() if '{' in line])
+        self.assertEqual([[item['идентификатор'] for item in batch] for batch in reports],
+                         [[current], [], [current, between, between], []])
+        opened = reports[0][0]
+        self.assertEqual(opened['проблем'], 'Таблото е недостъпно')
+        self.assertEqual(opened['обект'], 'dashboard')
+        self.assertEqual(opened['от'], self.SLOT)
+        self.assertEqual(opened['доказателство'], f'incidents/{current}/opened.json')
+        self.assertTrue(opened['отговорник'])
+        for closing in (reports[2][0], reports[2][2]):
+            self.assertEqual(closing['продължителност в минути'], 15)
+            self.assertEqual(closing['до'], '2026-12-04T12:15:00Z')
+
+    def test_resolution_reports_fixed_cause_not_untrusted_record_text(self):
+        self.slot(13 * 60, 'ok')
+        identity = self.open_incident(1)
+        chunks, _ = self.run_reporter([lambda: self.resolve(identity, cause='untrusted resolution cause')])
+        closing, = [json.loads(line[line.index('{'):]) for line in chunks[1].splitlines() if '{' in line]
+        self.assertEqual(closing['идентификатор'], identity)
+        self.assertTrue(closing['причина'].strip())
+        self.assertNotIn('untrusted', closing['причина'])
+        self.assertNotEqual(closing['причина'], closing['проблем'])
+
+    def test_invalid_historical_resolution_does_not_hide_open_incident(self):
+        identities = []
+        for number, invalid in enumerate((
+            {'duration_minutes': 999}, {'duration_minutes': True},
+            {'resolved_at': 'invalid'}, {'subject': 'different'},
+            {'detector': 'task_orphaned'}, {'last_seen': '2026-12-04T12:30:00Z'},
+            {'type': 'other'}, {'id': str(uuid.UUID(int=999))},
+        ), start=1):
+            identity = self.open_incident(number)
+            self.resolve(identity, **invalid)
+            identities.append(identity)
+        chunks, _ = self.run_reporter([lambda: None])
+        records = [json.loads(line[line.index('{'):]) for line in chunks[0].splitlines() if '{' in line]
+        self.assertCountEqual([record['идентификатор'] for record in records], identities)
+        self.assertTrue(all(record['доказателство'].endswith('/opened.json') for record in records))
+        self.assertEqual(chunks[1], '')
+
+    def test_subject_control_characters_are_not_printed_raw(self):
+        identity = self.open_incident(1)
+        path = self.root / 'incidents' / identity / 'opened.json'
+        record = json.loads(path.read_text(encoding='utf-8'))
+        record['subject'] = 'worker\x1b[31m\u202e\nother'
+        path.write_text(json.dumps(record), encoding='utf-8')
+        chunks, _ = self.run_reporter([])
+        self.assertNotIn('\x1b', chunks[0])
+        self.assertNotIn('\u202e', chunks[0])
+        report, = [json.loads(line[line.index('{'):]) for line in chunks[0].splitlines() if '{' in line]
+        self.assertEqual(report['идентификатор'], identity)
+        self.assertIn('worker', report['обект'])
+        self.assertIn('other', report['обект'])
+
+    def test_unreadable_status_does_not_prevent_incident_reporting_or_repeat_warning(self):
+        identity = self.open_incident(1)
+        chunks, calls = self.run_reporter([lambda: None, lambda: None],
+            [OSError('synthetic private error'), OSError('synthetic private error'), {'running': True}])
+        self.assertEqual(calls, ['start'])
+        self.assertIn(identity, chunks[0])
+        self.assertNotIn('synthetic private error', ''.join(chunks))
+        self.assertEqual(chunks[1], '')
+        self.assertTrue(chunks[2].strip())
+
+    def slot(self, minute, status):
+        hour, minute = divmod(minute, 60)
+        timestamp = f'2026-12-04T{hour:02d}:{minute:02d}:00Z'
+        self.record(f'watch-runs/20261204T{hour:02d}{minute:02d}00Z.json',
+                    {'type': 'watch_run', 'slot': timestamp, 'status': status})
+
+    def test_missing_heartbeat_is_distinct_from_healthy_and_stale(self):
+        chunks, calls = self.run_reporter([
+            lambda: None,
+            lambda: self.slot(13 * 60, 'ok'),
+        ])
+        # Missing heartbeat is reported once and arrival of a real slot is a
+        # distinct state transition, even if the process was running all along.
+        self.assertTrue(chunks[0].strip())
+        self.assertTrue(chunks[2].strip())
+        self.assertIn('2026-12-04T13:00:00Z', chunks[2])
+        self.assertEqual(chunks[1], '')
+
+    def test_stopped_and_stale_restart_but_blind_warning_is_not_repeated(self):
+        self.slot(12 * 60, 'ok')
+        chunks, calls = self.run_reporter([
+            lambda: self.slot(12 * 60 + 45, 'unknown'),
+            lambda: None,
+            lambda: self.slot(13 * 60, 'ok'),
+            lambda: None,
+        ], [{'running': True}, {'running': True}, {'running': True},
+            {'running': True}, {'running': False}])
+        self.assertEqual(calls, ['start', 'start'])
+        self.assertTrue(chunks[0].strip())
+        self.assertTrue(chunks[1].strip())
+        self.assertEqual(chunks[2:4], ['', ''])
+        self.assertTrue(chunks[4].strip())
+
 
 
 if __name__ == '__main__':

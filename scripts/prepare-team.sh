@@ -44,7 +44,7 @@ fi
 # Only ship package files. The source checkout can also contain caches or local configuration.
 ensure_dir copilot-mailbox/extensions/mailbox
 for file in team install-team.sh copilot-mailbox/start copilot-mailbox/team copilot-mailbox/team_control.py \
-    copilot-mailbox/codex_wake.py \
+    copilot-mailbox/codex_wake.py copilot-mailbox/watcher_reporter.py \
     copilot-mailbox/team_ui_data.py copilot-mailbox/install-windows-command.ps1 copilot-mailbox/plugin.json \
     copilot-mailbox/extensions/mailbox/*.mjs; do
     copy_file "$file" "$root/$file" update
@@ -61,7 +61,12 @@ back_up() {
         backup_dir=$(mktemp -d "$root/.team-runtime-backups/upgrade.XXXXXX" 2>/dev/null) ||
             fail 'Cannot create a private mailbox runtime backup directory.'
     fi
-    cp -p "$root/$1" "$backup_dir/${1##*/}" 2>/dev/null || fail 'Cannot back up an existing mailbox runtime file.'
+    backup="$backup_dir/${1##*/}"
+    if present "$backup"; then
+        mkdir -p "$backup_dir/${1%/*}" 2>/dev/null || fail 'Cannot create the mailbox runtime backup directory.'
+        backup="$backup_dir/$1"
+    fi
+    cp -p "$root/$1" "$backup" 2>/dev/null || fail 'Cannot back up an existing mailbox runtime file.'
 }
 # Carry local edits of an installed document over the new template; on a conflict the template wins.
 merge_document() {
@@ -97,7 +102,8 @@ for file in AGENTS.md CLAUDE.md templates/*.json .github/agents/*.agent.md \
             fi
             copy_file "$file" "$root/$file" update
             ;;
-        .agents/skills/mailbox-orchestrator/SKILL.md|.agents/skills/mailbox-orchestrator/references/*.md)
+        .agents/skills/mailbox-orchestrator/SKILL.md|.agents/skills/mailbox-orchestrator/references/*.md|\
+        .agents/skills/mailbox-watcher/SKILL.md|.agents/skills/mailbox-register-sessions/SKILL.md)
             merge_document "$file"
             ;;
         *) copy_file "$file" "$root/$file" preserve ;;

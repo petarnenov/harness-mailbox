@@ -4,7 +4,7 @@
 // Hosts: Claude Code (skill frontmatter), Codex (`.codex/hooks.json`) and Copilot CLI (`.github/hooks/da-loop.json`).
 // - PreToolUse on the host's user-question tool (AskUserQuestion / request_user_input / ask_user): a question with
 //   header `G1` is denied until the run log records the review;
-// - Stop (Claude, Codex): a turn that ends with the run waiting for G1 (header `status: waiting-user`, `step: 4`)
+// - Stop (Claude, Codex, Copilot agentStop): a turn that ends with the run waiting for G1 (header `status: waiting-user`, `step: 4`)
 //   is blocked until the run log records the review — at most MAX_STOP_BLOCKS times per run, counted in a
 //   `<log>.g1hook` side file (not `stop_hook_active`: under /goal every turn is already a stop-hook continuation).
 // The review is recorded in the run log as a line `G1-spec-review: PASS|BLOCK <report path>`.
@@ -19,7 +19,7 @@ const MAX_STOP_BLOCKS = 2;
 const MARKER = /^G1-spec-review: (PASS|BLOCK)\b/m;
 const G1_HEADER = /^G1$/i;
 
-const USER_QUESTION_TOOLS = new Set(['AskUserQuestion', 'request_user_input', 'ask_user']);
+const USER_QUESTION_TOOLS = new Set(['AskUserQuestion', 'request_user_input', 'request_user_input_async', 'ask_user']);
 
 function argValue(flag) {
     const index = process.argv.indexOf(flag);
@@ -34,14 +34,14 @@ function normalize(raw) {
         try {
             toolInput = JSON.parse(toolInput);
         } catch {
-            toolInput = {};
+            toolInput = null;
         }
     }
     return {
         host: argValue('--host') ?? (copilot ? 'copilot' : 'claude'),
         event: argValue('--event') ?? raw.hook_event_name ?? (copilot ? 'PreToolUse' : undefined),
         toolName: copilot ? raw.toolName : raw.tool_name,
-        toolInput: toolInput ?? {},
+        toolInput,
         cwd: raw.cwd,
     };
 }
@@ -84,10 +84,17 @@ function instruction(log) {
 // Only a question whose chip header is `G1` is the gate; mentioning G1 in another question is not.
 // Copilot's ask_user has no header (`{message, requestedSchema}`), so there the message text must start with `G1`.
 const G1_TEXT = /^\s*G1\b/;
-const questionText = (q) => String(q?.message ?? q?.question ?? '');
+const questionText = (q) => String(q?.message ?? q?.question ?? q?.title ?? '');
 const isG1Question = (q) => G1_HEADER.test(String(q?.header ?? '').trim()) || (!q?.header && G1_TEXT.test(questionText(q)));
-const asksForG1 = (event) => USER_QUESTION_TOOLS.has(event.toolName)
-    && [...(event.toolInput.questions ?? []), event.toolInput].some(isG1Question);
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const asksForG1 = (event) => {
+    if (!USER_QUESTION_TOOLS.has(event.toolName)) return false;
+    const input = event.toolInput;
+    // A malformed question cannot be established as non-G1 while review is missing.
+    if (!isObject(input) || ('questions' in input && (!Array.isArray(input.questions)
+        || input.questions.some((question) => !isObject(question))))) return true;
+    return [...(input.questions ?? []), input].some(isG1Question);
+};
 
 // Copilot hooks answer with a flat decision; Claude and Codex with hookSpecificOutput.
 function denial(host, reason) {

@@ -576,10 +576,33 @@ def telemetry_moment(text):
         return None
 
 
+NEW_TELEMETRY_HOSTS = frozenset({'codex', 'copilot'})
+
+
+def telemetry_counts(session):
+    names = ('api_requests', 'api_errors', 'tool_results', 'tool_failures')
+    if any(name not in session for name in names):
+        return None
+    counts = [session[name] for name in names]
+    if session.get('host') not in NEW_TELEMETRY_HOSTS:
+        return counts if all(is_count(count) for count in counts) else None
+    # No observations contribute no denominator. Unknown outcomes contribute
+    # their observed denominator but no *proven* failures, a lower bound.
+    result = []
+    for total, failed in zip(counts[::2], counts[1::2]):
+        if total is None and failed is None:
+            result.extend((0, 0))
+        elif is_count(total) and (failed is None or is_count(failed) and failed <= total):
+            result.extend((total, failed if failed is not None else 0))
+        else:
+            return None
+    return result
+
+
 def failing_telemetry_session(session, now):
-    counts = [session.get(name) for name in ('api_requests', 'api_errors', 'tool_results', 'tool_failures')]
+    counts = telemetry_counts(session)
     moment = telemetry_moment(session.get('last_event'))
-    if moment is None or not all(is_count(count) for count in counts) or now - moment > timedelta(minutes=TELEMETRY_WINDOW_MINUTES):
+    if moment is None or counts is None or now - moment > timedelta(minutes=TELEMETRY_WINDOW_MINUTES):
         return False
     requests, errors, results, failures = counts
     failed = errors + failures
@@ -593,7 +616,9 @@ def telemetry_anomalies(health, now):
     for session in sessions if isinstance(sessions, list) else []:
         if (isinstance(session, dict) and is_text(session.get('project')) and is_text(session.get('session_id'))
                 and failing_telemetry_session(session, now)):
-            found.append(anomaly('telemetry_errors', f"{session['project']}/{session['session_id']}", []))
+            host = session.get('host')
+            qualifier = f'{host}/' if host in NEW_TELEMETRY_HOSTS else ''
+            found.append(anomaly('telemetry_errors', f"{session['project']}/{qualifier}{session['session_id']}", []))
     return found
 
 
