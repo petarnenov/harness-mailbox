@@ -5,7 +5,7 @@ user-invocable: false
 globs: []
 ---
 
-RULEBOOK: da-python@2026-12-03.1
+RULEBOOK: da-python@2026-12-04.1
 
 # Python production rules
 
@@ -63,6 +63,7 @@ Apply these rules to production code in this repository: root modules `server.py
 ## §K8. Workspace template
 - **§K8.1 (P1)** Changes to `workspace/` instructions or skills must not weaken the Jira read-only policy, the dependency gate, G1/G2 gates or the mandatory project-loop rule stated in the workspace `AGENTS.md`.
 - **§K8.2 (P2)** Keep `workspace/` and the live mailbox copies consistent when the task changes both, and state which copy was verified.
+- **§K8.3** (P2) When a workspace protocol doc removes, renames or replaces a recorded field or step, read every workspace script that reads that field or step and state in the doc the step that keeps each script's check satisfied, so the documented flow never makes a script refuse (K14).
 
 ## §K9. Dependencies
 - **§K9.1 (P1)** The runtime uses the Python standard library only; add a runtime dependency only for a criterion that needs it and with the owner's explicit approval.

@@ -17,7 +17,7 @@ The same interface is available as `python3 dispatch_gate.py --root "$PWD"` (`da
 ## Orchestrator
 
 1. Prepare the owned task record with its canonical UUID filename/ID, registry project, explicit `depends_on` list, actual project loop name/path, scope and acceptance criteria. Preserve the verified integration binding and the user's quota/hold decisions. Do not edit a claimed worker task to clear blockers.
-2. Optionally run `check` for a durable explanation. Fix missing authoritative evidence through its owner; never turn unknown into verified merely to obtain an allowed result. Independently scoped preparation needs its own truthful task and full loop; there is no analysis bypass.
+2. `check` is optional and diagnostic only: `dispatch` runs the same evaluation and publishes nothing when denied, so do not run `check` before every `dispatch`; use it for a durable explanation. Fix missing authoritative evidence through its owner; never turn unknown into verified merely to obtain an allowed result. Independently scoped preparation needs its own truthful task and full loop; there is no analysis bypass.
 3. Establish current worker reachability and use `dispatch` with its self-registered endpoint. The script verifies its project/directory registration but does not establish liveness or wake a session. If denied, record/report its reasons; no new execution message is published.
 4. Notify the verified thread only with the exact successful message ID/path. Do not repeat the task as a separate direct execution prompt. Registration, status, evidence consultation and gate decisions remain non-execution coordination and must not silently start or resume work.
 
