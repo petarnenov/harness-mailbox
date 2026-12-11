@@ -265,3 +265,38 @@ class TeamInstallTests(unittest.TestCase):
         self.assertEqual((self.home / "input").read_bytes(),
                          (WORKSPACE / "copilot-mailbox/install-windows-command.ps1").read_bytes())
         self.assertEqual(installed.read_bytes(), legacy)
+
+
+class TeamStopInstallTests(unittest.TestCase):
+    """prepare-team.sh ships the team stop command and links its skill for both hosts."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.mailbox = Path(temp.name).resolve() / "team mailbox"
+        self.mailbox.mkdir()
+        app = Path(__file__).resolve().parents[1]
+        result = subprocess.run(["sh", str(app / "scripts" / "prepare-team.sh"), str(self.mailbox)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_installs_the_stop_command_next_to_team_control(self):
+        installed = self.mailbox / "copilot-mailbox" / "team_stop.py"
+        self.assertTrue(installed.is_file())
+        self.assertEqual(installed.read_bytes(), (WORKSPACE / "copilot-mailbox" / "team_stop.py").read_bytes())
+
+    def test_links_the_stop_skill_for_claude_and_github_hosts(self):
+        for host in (".claude", ".github"):
+            with self.subTest(host):
+                link = self.mailbox / host / "skills" / "mailbox-team-stop"
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(os.readlink(link), "../../.agents/skills/mailbox-team-stop")
+                self.assertTrue((link / "SKILL.md").is_file())
+
+    def test_second_install_keeps_the_links_and_the_command(self):
+        app = Path(__file__).resolve().parents[1]
+        result = subprocess.run(["sh", str(app / "scripts" / "prepare-team.sh"), str(self.mailbox)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.mailbox / ".claude" / "skills" / "mailbox-team-stop").is_symlink())
+        self.assertTrue((self.mailbox / "copilot-mailbox" / "team_stop.py").is_file())

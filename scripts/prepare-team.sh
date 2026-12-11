@@ -43,7 +43,7 @@ fi
 
 # Only ship package files. The source checkout can also contain caches or local configuration.
 ensure_dir copilot-mailbox/extensions/mailbox
-for file in team install-team.sh copilot-mailbox/start copilot-mailbox/team copilot-mailbox/team_control.py \
+for file in team install-team.sh copilot-mailbox/start copilot-mailbox/team copilot-mailbox/team_control.py copilot-mailbox/team_stop.py \
     copilot-mailbox/codex_wake.py \
     copilot-mailbox/team_ui_data.py copilot-mailbox/install-windows-command.ps1 copilot-mailbox/plugin.json \
     copilot-mailbox/extensions/mailbox/*.mjs; do
@@ -105,7 +105,7 @@ for file in AGENTS.md CLAUDE.md templates/*.json .github/agents/*.agent.md \
 done
 for host in .claude .github; do
     ensure_dir "$host/skills"
-    for skill in mailbox-orchestrator mailbox-register-sessions mailbox-watcher; do
+    for skill in mailbox-orchestrator mailbox-register-sessions mailbox-watcher mailbox-team-stop; do
         link="$root/$host/skills/$skill"
         if ! present "$link"; then ln -s "../../.agents/skills/$skill" "$link"; fi
     done

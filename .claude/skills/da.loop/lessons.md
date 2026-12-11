@@ -100,7 +100,9 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-04 | `20261204T0825Z-untracked-cleanup.md` | LOW | da.loop@2026-12-03.1 | 0 | 0 | 0 | 0 | 0 | unavailable | ≈6m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-04 | `20261204T0851Z-sync-analysis.md` | LOW | da.loop@2026-12-03.1 | 0 | 0 | 0 | 0 | 0 | unavailable | ≈4m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-04 | `20261204T0855Z-ready-stage-next-work.md` | MEDIUM | da.loop@2026-12-03.1 | 5,maxparallel1 | 1 (test fix after review) | 0 | 0 | 0 | unavailable | ≈20m | 0 / 0 / 0 / 0 | 1 |
+| 2026-12-04 | `20261204-harness-parity.md` | HIGH | da.loop@2026-12-04.2 | 8,maxparallel unavailable | unavailable | 0 | 1 (review BLOCK, resolved) | 0 | unavailable | unavailable | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-04 | `20261204T1312Z-orchestrator-run-rules.md` | LOW | da.loop@2026-12-03.1 | 1,maxparallel1 | 2 (lesson rewrites K15, K17) | 0 | 0 | 0 | ≥85k | ≈25m | 3 / 3 / 0 / 0 | 0 |
+| 2026-12-11 | `20261211T0610Z-team-safe-stop.md` | HIGH | da.loop@2026-12-03.1 | 8,maxparallel1 | 2 (writer V1, R1/R2) | 0 | 2 (spec r1, final r1/r2 on C1a; resolved) | 0 | ≥930k | ≈50m | 0 / 0 / 0 / 0 | 2 |
 
 ## Lessons
 
