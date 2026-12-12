@@ -1,18 +1,23 @@
 """Read-only projection of the factory animation: lanes, boxes and ordered events.
 
 Standard library only: no mailbox write, network or credential access. Lanes come from worker
-session records, events from delivery history (or, without a history, the delivery stage) and decision records; nothing is inferred beyond
+session records, events from delivery history (or, without a history, the dispatch time, gate decisions, merge time and delivery stage) and decision records; nothing is inferred beyond
 what those records state.
 """
 from collections import Counter
 from datetime import timezone
 
-from context_graph import MESSAGE_BOXES, aware_time, commit_sha, first_text, identifier, nonempty_text, read_records, relative, text
-from delivery_process import CLOSED_TASK_STATUSES
+from context_graph import MESSAGE_BOXES, aware_time, first_text, identifier, nonempty_text, read_records, relative, text
+from delivery_process import TERMINAL_TASK_STATUSES
 
 STATIONS = ('investigating', 'implementation', 'review', 'verification')
 STATUS_VALUES = ('working', 'idle', 'waiting', 'blocked')
-REFUSAL_VERDICTS = ('changes_requested', 'returned', 'rejected', 'blocked', 'evidence_accepted_criteria_failed')
+REFUSAL_VERDICT = 'changes_requested'
+GATE_REFUSAL_VERDICT = 'blocked'
+STAGE_RANK = {**{station: rank for rank, station in enumerate(STATIONS)}, 'complete': len(STATIONS)}
+LEGACY_STAGES = {'dispatched': 'investigating', 'verified': 'complete', 'integration_verified': 'complete', 'completed': 'complete'}
+MERGE_KINDS = ('pr_merge', 'merge')
+POST_MERGE_KINDS = ('post_merge', 'postmerge', 'post_merge_verification', 'post_merge_acceptance', 'completion_accepted')
 UNRESPONSIVE_DETECTOR = 'worker_unresponsive'
 WORKER_INCIDENT_DETECTORS = (UNRESPONSIVE_DETECTOR, 'worker_blocked')
 HISTORY_SOURCE, DECISION_SOURCE = 0, 1
@@ -44,15 +49,15 @@ def lanes_from_sessions(session_records):
             continue
         lanes[session_id] = {
             'session_id': session_id, 'project': project, 'session_name': text(record.get('session_name')),
-            'registered_status': text(record.get('status')), 'last_seen_at': text(record.get('last_seen_at')), 'last_status': None}
+            'agent_id': text(record.get('agent_id')) or '', 'registered_status': text(record.get('status')), 'last_seen_at': text(record.get('last_seen_at')), 'last_status': None}
     return sorted(lanes.values(), key=lambda lane: (lane['project'], lane['session_id']))
 
 
 def with_open_incidents(lanes, open_incidents):
-    """Each lane lists the open worker incidents whose subject is its project/session_id."""
+    """Each lane lists the open worker incidents whose subject is its project/session_id or project/agent_id."""
     def lane_incidents(lane):
-        subject = f"{lane['project']}/{lane['session_id']}"
-        return [incident for incident in open_incidents if incident['detector'] in WORKER_INCIDENT_DETECTORS and incident['subject'] == subject]
+        subjects = {f"{lane['project']}/{identity}" for identity in (lane['session_id'], lane['agent_id']) if identity}
+        return [incident for incident in open_incidents if incident['detector'] in WORKER_INCIDENT_DETECTORS and incident['subject'] in subjects]
     def with_incidents(lane):
         incidents = lane_incidents(lane)
         return {**lane, 'incidents': [incident['id'] for incident in incidents],
@@ -86,11 +91,23 @@ def with_last_statuses(lanes, newest):
     return [{**lane, 'last_status': last_status(newest.get(lane['session_id']))} for lane in lanes]
 
 
+def decision_kind(record):
+    return (first_text(record, 'decision_type', 'type') or '').lower()
+
+
+def decision_verdict(record):
+    return (first_text(record, 'verdict', 'decision', 'result') or '').lower()
+
+
+def decision_moment(record):
+    return utc_moment(record.get('decided_at')) or utc_moment(record.get('created_at'))
+
+
 def latest_decisions(records, after):
     """Keep all decisions tied for latest so contradictory evidence remains visible to the caller."""
     latest, latest_at = [], after
     for record in records:
-        at = utc_moment(record.get('created_at'))
+        at = decision_moment(record)
         if at is None:
             return [], after
         if at <= after:
@@ -102,35 +119,34 @@ def latest_decisions(records, after):
     return latest, latest_at
 
 
+def newest_blocked_report(newest_report):
+    """(moment, report) of the lane's newest report when it is a single, unambiguous blocked one, else None."""
+    if newest_report is None:
+        return None
+    moment, report, ambiguous = newest_report
+    return None if ambiguous or report.get('status') != 'blocked' else (moment, report)
+
+
+def reported_blocked(task, newest_report):
+    """The lane's newest report is blocked and names this task, or names no task at all."""
+    blocked = newest_blocked_report(newest_report)
+    if blocked is None:
+        return False
+    named = nonempty_text(blocked[1].get('task_id'))
+    return named is None or named == task['id']
+
+
 def block_resolved(task, newest_report, decisions):
-    """Correlate a blocked report to its refresh decision and approval of the refreshed revisions."""
-    if newest_report is None or task.get('status') == 'blocked' or not nonempty_text(task.get('project')):
+    """The task is no longer blocked and every latest answer to its blocked report, by request_id, is accepted."""
+    blocked = newest_blocked_report(newest_report)
+    if blocked is None or task.get('status') == 'blocked':
         return False
-    reported_at, report, ambiguous = newest_report
+    reported_at, report = blocked
     report_id = identifier(report.get('id'))
-    if ambiguous or report.get('status') != 'blocked' or report.get('task_id') != task['id'] or not report_id:
+    if report.get('task_id') != task['id'] or not report_id:
         return False
-
-    scoped = [record for _, record in decisions
-              if record.get('task_id') == task['id'] and record.get('project') == task['project']
-              and record.get('worker_session_id') == task['owner_session_id']]
-    refreshes, refreshed_at = latest_decisions((
-        record for record in scoped
-        if record.get('type') == 'blocker_decision' and record.get('request_id') == report_id
-    ), reported_at)
-    revisions = {(text(record.get('decision')), commit_sha(record.get('current_target_sha')), commit_sha(record.get('head_sha')))
-                 for record in refreshes}
-    if len(revisions) != 1:
-        return False
-    decision, target, head = revisions.pop()
-    if decision != 'refresh_required' or not target or not head:
-        return False
-
-    approvals, _ = latest_decisions((
-        record for record in scoped
-        if record.get('type') == 'g1_decision' and record.get('target_sha') == target and record.get('head_sha') == head
-    ), refreshed_at)
-    return bool(approvals) and all(record.get('decision') == 'accepted' for record in approvals)
+    answers, _ = latest_decisions((record for _, record in decisions if record.get('request_id') == report_id), reported_at)
+    return bool(answers) and all(decision_verdict(record) == 'accepted' for record in answers)
 
 
 def history_entries(source, record, warnings):
@@ -181,13 +197,20 @@ def stage_events(task_id, entries):
     return events, standing, exit_moment
 
 
+def gate_prefix(kind):
+    """'g1' or 'g2' for a gate decision kind (intake_and_g1 is a G1 decision), else None."""
+    if kind.startswith('g1') or kind == 'intake_and_g1':
+        return 'g1'
+    return 'g2' if kind.startswith('g2') else None
+
+
 def refusal_gate(record):
-    decision_type = first_text(record, 'decision_type', 'type') or ''
-    return decision_type[:2] if decision_type[:2] in ('g1', 'g2') else 'report'
+    return gate_prefix(decision_kind(record)) or 'report'
 
 
 def is_refusal(record):
-    return first_text(record, 'verdict', 'result', 'decision') in REFUSAL_VERDICTS
+    verdict = decision_verdict(record)
+    return verdict == REFUSAL_VERDICT or (verdict == GATE_REFUSAL_VERDICT and gate_prefix(decision_kind(record)) is not None)
 
 
 def station_at(standing, moment):
@@ -200,7 +223,7 @@ def refusal_events(task_id, decisions, standing, exit_moment, warnings):
     for source, record in decisions:
         if not is_refusal(record):
             continue
-        moment = utc_moment(record.get('decided_at'))
+        moment = decision_moment(record)
         if moment is None:
             warnings.append(f'{source}: {MALFORMED_EVENT}')
         elif standing and standing[0][0] <= moment and (exit_moment is None or moment < exit_moment):
@@ -211,27 +234,62 @@ def refusal_events(task_id, decisions, standing, exit_moment, warnings):
     return events
 
 
-def stage_only_events(task_id, source, record, warnings):
-    """The single enter event of a delivery record without a history, from its delivery_stage station.
+def decision_stage(record):
+    """The station (or complete) a gate decision evidences, from SKILL.md 'Assign and coordinate'; None when it evidences none."""
+    kind, verdict = decision_kind(record), decision_verdict(record)
+    if gate_prefix(kind) == 'g1':
+        return 'implementation' if verdict == 'accepted' else None
+    if gate_prefix(kind) == 'g2':
+        return 'review'
+    if kind in MERGE_KINDS and verdict == 'merged':
+        return 'verification'
+    return 'complete' if kind in POST_MERGE_KINDS and verdict == 'accepted' else None
 
-    Returns (events, standing, exit_moment) like stage_events; a non-station stage leaves no events and no warning,
-    a station stage without a valid updated_at or created_at leaves one warning.
-    """
-    stage = record.get('delivery_stage')
-    if stage not in STATIONS:
-        return [], [], None
-    moment = utc_moment(record.get('updated_at')) or utc_moment(record.get('created_at'))
-    if moment is None:
+
+def anchor_moment(record):
+    return utc_moment(record.get('updated_at')) or utc_moment(record.get('created_at'))
+
+
+def latest_moment(pairs):
+    """The latest moment among (stage, moment) pairs that name a stage and a valid moment, else None."""
+    moments = [moment for stage, moment in pairs if stage and moment is not None]
+    return max(moments, default=None)
+
+
+def derived_stage_moments(source, record, decisions, stage, warnings):
+    """(stage, moment) pairs the records of a delivery without history evidence, unordered; moments may be None.
+
+    The delivery_stage anchor is timed updated_at, else created_at, else the latest other derived moment; it warns only when none exists.
+    Unreadable dispatched_at/merged_at warn once for the delivery; a stage-bearing decision without a readable time warns
+    once for itself unless it is a refusal (refusal_events warns for those)."""
+    pairs = [('investigating', utc_moment(record.get('dispatched_at'))), ('verification', utc_moment(record.get('merged_at')))]
+    unreadable_delivery_time = any(record.get(field) is not None and moment is None
+                                   for field, (_stage, moment) in zip(('dispatched_at', 'merged_at'), pairs))
+    pairs += [(decision_stage(found), decision_moment(found)) for _, found in decisions]
+    warnings += [f'{decision_source}: {MALFORMED_EVENT}' for decision_source, found in decisions
+                 if decision_stage(found) and decision_moment(found) is None and not is_refusal(found)]
+    anchor = anchor_moment(record) or latest_moment(pairs)
+    if unreadable_delivery_time or anchor is None:
         warnings.append(f'{source}: {MALFORMED_EVENT}')
-        return [], [], None
-    return [((moment, task_id, HISTORY_SOURCE, 0), stage_event(task_id, moment, 'enter', stage))], [(moment, stage)], None
+    return pairs + [(stage, anchor)]
+
+
+def derived_entries(source, record, decisions, warnings):
+    """Time-ordered (rank, moment, {'stage': stage}) entries of a delivery without history; none for a stage off the floor."""
+    stage = record.get('delivery_stage')
+    stage = LEGACY_STAGES.get(stage, stage) if isinstance(stage, str) else None
+    if stage not in STAGE_RANK:
+        return []
+    pairs = derived_stage_moments(source, record, decisions, stage, warnings)
+    entries = [(STAGE_RANK[found], moment, {'stage': found}) for found, moment in pairs if found and moment is not None]
+    return sorted(entries, key=lambda entry: (entry[1], entry[0]))
 
 
 def task_events(task_id, delivery, decisions, warnings):
     """The keyed events of one task from its delivery record (source, record) and decision records."""
     source, record = delivery
     if record.get('history') is None:
-        stage_part, standing, exit_moment = stage_only_events(task_id, source, record, warnings)
+        stage_part, standing, exit_moment = stage_events(task_id, derived_entries(source, record, decisions, warnings))
     else:
         stage_part, standing, exit_moment = stage_events(task_id, history_entries(source, record, warnings))
     return stage_part + refusal_events(task_id, decisions, standing, exit_moment, warnings)
@@ -256,6 +314,8 @@ def box_of(task, newest_report, decisions):
     box = {'task_id': task['id'], 'title': title if isinstance(title, str) else task['id'], 'project': task.get('project'),
            'session_id': task['owner_session_id'], 'stage': task.get('delivery_stage'),
            'issue_keys': sorted(task.get('declared_issue_keys') or [])}
+    if reported_blocked(task, newest_report):
+        box['reported_blocked'] = True
     if block_resolved(task, newest_report, decisions):
         box['block_resolved'] = True
     return box
@@ -280,7 +340,7 @@ def is_exit(event):
 
 def closed_without_exit(task, keyed):
     """A closed task record whose events never reached complete stands nowhere on the floor."""
-    return task.get('status') in CLOSED_TASK_STATUSES and not any(is_exit(event) for _key, event in keyed)
+    return task.get('status') in TERMINAL_TASK_STATUSES and not any(is_exit(event) for _key, event in keyed)
 
 
 def build_factory(dashboard, root, read_json, mode, open_incidents=()):

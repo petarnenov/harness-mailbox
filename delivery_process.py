@@ -6,6 +6,7 @@ import json
 STAGES = {'uninvestigated', 'investigating', 'ready', 'implementation', 'review', 'verification', 'complete', 'deferred', 'unknown'}
 TRACE_STEPS = ('written', 'reviewed', 'integrated', 'tested_integrated')
 CLOSED_TASK_STATUSES = ('done', 'cancelled')
+TERMINAL_TASK_STATUSES = frozenset({'done', 'completed', 'cancelled', 'canceled', 'stopped', 'closed', 'retired', 'verified_done'})
 
 
 class _Text(HTMLParser):

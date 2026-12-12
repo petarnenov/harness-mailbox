@@ -28,7 +28,28 @@ namespace Factory.Tests.Choreography
         {
             FactoryLane lane = TestData.Lane("s1", status);
 
-            Assert.AreEqual(expected, StatusLoops.Select(lane, TestData.Box("t1", "s1"), false));
+            Assert.AreEqual(expected, StatusLoops.Select(lane, TestData.Box("t1", "s1", false, true), false));
+        }
+
+        [Test]
+        public void ABlockedLaneShowsThePadlockOnlyOnTheBoxTheReportNames()
+        {
+            FactoryLane blocked = TestData.Lane("s1", "blocked");
+
+            Assert.AreEqual(LoopKind.Blocked, StatusLoops.Select(blocked, TestData.Box("t1", "s1", false, true), false));
+            Assert.AreEqual(LoopKind.None, StatusLoops.Select(blocked, TestData.Box("t2", "s1", false, false), false));
+        }
+
+        [TestCase("working", LoopKind.Work)]
+        [TestCase("waiting", LoopKind.Waiting)]
+        [TestCase("idle", LoopKind.None)]
+        [TestCase(null, LoopKind.None)]
+        public void TheReportedBlockedMarkOnlyDecidesThePadlock(string status, LoopKind expected)
+        {
+            FactoryLane lane = TestData.Lane("s1", status);
+
+            Assert.AreEqual(expected, StatusLoops.Select(lane, TestData.Box("t1", "s1", false, false), false));
+            Assert.AreEqual(expected, StatusLoops.Select(lane, TestData.Box("t1", "s1", false, true), false));
         }
 
         [Test]
@@ -38,8 +59,9 @@ namespace Factory.Tests.Choreography
             Assert.AreEqual(LoopKind.None, StatusLoops.Select("blocked", true));
 
             FactoryLane blocked = TestData.Lane("s1", "blocked");
-            Assert.AreEqual(LoopKind.Blocked, StatusLoops.Select(blocked, TestData.Box("t1", "s1", false), false));
-            Assert.AreEqual(LoopKind.None, StatusLoops.Select(blocked, TestData.Box("t1", "s1", true), false));
+            Assert.AreEqual(LoopKind.Blocked, StatusLoops.Select(blocked, TestData.Box("t1", "s1", false, true), false));
+            Assert.AreEqual(LoopKind.None, StatusLoops.Select(blocked, TestData.Box("t1", "s1", true, true), false));
+            Assert.AreEqual(LoopKind.None, StatusLoops.Select(blocked, TestData.Box("t1", "s1", true, false), false));
         }
 
         [Test]
@@ -57,6 +79,7 @@ namespace Factory.Tests.Choreography
             Assert.AreEqual(LoopKind.Work, StatusLoops.Select(TestData.Lane("s1", "blocked"), resolved, true));
             Assert.AreEqual(LoopKind.Work, StatusLoops.Select(TestData.Lane("s1", "idle"), TestData.Box("t1", "s1"), true));
             Assert.AreEqual(LoopKind.Work, StatusLoops.Select(TestData.Lane("s1"), TestData.Box("t1", "s1"), true));
+            Assert.AreEqual(LoopKind.Work, StatusLoops.Select(TestData.Lane("s1", "blocked"), TestData.Box("t1", "s1", false, false), true));
         }
 
         [TestCase(0, WorkGlyph.Magnifier)]

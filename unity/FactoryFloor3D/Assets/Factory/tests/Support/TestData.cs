@@ -91,9 +91,9 @@ namespace Factory.Tests
             return Plan(SamplePayload());
         }
 
-        public static FactoryBox Box(string taskId, string laneId, bool blockResolved = false)
+        public static FactoryBox Box(string taskId, string laneId, bool blockResolved = false, bool reportedBlocked = false)
         {
-            return new FactoryBox(taskId, "Title " + taskId, "alpha", laneId, string.Empty, blockResolved);
+            return new FactoryBox(taskId, "Title " + taskId, "alpha", laneId, string.Empty, blockResolved, null, reportedBlocked);
         }
 
         public static FactoryLane Lane(string id, string status = null, bool incident = false, bool unresponsive = false)

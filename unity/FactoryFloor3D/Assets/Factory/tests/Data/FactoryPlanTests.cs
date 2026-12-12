@@ -129,6 +129,46 @@ namespace Factory.Tests.Data
             Assert.AreEqual(expected, plan.Boxes[0].BlockResolved);
         }
 
+        [TestCase("true", true)]
+        [TestCase("false", false)]
+        [TestCase("'true'", false)]
+        [TestCase("1", false)]
+        [TestCase("null", false)]
+        public void ReportedBlockedIsOnlyTrueForABooleanTrue(string value, bool expected)
+        {
+            string box = TestData.BoxJson("t1", "s1", "'reported_blocked':" + value);
+
+            FactoryPlan plan = TestData.Plan(TestData.PayloadJson(TestData.LaneJson("s1"), box, string.Empty));
+
+            Assert.AreEqual(expected, plan.Boxes[0].ReportedBlocked);
+        }
+
+        [Test]
+        public void ABoxWithoutReportedBlockedIsNotMarkedAndTheTwoFlagsAreIndependent()
+        {
+            string unmarked = TestData.BoxJson("t1", "s1");
+            string both = TestData.BoxJson("t2", "s1", "'reported_blocked':true,'block_resolved':true");
+            string resolvedOnly = TestData.BoxJson("t3", "s1", "'block_resolved':true");
+
+            FactoryPlan plan = TestData.Plan(TestData.PayloadJson(TestData.LaneJson("s1"), unmarked + "," + both + "," + resolvedOnly, string.Empty));
+
+            Assert.IsFalse(plan.Boxes[0].ReportedBlocked);
+            Assert.IsTrue(plan.Boxes[1].ReportedBlocked);
+            Assert.IsTrue(plan.Boxes[1].BlockResolved);
+            Assert.IsFalse(plan.Boxes[2].ReportedBlocked);
+            Assert.IsTrue(plan.Boxes[2].BlockResolved);
+        }
+
+        [Test]
+        public void TheSevenArgumentBoxConstructorLeavesTheBoxUnmarkedAndTheEightArgumentOneMarksIt()
+        {
+            var plain = new FactoryBox("t1", "Title", "alpha", "s1", string.Empty, false, null);
+            var marked = new FactoryBox("t1", "Title", "alpha", "s1", string.Empty, false, null, true);
+
+            Assert.IsFalse(plain.ReportedBlocked);
+            Assert.IsTrue(marked.ReportedBlocked);
+        }
+
         [Test]
         public void BoxWithoutStageGetsAnEmptyStageAndOneWithoutTitleIsDropped()
         {

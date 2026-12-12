@@ -64,11 +64,11 @@ def put_tasks(root):
     put_task(root, 'proj-beta', STATION_TASKS['verification'], BETA,
              [('investigating', 3), ('implementation', 7), ('review', 11), ('verification', 15)])
     put_task(root, 'proj-alpha', REFUSED_G1, ALPHA, [('investigating', 4)],
-             {'g1': {'decision_type': 'g1', 'verdict': 'rejected', 'decided_at': stamp(8)}})
+             {'g1': {'decision_type': 'g1', 'verdict': 'blocked', 'decided_at': stamp(8)}})
     put_task(root, 'proj-beta', REFUSED_G2, BETA, [('investigating', 4), ('implementation', 8), ('review', 12)],
              {'g2': {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(14)}})
     put_task(root, 'proj-alpha', RETURNED, ALPHA, [('investigating', 5), ('implementation', 9)],
-             {'report-review': {'decision_type': 'report_review', 'verdict': 'returned', 'decided_at': stamp(13)}})
+             {'report-review': {'decision_type': 'report_review', 'verdict': 'changes_requested', 'decided_at': stamp(13)}})
     put_task(root, 'proj-beta', COMPLETE, BETA,
              [('investigating', 6), ('implementation', 10), ('review', 14), ('verification', 18), ('complete', 22)])
     put_task(root, 'proj-alpha', GHOST, GHOST_SESSION, [('investigating', 7)])

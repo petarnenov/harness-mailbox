@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import delivery_process
 import server
 from factory_floor import build_factory, with_open_incidents
 
@@ -58,7 +59,7 @@ class LaneTests(FactoryCase):
         lanes = self.payload()['lanes']
         self.assertEqual([(ALPHA, 'proj-alpha'), (BETA, 'proj-beta')], [(lane['session_id'], lane['project']) for lane in lanes])
         self.assertEqual({'session_id': ALPHA, 'project': 'proj-alpha', 'session_name': 'alpha-worker', 'registered_status': 'active',
-                          'last_seen_at': stamp(200), 'last_status': None, 'incidents': [], 'unresponsive': False}, lanes[0])
+                          'last_seen_at': stamp(200), 'last_status': None, 'incidents': [], 'unresponsive': False, 'agent_id': ''}, lanes[0])
 
     def test_orchestrator_records_and_records_without_session_id_or_project_give_no_lane(self):
         records = {'no-id': {'role': 'worker', 'project': 'proj-alpha'},
@@ -89,7 +90,7 @@ class LaneTests(FactoryCase):
         self.put('sessions/odd.json', {'session_id': 'sess-odd', 'project': 'proj-alpha', 'role': 'worker', 'session_name': 5,
                                        'status': ['active'], 'last_seen_at': 1.5})
         self.assertEqual({'session_id': 'sess-odd', 'project': 'proj-alpha', 'session_name': None, 'registered_status': None,
-                          'last_seen_at': None, 'last_status': None, 'incidents': [], 'unresponsive': False}, self.lane('sess-odd'))
+                          'last_seen_at': None, 'last_status': None, 'incidents': [], 'unresponsive': False, 'agent_id': ''}, self.lane('sess-odd'))
 
     def test_stations_are_the_four_delivery_stages_in_order(self):
         self.assertEqual(['investigating', 'implementation', 'review', 'verification'], self.payload()['stations'])
@@ -180,11 +181,31 @@ class LaneIncidentTests(FactoryCase):
         self.assertEqual({ALPHA: [], BETA: []}, self.lane_incidents(incidents))
 
     def test_with_open_incidents_keeps_the_lane_fields_and_does_not_change_its_input(self):
-        lanes = [{'session_id': 's', 'project': 'p', 'last_status': None}]
+        lanes = [{'session_id': 's', 'project': 'p', 'agent_id': '', 'last_status': None}]
         result = with_open_incidents(lanes, [open_incident('i-1', 'worker_unresponsive', 'p/s')])
-        self.assertEqual([{'session_id': 's', 'project': 'p', 'last_status': None, 'incidents': ['i-1'],
+        self.assertEqual([{'session_id': 's', 'project': 'p', 'agent_id': '', 'last_status': None, 'incidents': ['i-1'],
                           'unresponsive': True}], result)
-        self.assertEqual([{'session_id': 's', 'project': 'p', 'last_status': None}], lanes)
+        self.assertEqual([{'session_id': 's', 'project': 'p', 'agent_id': '', 'last_status': None}], lanes)
+
+    def test_an_incident_subject_with_the_agent_id_of_the_session_record_matches_its_lane(self):
+        self.put('sessions/alpha-worker.json', {'session_id': ALPHA, 'project': 'proj-alpha', 'role': 'worker', 'agent_id': 'agent-alpha'})
+        self.assertEqual('agent-alpha', self.lane(ALPHA)['agent_id'])
+        incidents = [open_incident('by-agent', 'worker_blocked', 'proj-alpha/agent-alpha'),
+                     open_incident('by-session', 'worker_unresponsive', self.ALPHA_SUBJECT),
+                     open_incident('other-project', 'worker_blocked', 'proj-beta/agent-alpha'),
+                     open_incident('near-miss', 'worker_blocked', 'proj-alpha/agent-alpha '),
+                     open_incident('other-detector', 'task_orphaned', 'proj-alpha/agent-alpha')]
+        self.assertEqual({ALPHA: ['by-agent', 'by-session'], BETA: []}, self.lane_incidents(incidents))
+        self.assertEqual({ALPHA: True, BETA: False}, self.lane_flags(incidents))
+
+    def test_an_agent_unresponsive_incident_marks_the_lane_of_that_agent_id(self):
+        self.put('sessions/alpha-worker.json', {'session_id': ALPHA, 'project': 'proj-alpha', 'role': 'worker', 'agent_id': 'agent-alpha'})
+        self.assertEqual({ALPHA: True, BETA: False}, self.lane_flags([open_incident('i-1', 'worker_unresponsive', 'proj-alpha/agent-alpha')]))
+
+    def test_lanes_without_a_text_agent_id_carry_an_empty_one_and_match_no_empty_subject(self):
+        self.put('sessions/alpha-worker.json', {'session_id': ALPHA, 'project': 'proj-alpha', 'role': 'worker', 'agent_id': 7})
+        self.assertEqual(['', ''], [lane['agent_id'] for lane in self.payload()['lanes']])
+        self.assertEqual({ALPHA: [], BETA: []}, self.lane_incidents([open_incident('i-1', 'worker_blocked', 'proj-alpha/')]))
 
     def lane_flags(self, open_incidents):
         return {lane['session_id']: lane['unresponsive'] for lane in self.payload_with(open_incidents)['lanes']}
@@ -254,6 +275,12 @@ class ClosedTaskTests(FactoryCase):
                 self.task('T-1', self.AT_STATION, status=status)
                 self.assertEqual(['T-1'], self.box_ids())
                 self.assertEqual([('enter', 'investigating'), ('move', 'implementation')], self.steps_of('T-1'))
+
+    def test_a_stopped_or_verified_done_task_without_a_complete_entry_has_no_box_and_no_events(self):
+        for status in ('stopped', 'verified_done', 'completed', 'canceled', 'closed', 'retired'):
+            with self.subTest(status):
+                self.task('T-1', self.AT_STATION, status=status)
+                self.assertEqual(([], []), (self.box_ids(), self.events_of('T-1')))
 
     def test_the_cancelled_fixture_task_has_no_box_and_leaves_the_other_boxes_in_place(self):
         self.full_mailbox()
@@ -325,7 +352,7 @@ class EventTests(FactoryCase):
         self.task('T-C', [('investigating', 0)])
         self.task('T-D', [('investigating', 1), ('implementation', 1)])
         self.task('T-E', [('investigating', 2), ('implementation', 6)],
-                  {'b-late': {'verdict': 'rejected', 'decided_at': stamp(6)}, 'a-late': {'verdict': 'returned', 'decided_at': stamp(6)}})
+                  {'b-late': {'verdict': 'changes_requested', 'decided_at': stamp(6)}, 'a-late': {'verdict': 'changes_requested', 'decided_at': stamp(6)}})
         order = [(event['task_id'], event['kind'], event['id'].rsplit('/', 1)[-1]) for event in self.payload()['events']]
         self.assertEqual([('T-C', 'enter', 'investigating'), ('T-A', 'enter', 'investigating'), ('T-B', 'enter', 'investigating'),
                           ('T-D', 'enter', 'investigating'), ('T-D', 'move', 'implementation'), ('T-E', 'enter', 'investigating'),
@@ -346,16 +373,47 @@ class RefusalTests(FactoryCase):
 
     def test_refusal_verdicts_on_g1_g2_and_other_types_give_refuse_events_with_their_gate(self):
         self.task('T-R', [('investigating', 10), ('implementation', 20), ('review', 30), ('verification', 40)], {
-            'g1-rejected': {'decision_type': 'g1', 'verdict': 'rejected', 'decided_at': stamp(11)},
+            'g1-changes': {'decision_type': 'g1', 'verdict': 'changes_requested', 'decided_at': stamp(11)},
             'g1-review-blocked': {'decision_type': 'g1_review', 'verdict': 'blocked', 'decided_at': stamp(12)},
+            'intake-blocked': {'decision_type': 'intake_and_g1', 'verdict': 'blocked', 'decided_at': stamp(13)},
             'g2-changes': {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(21)},
-            'g2-final-failed': {'type': 'g2_final', 'result': 'evidence_accepted_criteria_failed', 'decided_at': stamp(31)},
-            'report-returned': {'decision_type': 'report_review', 'verdict': 'returned', 'decided_at': stamp(41)},
-            'untyped': {'decision': 'rejected', 'decided_at': stamp(42)}})
-        self.assertEqual({'T-R/refuse/g1-rejected': ('investigating', 'g1'), 'T-R/refuse/g1-review-blocked': ('investigating', 'g1'),
-                          'T-R/refuse/g2-changes': ('implementation', 'g2'), 'T-R/refuse/g2-final-failed': ('review', 'g2'),
-                          'T-R/refuse/report-returned': ('verification', 'report'), 'T-R/refuse/untyped': ('verification', 'report')},
+            'g2-final-blocked': {'type': 'g2_final', 'result': 'blocked', 'decided_at': stamp(31)},
+            'report-changes': {'decision_type': 'report_review', 'verdict': 'changes_requested', 'decided_at': stamp(41)},
+            'untyped': {'decision': 'changes_requested', 'decided_at': stamp(42)}})
+        self.assertEqual({'T-R/refuse/g1-changes': ('investigating', 'g1'), 'T-R/refuse/g1-review-blocked': ('investigating', 'g1'),
+                          'T-R/refuse/intake-blocked': ('investigating', 'g1'),
+                          'T-R/refuse/g2-changes': ('implementation', 'g2'), 'T-R/refuse/g2-final-blocked': ('review', 'g2'),
+                          'T-R/refuse/report-changes': ('verification', 'report'), 'T-R/refuse/untyped': ('verification', 'report')},
                          self.refusals('T-R'))
+
+    def test_verdict_and_decision_kind_are_read_case_insensitively(self):
+        self.task('T-R', [('investigating', 10), ('implementation', 20)], {
+            'g2-upper': {'decision_type': 'G2', 'verdict': 'CHANGES_REQUESTED', 'decided_at': stamp(21)},
+            'g1-blocked-upper': {'type': 'G1_Review', 'result': 'Blocked', 'decided_at': stamp(22)},
+            'intake-upper': {'decision_type': 'INTAKE_AND_G1', 'decision': 'BLOCKED', 'decided_at': stamp(23)},
+            'report-upper': {'decision_type': 'Post_Merge', 'verdict': 'Changes_Requested', 'decided_at': stamp(24)}})
+        self.assertEqual({'T-R/refuse/g2-upper': ('implementation', 'g2'), 'T-R/refuse/g1-blocked-upper': ('implementation', 'g1'),
+                          'T-R/refuse/intake-upper': ('implementation', 'g1'), 'T-R/refuse/report-upper': ('implementation', 'report')},
+                         self.refusals('T-R'))
+
+    def test_blocked_is_a_refusal_only_on_a_g1_or_g2_decision(self):
+        self.task('T-R', [('investigating', 10)], {
+            'untyped': {'verdict': 'blocked', 'decided_at': stamp(11)},
+            'escalation': {'decision_type': 'escalation', 'verdict': 'blocked', 'decided_at': stamp(12)},
+            'report-review': {'decision_type': 'report_review', 'verdict': 'blocked', 'decided_at': stamp(13)},
+            'near-miss-kind': {'decision_type': 'xg1', 'verdict': 'blocked', 'decided_at': stamp(14)},
+            'g1': {'decision_type': 'g1', 'verdict': 'blocked', 'decided_at': stamp(15)},
+            'g2': {'decision_type': 'g2', 'verdict': 'blocked', 'decided_at': stamp(16)}})
+        self.assertEqual({'T-R/refuse/g1': ('investigating', 'g1'), 'T-R/refuse/g2': ('investigating', 'g2')}, self.refusals('T-R'))
+
+    def test_stale_verdicts_are_not_refusals_on_a_record_with_history_and_on_one_without(self):
+        stale = ('returned', 'rejected', 'evidence_accepted_criteria_failed', 'REJECTED', 'amend', 'AMEND')
+        decisions = {f'stale-{index}': {'decision_type': kind, 'verdict': verdict, 'decided_at': stamp(11)}
+                     for index, verdict in enumerate(stale) for kind in ('g1', 'g2', 'report_review')}
+        self.task('T-R', [('investigating', 10)], decisions)
+        self.assertEqual({}, self.refusals('T-R'))
+        self.put('deliveries/T-R.json', {'delivery_stage': 'investigating', 'updated_at': stamp(10)})
+        self.assertEqual({}, self.refusals('T-R'))
 
     def test_the_fixture_refusals_name_their_gate_and_station(self):
         self.full_mailbox()
@@ -363,16 +421,18 @@ class RefusalTests(FactoryCase):
         self.assertEqual({'T-REFUSED-G2/refuse/g2': ('review', 'g2')}, self.refusals(fixture.REFUSED_G2))
         self.assertEqual({'T-RETURNED/refuse/report-review': ('implementation', 'report')}, self.refusals(fixture.RETURNED))
 
-    def test_verdict_is_read_before_result_and_decision_and_the_type_field_before_type(self):
+    def test_verdict_is_read_before_decision_and_result_and_the_type_field_before_type(self):
         self.task('T-R', [('investigating', 10)], {
-            'verdict-wins': {'decision_type': 'g2', 'verdict': 'approved', 'result': 'rejected', 'decision': 'rejected', 'decided_at': stamp(11)},
-            'result-before-decision': {'result': 'approved', 'decision': 'rejected', 'decided_at': stamp(12)},
-            'decision-type-wins': {'decision_type': 'g1', 'type': 'g2', 'verdict': 'rejected', 'decided_at': stamp(13)}})
-        self.assertEqual({'T-R/refuse/decision-type-wins': ('investigating', 'g1')}, self.refusals('T-R'))
+            'verdict-wins': {'decision_type': 'g2', 'verdict': 'approved', 'result': 'changes_requested', 'decision': 'changes_requested', 'decided_at': stamp(11)},
+            'decision-before-result': {'decision': 'approved', 'result': 'changes_requested', 'decided_at': stamp(12)},
+            'decision-refuses': {'decision': 'changes_requested', 'result': 'approved', 'decided_at': stamp(14)},
+            'decision-type-wins': {'decision_type': 'g1', 'type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(13)}})
+        self.assertEqual({'T-R/refuse/decision-type-wins': ('investigating', 'g1'), 'T-R/refuse/decision-refuses': ('investigating', 'report')},
+                         self.refusals('T-R'))
 
     def test_accepted_merged_and_free_text_verdicts_are_not_refusals(self):
         self.task('T-R', [('investigating', 10)])
-        verdicts = ('approved', 'accepted', 'merged', 'requested', 'REJECTED', 'rejected ', 'changes requested', 'please send it back', 5, None)
+        verdicts = ('approved', 'accepted', 'merged', 'requested', 'REJECTED', 'rejected ', 'changes requested', 'changes_requested ', 'please send it back', 5, None)
         for index, verdict in enumerate(verdicts):
             with self.subTest(verdict=verdict):
                 path = self.put(f'decisions/T-R/case-{index}.json', {'decision_type': 'g2', 'verdict': verdict, 'decided_at': 'not a time'})
@@ -392,24 +452,24 @@ class RefusalTests(FactoryCase):
         decided = {'before-enter': stamp(9), 'at-enter': stamp(10), 'inside': stamp(15), 'last-second': '2026-11-20T09:29:59Z',
                    'at-exit': stamp(30), 'after-exit': stamp(31)}
         self.task('T-R', [('investigating', 10), ('implementation', 20), ('complete', 30)],
-                  {name: {'verdict': 'rejected', 'decided_at': moment} for name, moment in decided.items()})
+                  {name: {'verdict': 'changes_requested', 'decided_at': moment} for name, moment in decided.items()})
         self.assertEqual({'T-R/refuse/at-enter': ('investigating', 'report'), 'T-R/refuse/inside': ('investigating', 'report'),
                           'T-R/refuse/last-second': ('implementation', 'report')}, self.refusals('T-R'))
 
     def test_a_refusal_after_the_latest_entry_of_a_task_still_in_flight_is_kept(self):
-        self.task('T-R', [('investigating', 10)], {'late': {'verdict': 'rejected', 'decided_at': stamp(300)}})
+        self.task('T-R', [('investigating', 10)], {'late': {'verdict': 'changes_requested', 'decided_at': stamp(300)}})
         self.assertEqual({'T-R/refuse/late': ('investigating', 'report')}, self.refusals('T-R'))
 
     def test_refusal_time_is_compared_as_a_moment_not_as_text(self):
         self.task('T-R', [('investigating', 10)], {
-            'before-in-text-after': {'verdict': 'rejected', 'decided_at': '2026-11-20T11:09:30+02:00'},
-            'after-in-text-before': {'verdict': 'rejected', 'decided_at': '2026-11-20T11:11:00+02:00'}})
+            'before-in-text-after': {'verdict': 'changes_requested', 'decided_at': '2026-11-20T11:09:30+02:00'},
+            'after-in-text-before': {'verdict': 'changes_requested', 'decided_at': '2026-11-20T11:11:00+02:00'}})
         self.assertEqual({'T-R/refuse/after-in-text-before': ('investigating', 'report')}, self.refusals('T-R'))
 
     def test_refuse_keeps_the_station_and_has_a_stable_id(self):
         self.task('T-R', [('investigating', 10), ('implementation', 20), ('review', 30)], {
-            'g2.final': {'decision_type': 'g2', 'verdict': 'rejected', 'decided_at': stamp(25)},
-            'g2-last': {'decision_type': 'g2', 'verdict': 'rejected', 'decided_at': stamp(35)}})
+            'g2.final': {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(25)},
+            'g2-last': {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(35)}})
         steps = [(event['kind'], event['stage']) for event in self.events_of('T-R')]
         self.assertEqual([('enter', 'investigating'), ('move', 'implementation'), ('refuse', 'implementation'),
                           ('move', 'review'), ('refuse', 'review')], steps)
@@ -480,38 +540,80 @@ class StatusTests(FactoryCase):
                 path.unlink()
 
 
+class ReportedBlockedTests(FactoryCase):
+    def setUp(self):
+        super().setUp()
+        self.task('T-A', [('investigating', 1)])
+        self.task('T-B', [('investigating', 2)])
+        self.task('T-BETA', [('investigating', 3)], owner=BETA, project='proj-beta')
+
+    def report(self, name, status='blocked', minute=10, session=ALPHA, **fields):
+        record = {'id': name, 'type': 'status_report', 'from_session_id': session, 'status': status, 'created_at': stamp(minute), **fields}
+        self.put(f'inbox/orchestrator/{name}.json', {key: value for key, value in record.items() if value is not None})
+
+    def marked(self):
+        return sorted(box['task_id'] for box in self.payload()['boxes'] if 'reported_blocked' in box)
+
+    def test_a_blocked_report_naming_a_task_marks_only_that_box_with_a_json_true(self):
+        self.report('blocked-a', task_id='T-A')
+        boxes = {box['task_id']: box for box in self.payload()['boxes']}
+        self.assertIs(True, boxes['T-A']['reported_blocked'])
+        self.assertEqual(['T-A'], self.marked())
+        self.assertIn('"reported_blocked": true', json.dumps(boxes['T-A']))
+
+    def test_a_blocked_report_naming_a_task_without_a_box_on_the_lane_marks_nothing(self):
+        self.report('blocked-other', task_id='T-OTHER')
+        self.assertEqual([], self.marked())
+
+    def test_a_blocked_report_without_a_task_id_marks_every_box_of_its_lane_only(self):
+        for name, fields in (('absent', {}), ('empty', {'task_id': ''})):
+            with self.subTest(name):
+                self.report('blocked-lane', **fields)
+                self.assertEqual(['T-A', 'T-B'], self.marked())
+
+    def test_a_blocked_report_of_the_other_lane_marks_only_that_lane(self):
+        self.report('blocked-beta', session=BETA)
+        self.assertEqual(['T-BETA'], self.marked())
+
+    def test_a_newest_report_that_is_not_blocked_marks_nothing_even_when_an_older_one_was(self):
+        self.report('older-blocked', minute=10, task_id='T-A')
+        for status in ('working', 'idle', 'waiting', 'unknown'):
+            with self.subTest(status):
+                self.report('newer', status=status, minute=11)
+                self.assertEqual([], self.marked())
+
+    def test_a_newer_blocked_report_marks_the_box_again_after_an_older_working_one(self):
+        self.report('older-working', status='working', minute=10)
+        self.report('newer-blocked', minute=11, task_id='T-B')
+        self.assertEqual(['T-B'], self.marked())
+
+    def test_distinct_reports_tied_at_the_newest_moment_mark_nothing(self):
+        self.report('blocked-one', task_id='T-A')
+        self.report('blocked-two', task_id='T-A')
+        self.assertEqual([], self.marked())
+
+    def test_a_box_without_a_blocked_report_carries_no_reported_blocked_key(self):
+        self.assertEqual([False] * 3, ['reported_blocked' in box for box in self.payload()['boxes']])
+
+
 class ResolvedBlockTests(FactoryCase):
     TASK = 'T-REFRESH'
     REPORT_ID = 'report-blocked'
-    HEAD = 'a' * 40
-    TARGET = 'b' * 40
     STAGES = [('investigating', 1), ('implementation', 5)]
 
     def setUp(self):
         super().setUp()
         self.task(self.TASK, self.STAGES)
         self.report()
-        self.refresh_path = self.decision('refresh', self.refresh_record())
 
     def report(self, name=REPORT_ID, **fields):
-        self.put(f'archive/orchestrator/{name}.json', {
-            'id': name, 'type': 'status_report', 'from_session_id': ALPHA,
-            'task_id': self.TASK, 'status': 'blocked', 'created_at': stamp(10), **fields,
-        })
+        record = {'id': name, 'type': 'status_report', 'from_session_id': ALPHA, 'task_id': self.TASK, 'status': 'blocked',
+                  'created_at': stamp(10), **fields}
+        self.put(f'archive/orchestrator/{name}.json', {key: value for key, value in record.items() if value is not None})
 
-    def decision(self, name, record):
-        return self.put(f'decisions/{self.TASK}/{name}.json', record)
-
-    def decision_fields(self):
-        return {'task_id': self.TASK, 'project': 'proj-alpha', 'worker_session_id': ALPHA, 'head_sha': self.HEAD}
-
-    def refresh_record(self):
-        return {**self.decision_fields(), 'type': 'blocker_decision', 'decision': 'refresh_required',
-                'request_id': self.REPORT_ID, 'current_target_sha': self.TARGET, 'created_at': stamp(11)}
-
-    def approval(self):
-        return {**self.decision_fields(), 'type': 'g1_decision', 'decision': 'accepted',
-                'target_sha': self.TARGET, 'created_at': stamp(12)}
+    def answer(self, name='answer', task_id=None, **fields):
+        record = {'request_id': self.REPORT_ID, 'verdict': 'accepted', 'decided_at': stamp(11), **fields}
+        return self.put(f'decisions/{task_id or self.TASK}/{name}.json', {key: value for key, value in record.items() if value is not None})
 
     def assert_resolved_boxes(self, *expected):
         boxes = {box['task_id']: box for box in self.payload()['boxes']}
@@ -520,74 +622,349 @@ class ResolvedBlockTests(FactoryCase):
         for task_id in expected:
             self.assertIs(boxes[task_id]['block_resolved'], True)
 
-    def test_matching_g1_clears_only_the_reported_box_and_keeps_the_worker_report(self):
+    def test_an_accepted_answer_after_the_report_clears_only_the_reported_box_and_keeps_the_worker_report(self):
         self.task('T-SIBLING', self.STAGES)
         self.assert_resolved_boxes()
-        self.decision('approved', self.approval())
+        self.answer()
 
         self.assert_resolved_boxes(self.TASK)
         self.assertEqual({'status': 'blocked', 'at': stamp(10)}, self.lane(ALPHA)['last_status'])
+        self.assertTrue(next(box for box in self.payload()['boxes'] if box['task_id'] == self.TASK)['reported_blocked'])
 
-    def test_approval_without_the_refresh_link_leaves_the_box_blocked(self):
-        self.refresh_path.unlink()
-        self.decision('approved', self.approval())
-
+    def test_without_an_answer_the_box_stays_blocked(self):
         self.assert_resolved_boxes()
 
-    def test_a_near_miss_in_the_refresh_leaves_the_box_blocked(self):
-        for field, value in (
-            ('request_id', 'other-report'), ('task_id', 'T-OTHER'), ('worker_session_id', BETA),
-            ('project', 'proj-beta'), ('current_target_sha', ''), ('head_sha', []),
-            ('decision', 'hold'), ('created_at', stamp(10)), ('created_at', 'invalid'),
-        ):
-            with self.subTest(field=field, value=value):
-                self.decision('refresh', {**self.refresh_record(), field: value})
-                self.decision('approved', self.approval())
+    def test_an_answer_that_is_not_accepted_leaves_the_box_blocked(self):
+        for verdict in ('changes_requested', 'blocked', 'rejected', 'refresh_required', 'accept', '', 5):
+            with self.subTest(verdict=verdict):
+                self.answer(verdict=verdict)
                 self.assert_resolved_boxes()
 
-    def test_a_near_miss_in_the_approval_leaves_the_box_blocked(self):
-        for field, value in (
-            ('task_id', 'T-OTHER'), ('worker_session_id', BETA), ('project', 'proj-beta'),
-            ('target_sha', 'c' * 40), ('head_sha', 'd' * 40), ('type', 'g2_decision'),
-            ('decision', 'changes_requested'), ('decision', {}), ('created_at', stamp(11)), ('created_at', 'invalid'),
-        ):
-            with self.subTest(field=field, value=value):
-                self.decision('approved', {**self.approval(), field: value})
+    def test_the_verdict_is_read_from_verdict_decision_or_result_in_any_case(self):
+        for fields in ({'verdict': 'ACCEPTED'}, {'verdict': None, 'decision': 'Accepted'}, {'verdict': None, 'result': 'accepted'}):
+            with self.subTest(fields=fields):
+                self.answer(**fields)
+                self.assert_resolved_boxes(self.TASK)
+                self.answer(verdict='changes_requested', decision='accepted', result='accepted')
                 self.assert_resolved_boxes()
 
-    def test_conflicting_g1_at_or_after_the_acceptance_leaves_the_box_blocked(self):
-        self.decision('approved', self.approval())
-        self.assert_resolved_boxes(self.TASK)
-        for minute, expected in ((11, (self.TASK,)), (12, ()), (13, ())):
-            with self.subTest(minute=minute):
-                self.decision('refused', {**self.approval(), 'decision': 'rejected', 'created_at': stamp(minute)})
+    def test_the_answer_must_come_strictly_after_the_report_by_decided_at_else_created_at(self):
+        for name, fields, expected in (
+            ('before', {'decided_at': stamp(9)}, ()), ('at the report moment', {'decided_at': stamp(10)}, ()),
+            ('after', {'decided_at': stamp(11)}, (self.TASK,)),
+            ('created_at fallback', {'decided_at': None, 'created_at': stamp(11)}, (self.TASK,)),
+            ('created_at fallback before', {'decided_at': None, 'created_at': stamp(9)}, ()),
+            ('invalid decided_at falls back', {'decided_at': 'yesterday', 'created_at': stamp(11)}, (self.TASK,)),
+            ('decided_at wins over created_at', {'decided_at': stamp(9), 'created_at': stamp(11)}, ()),
+            ('no time', {'decided_at': None}, ()), ('invalid time', {'decided_at': 'tomorrow'}, ()),
+            ('naive time', {'decided_at': '2026-11-20T09:15:00'}, ())):
+            with self.subTest(name):
+                self.answer(**fields)
                 self.assert_resolved_boxes(*expected)
 
-    def test_new_blocked_report_cannot_be_cleared_by_the_previous_reports_approval(self):
-        self.decision('approved', self.approval())
-        self.report('new-blocker', created_at=stamp(13))
+    def test_the_answer_must_carry_the_request_id_of_the_report(self):
+        for request_id in ('other-report', '', None, 5):
+            with self.subTest(request_id=request_id):
+                self.answer(request_id=request_id)
+                self.assert_resolved_boxes()
 
+    def test_an_answer_in_the_directory_of_another_task_does_not_clear_the_box(self):
+        self.task('T-SIBLING', self.STAGES)
+        self.answer(task_id='T-SIBLING')
+        self.assert_resolved_boxes()
+
+    def test_the_answer_is_not_filtered_by_project_or_worker_session(self):
+        self.answer(project='proj-beta', worker_session_id=BETA)
+        self.assert_resolved_boxes(self.TASK)
+
+    def test_only_the_latest_answers_count_and_all_of_them_must_accept(self):
+        self.answer('first', verdict='changes_requested', decided_at=stamp(11))
+        self.assert_resolved_boxes()
+        self.answer('second', decided_at=stamp(12))
+        self.assert_resolved_boxes(self.TASK)
+        self.answer('third', verdict='changes_requested', decided_at=stamp(13))
+        self.assert_resolved_boxes()
+        self.answer('fourth', decided_at=stamp(13))
+        self.assert_resolved_boxes()
+        self.answer('third', decided_at=stamp(13))
+        self.assert_resolved_boxes(self.TASK)
+
+    def test_an_answer_with_an_invalid_time_among_the_answers_leaves_the_box_blocked(self):
+        self.answer('valid')
+        self.answer('broken', decided_at='tomorrow')
+        self.assert_resolved_boxes()
+
+    def test_a_task_recorded_as_blocked_keeps_its_padlock(self):
+        self.task(self.TASK, self.STAGES, status='blocked')
+        self.answer()
+        self.assert_resolved_boxes()
+
+    def test_a_new_blocked_report_cannot_be_cleared_by_the_answer_to_the_previous_one(self):
+        self.answer()
+        self.report('new-blocker', created_at=stamp(13))
         self.assert_resolved_boxes()
         self.assertEqual({'status': 'blocked', 'at': stamp(13)}, self.lane(ALPHA)['last_status'])
+        self.answer('new-answer', request_id='new-blocker', decided_at=stamp(14))
+        self.assert_resolved_boxes(self.TASK)
+
+    def test_a_report_that_cannot_be_answered_never_clears_the_box(self):
+        self.answer('to-original')
+        for name, fields in (('without-id', {'id': ''}), ('other-task', {'task_id': 'T-OTHER'}),
+                             ('without-task', {'task_id': None}), ('working', {'status': 'working'})):
+            with self.subTest(name):
+                self.report(name, created_at=stamp(12), **fields)
+                self.answer(f'to-{name}', request_id=name, decided_at=stamp(13))
+                self.assert_resolved_boxes()
+                self.put(f'archive/orchestrator/{name}.json', {'type': 'note'})
 
     def test_distinct_reports_at_the_latest_instant_make_the_blocker_ambiguous(self):
-        self.decision('approved', self.approval())
+        self.answer()
         self.report('report-copy', id=self.REPORT_ID)
         self.assert_resolved_boxes(self.TASK)
 
         self.report('report-other', created_at='2026-11-20T11:10:00+02:00')
         self.assert_resolved_boxes()
 
-        self.report('report-later', created_at=stamp(13))
-        self.decision('later-refresh', {**self.refresh_record(), 'request_id': 'report-later', 'created_at': stamp(14)})
-        self.decision('later-approved', {**self.approval(), 'created_at': stamp(15)})
-        self.assert_resolved_boxes(self.TASK)
 
-    def test_a_task_recorded_as_blocked_keeps_its_padlock(self):
-        self.task(self.TASK, self.STAGES, status='blocked')
-        self.decision('approved', self.approval())
+class DerivedTransitionTests(FactoryCase):
+    """A delivery record without history: the protocol gate mapping gives the box's events."""
 
-        self.assert_resolved_boxes()
+    def delivery(self, task_id='T-D', **fields):
+        self.owned_task_record(task_id)
+        self.put(f'deliveries/{task_id}.json', fields)
+
+    def decide(self, name, kind, verdict, minute=None, **fields):
+        record = {'decision_type': kind, 'verdict': verdict, **fields}
+        if minute is not None:
+            record['decided_at'] = stamp(minute)
+        self.put(f'decisions/T-D/{name}.json', record)
+
+    def moves(self):
+        return [(event['kind'], event['stage'], event['at']) for event in self.events_of('T-D') if event['kind'] != 'refuse']
+
+    def box_ids(self):
+        return [box['task_id'] for box in self.payload()['boxes']]
+
+    def test_dispatch_g1_g2_merge_and_post_merge_give_enter_three_moves_and_the_exit(self):
+        self.delivery(dispatched_at=stamp(1), merged_at=stamp(7), delivery_stage='complete', updated_at=stamp(9))
+        self.decide('g1', 'g1', 'accepted', 3)
+        self.decide('g2', 'g2', 'approved', 5)
+        self.decide('post-merge', 'post_merge', 'accepted', 8)
+        self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(3)), ('move', 'review', stamp(5)),
+                          ('move', 'verification', stamp(7)), ('exit', 'verification', stamp(8))], self.moves())
+        self.assertEqual((['T-D'], []), (self.box_ids(), self.payload()['warnings']))
+
+    def test_every_g1_kind_with_an_accepted_verdict_moves_the_box_to_implementation(self):
+        for field, kind in (('decision_type', 'g1'), ('decision_type', 'G1'), ('decision_type', 'g1_review'), ('type', 'g1'),
+                            ('decision_type', 'intake_and_g1'), ('decision_type', 'INTAKE_AND_G1')):
+            for verdict in ('accepted', 'ACCEPTED'):
+                with self.subTest(field=field, kind=kind, verdict=verdict):
+                    self.delivery(dispatched_at=stamp(1), delivery_stage='investigating', updated_at=stamp(1))
+                    self.put('decisions/T-D/g1.json', {field: kind, 'verdict': verdict, 'decided_at': stamp(3)})
+                    self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(3))], self.moves())
+
+    def test_a_g1_decision_that_is_not_accepted_or_a_near_miss_kind_moves_nothing(self):
+        self.delivery(dispatched_at=stamp(1), delivery_stage='investigating', updated_at=stamp(1))
+        for kind, verdict in (('g1', 'changes_requested'), ('g1', 'blocked'), ('g1', 'rejected'), ('g1', ''), ('xg1', 'accepted'),
+                              ('g3', 'accepted'), ('intake', 'accepted'), ('intake_and_g1x', 'accepted'), ('', 'accepted')):
+            with self.subTest(kind=kind, verdict=verdict):
+                self.decide('g1', kind, verdict, 3)
+                self.assertEqual([('enter', 'investigating', stamp(1))], self.moves())
+
+    def test_any_recorded_g2_moves_the_box_to_review_whatever_its_verdict(self):
+        self.delivery(dispatched_at=stamp(1), delivery_stage='investigating', updated_at=stamp(1))
+        for kind in ('g2', 'G2', 'g2_final'):
+            for verdict in ('approved', 'accepted', 'changes_requested', 'blocked', 'anything'):
+                with self.subTest(kind=kind, verdict=verdict):
+                    self.decide('g2', kind, verdict, 4)
+                    self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'review', stamp(4))], self.moves())
+
+    def test_merged_at_moves_the_box_to_verification_and_an_invalid_one_is_ignored(self):
+        unreadable = ['deliveries/T-D.json: malformed factory event']
+        for merged_at, expected, warnings in ((stamp(6), [('enter', 'investigating', stamp(1)), ('move', 'verification', stamp(6))], []),
+                                              ('yesterday', [('enter', 'investigating', stamp(1))], unreadable),
+                                              (5, [('enter', 'investigating', stamp(1))], unreadable),
+                                              (None, [('enter', 'investigating', stamp(1))], [])):
+            with self.subTest(merged_at=merged_at):
+                self.delivery(dispatched_at=stamp(1), merged_at=merged_at, delivery_stage='investigating', updated_at=stamp(1))
+                self.assertEqual((expected, warnings), (self.moves(), self.payload()['warnings']))
+
+    def test_a_merge_decision_with_a_merged_verdict_moves_the_box_to_verification_before_the_anchor(self):
+        for kind, verdict in (('pr_merge', 'merged'), ('merge', 'merged'), ('PR_MERGE', 'MERGED'), ('Merge', 'Merged')):
+            with self.subTest(kind=kind, verdict=verdict):
+                self.delivery(dispatched_at=stamp(1), delivery_stage='review', updated_at=stamp(9))
+                self.decide('merge', kind, verdict, 6)
+                self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'verification', stamp(6))], self.moves())
+
+    def test_a_merge_decision_without_a_merged_verdict_or_of_another_kind_moves_nothing(self):
+        for kind, verdict in (('pr_merge', 'declined'), ('merge', 'accepted'), ('pr_merge', ''), ('pr_merged', 'merged'), ('pr', 'merged')):
+            with self.subTest(kind=kind, verdict=verdict):
+                self.delivery(dispatched_at=stamp(1), delivery_stage='review', updated_at=stamp(9))
+                self.decide('merge', kind, verdict, 6)
+                self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'review', stamp(9))], self.moves())
+
+    def test_an_accepted_post_merge_kind_exits_the_box_from_its_station(self):
+        for kind in ('post_merge', 'postmerge', 'post_merge_verification', 'post_merge_acceptance', 'completion_accepted', 'POST_MERGE'):
+            with self.subTest(kind=kind):
+                self.delivery(dispatched_at=stamp(1), merged_at=stamp(2), delivery_stage='verification', updated_at=stamp(2))
+                self.decide('post-merge', kind, 'ACCEPTED', 3)
+                self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'verification', stamp(2)), ('exit', 'verification', stamp(3))],
+                                 self.moves())
+
+    def test_a_post_merge_decision_that_is_not_accepted_or_of_another_kind_does_not_exit(self):
+        for kind, verdict in (('post_merge', 'declined'), ('post_merge', 'changes_requested'), ('completion_accepted', ''),
+                              ('post_merge_x', 'accepted'), ('merge_accepted', 'accepted')):
+            with self.subTest(kind=kind, verdict=verdict):
+                self.delivery(dispatched_at=stamp(1), merged_at=stamp(2), delivery_stage='verification', updated_at=stamp(2))
+                self.decide('post-merge', kind, verdict, 3)
+                self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'verification', stamp(2))], self.moves())
+
+    def test_the_delivery_stage_alone_gives_one_enter_at_its_station(self):
+        self.delivery(delivery_stage='review', updated_at=stamp(4))
+        self.assertEqual([('enter', 'review', stamp(4))], self.moves())
+
+    def test_decision_time_is_decided_at_else_created_at(self):
+        self.delivery(dispatched_at=stamp(1), delivery_stage='investigating', updated_at=stamp(1))
+        for name, fields, expected in (
+            ('created_at only', {'created_at': stamp(3)}, [('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(3))]),
+            ('decided_at wins', {'decided_at': stamp(4), 'created_at': stamp(2)},
+             [('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(4))]),
+            ('invalid decided_at falls back', {'decided_at': 'yesterday', 'created_at': stamp(3)},
+             [('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(3))]),
+            ('no time', {}, [('enter', 'investigating', stamp(1))])):
+            with self.subTest(name):
+                self.put('decisions/T-D/g1.json', {'decision_type': 'g1', 'verdict': 'accepted', **fields})
+                self.assertEqual(expected, self.moves())
+                self.assertEqual(['decisions/T-D/g1.json: malformed factory event'] if name == 'no time' else [], self.payload()['warnings'])
+
+    def test_present_but_invalid_dispatched_at_and_merged_at_give_one_warning_for_the_delivery(self):
+        self.delivery(dispatched_at='yesterday', merged_at=5, delivery_stage='review', updated_at=stamp(4))
+        payload = self.payload()
+        self.assertEqual(['deliveries/T-D.json: malformed factory event'], payload['warnings'])
+        self.assertEqual([('enter', 'review', stamp(4))], self.moves())
+
+    def test_a_single_invalid_dispatched_at_or_merged_at_gives_one_warning_and_absent_fields_none(self):
+        for fields, warnings in (({'dispatched_at': 'yesterday'}, 1), ({'merged_at': '2026-11-20T09:05:00'}, 1), ({}, 0),
+                                 ({'dispatched_at': None, 'merged_at': None}, 0)):
+            with self.subTest(fields=fields):
+                self.delivery(delivery_stage='review', updated_at=stamp(4), **fields)
+                self.assertEqual(['deliveries/T-D.json: malformed factory event'] * warnings, self.payload()['warnings'])
+
+    def test_a_stage_decision_without_a_readable_time_gives_one_warning_on_its_own_path(self):
+        cases = (('g1', 'accepted'), ('intake_and_g1', 'accepted'), ('g2', 'approved'), ('g2', 'changes_requested'), ('g2', 'blocked'),
+                 ('pr_merge', 'merged'), ('merge', 'merged'), ('post_merge', 'accepted'), ('completion_accepted', 'accepted'))
+        for kind, verdict in cases:
+            for name, times in (('absent', {}), ('invalid', {'decided_at': 'tomorrow', 'created_at': 5})):
+                with self.subTest(kind=kind, verdict=verdict, times=name):
+                    self.delivery(dispatched_at=stamp(1), delivery_stage='investigating', updated_at=stamp(1))
+                    self.put('decisions/T-D/case.json', {'decision_type': kind, 'verdict': verdict, **times})
+                    self.assertEqual(['decisions/T-D/case.json: malformed factory event'], self.payload()['warnings'])
+
+    def test_a_refusal_without_a_readable_time_gives_exactly_one_warning(self):
+        for kind, verdict in (('g1', 'blocked'), ('report_review', 'changes_requested')):
+            with self.subTest(kind=kind):
+                self.delivery(dispatched_at=stamp(1), delivery_stage='investigating', updated_at=stamp(1))
+                self.put('decisions/T-D/case.json', {'decision_type': kind, 'verdict': verdict})
+                self.assertEqual(['decisions/T-D/case.json: malformed factory event'], self.payload()['warnings'])
+
+    def test_a_decision_that_evidences_no_stage_without_a_time_gives_no_warning(self):
+        cases = (('g1', 'amend'), ('g1', 'AMEND'), ('escalation', 'blocked'), ('g1', 'changes_requested_x'), ('note', 'accepted'),
+                 ('pr_merge', 'declined'), ('post_merge', 'declined'))
+        for kind, verdict in cases:
+            with self.subTest(kind=kind, verdict=verdict):
+                self.delivery(dispatched_at=stamp(1), delivery_stage='investigating', updated_at=stamp(1))
+                self.put('decisions/T-D/case.json', {'decision_type': kind, 'verdict': verdict})
+                self.assertEqual([], self.payload()['warnings'])
+
+    def test_the_anchor_without_updated_at_or_created_at_takes_the_latest_other_derived_moment(self):
+        self.delivery(delivery_stage='review', dispatched_at=stamp(1))
+        self.decide('g1', 'g1', 'accepted', 2)
+        self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(2)), ('move', 'review', stamp(2))], self.moves())
+        self.assertEqual([], self.payload()['warnings'])
+
+    def test_a_decision_that_evidences_no_stage_does_not_time_the_anchor(self):
+        self.delivery(delivery_stage='implementation', dispatched_at=stamp(1))
+        self.decide('note', 'note', 'accepted', 50)
+        self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(1))], self.moves())
+
+    def test_moments_tied_with_the_anchor_are_ordered_by_station(self):
+        self.delivery(delivery_stage='investigating', updated_at=stamp(2))
+        self.decide('g1', 'g1', 'accepted', 2)
+        self.assertEqual([('enter', 'investigating', stamp(2)), ('move', 'implementation', stamp(2))], self.moves())
+
+    def test_a_stage_going_back_in_time_never_moves_the_box_back(self):
+        self.delivery(dispatched_at=stamp(1), delivery_stage='investigating', updated_at=stamp(9))
+        self.decide('g2', 'g2', 'approved', 4)
+        self.decide('g1', 'g1', 'accepted', 6)
+        self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'review', stamp(4))], self.moves())
+
+    def test_a_record_with_history_keeps_its_stage_events_whatever_the_derived_evidence(self):
+        self.owned_task_record('T-D')
+        self.put('deliveries/T-D.json', {'history': fixture.history(('investigating', 2)), 'dispatched_at': stamp(0), 'merged_at': stamp(5),
+                                         'delivery_stage': 'complete', 'updated_at': stamp(9)})
+        self.decide('g1', 'g1', 'accepted', 3)
+        self.decide('g2', 'g2', 'approved', 4)
+        self.decide('post-merge', 'post_merge', 'accepted', 6)
+        self.assertEqual([('enter', 'investigating', stamp(2))], self.moves())
+
+    def test_the_legacy_dispatched_stage_is_investigating(self):
+        self.delivery(delivery_stage='dispatched', updated_at=stamp(2))
+        self.assertEqual([('enter', 'investigating', stamp(2))], self.moves())
+
+    def test_the_legacy_verified_stages_exit_a_box_that_reached_a_station(self):
+        for stage in ('complete', 'verified', 'integration_verified', 'completed'):
+            with self.subTest(stage=stage):
+                self.delivery(dispatched_at=stamp(1), delivery_stage=stage, updated_at=stamp(5))
+                self.assertEqual([('enter', 'investigating', stamp(1)), ('exit', 'investigating', stamp(5))], self.moves())
+                self.assertEqual(['T-D'], self.box_ids())
+
+    def test_a_complete_stage_without_a_reached_station_puts_no_box_on_the_floor(self):
+        for stage in ('complete', 'verified', 'integration_verified', 'completed'):
+            with self.subTest(stage=stage):
+                self.delivery(delivery_stage=stage, updated_at=stamp(5))
+                payload = self.payload()
+                self.assertEqual(([], [], []), (payload['boxes'], payload['events'], payload['warnings']))
+
+    def test_uninvestigated_and_ready_put_no_box_on_the_floor_whatever_else_the_record_says(self):
+        for stage in ('uninvestigated', 'ready'):
+            with self.subTest(stage=stage):
+                self.delivery(delivery_stage=stage, dispatched_at=stamp(1), merged_at=stamp(3), updated_at=stamp(5))
+                self.decide('g1', 'g1', 'accepted', 2)
+                payload = self.payload()
+                self.assertEqual(([], [], []), (payload['boxes'], payload['events'], payload['warnings']))
+
+    def test_every_terminal_task_status_without_an_exit_has_no_box_and_no_events(self):
+        for status in sorted(delivery_process.TERMINAL_TASK_STATUSES):
+            with self.subTest(status=status):
+                self.put('tasks/proj-alpha/T-D.json', {'id': 'T-D', 'project': 'proj-alpha', 'owner_session_id': ALPHA, 'status': status})
+                self.put('deliveries/T-D.json', {'delivery_stage': 'implementation', 'dispatched_at': stamp(1), 'updated_at': stamp(5)})
+                payload = self.payload()
+                self.assertEqual(([], [], []), (payload['boxes'], payload['events'], payload['warnings']))
+
+    def test_every_terminal_task_status_that_reached_an_exit_keeps_its_box_for_replay(self):
+        for status in sorted(delivery_process.TERMINAL_TASK_STATUSES):
+            with self.subTest(status=status):
+                self.put('tasks/proj-alpha/T-D.json', {'id': 'T-D', 'project': 'proj-alpha', 'owner_session_id': ALPHA, 'status': status})
+                self.put('deliveries/T-D.json', {'delivery_stage': 'verified', 'dispatched_at': stamp(1), 'updated_at': stamp(5)})
+                self.assertEqual(['T-D'], self.box_ids())
+                self.assertEqual(('exit', 'investigating', stamp(5)), self.moves()[-1])
+
+    def test_a_status_outside_the_terminal_set_keeps_the_box(self):
+        for status in ('in_progress', 'blocked', 'archived'):
+            with self.subTest(status=status):
+                self.put('tasks/proj-alpha/T-D.json', {'id': 'T-D', 'project': 'proj-alpha', 'owner_session_id': ALPHA, 'status': status})
+                self.put('deliveries/T-D.json', {'delivery_stage': 'implementation', 'dispatched_at': stamp(1), 'updated_at': stamp(5)})
+                self.assertEqual(['T-D'], self.box_ids())
+
+    def test_a_refusal_before_the_anchor_is_kept_when_the_derived_standing_is_earlier(self):
+        self.delivery(dispatched_at=stamp(1), delivery_stage='review', updated_at=stamp(10))
+        self.put('decisions/T-D/back.json', {'verdict': 'changes_requested', 'decided_at': stamp(3)})
+        self.assertEqual([('enter', 'investigating'), ('refuse', 'investigating'), ('move', 'review')], self.steps_of('T-D'))
+
+    def test_a_refusal_before_the_first_derived_moment_is_left_out(self):
+        self.delivery(dispatched_at=stamp(1), delivery_stage='review', updated_at=stamp(10))
+        self.put('decisions/T-D/early.json', {'verdict': 'changes_requested', 'decided_at': stamp(0)})
+        self.assertEqual([('enter', 'investigating'), ('move', 'review')], self.steps_of('T-D'))
 
 
 class GuardedReadTests(FactoryCase):
@@ -613,7 +990,7 @@ class GuardedReadTests(FactoryCase):
         self.put('deliveries/T-HUGE.json', ' ' * 4_000_001)
         self.put('deliveries/T-BROKEN.json', '{broken')
         self.put('deliveries/T-LIST.json', '[1]')
-        self.task('T-DEC', [('investigating', 1)], {'good': {'decision_type': 'g2', 'verdict': 'rejected', 'decided_at': stamp(2)},
+        self.task('T-DEC', [('investigating', 1)], {'good': {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(2)},
                                                       'huge': ' ' * 4_000_001, 'broken': '{broken', 'list': '[1]'})
         self.put_outside('decisions/T-DEC/linked.json', {'verdict': 'rejected', 'decided_at': stamp(3)})
         self.task('T-DIRLINK', [('investigating', 1)])
@@ -664,10 +1041,11 @@ class GuardedReadTests(FactoryCase):
 
     def test_malformed_refusal_time_is_one_warning_per_refusal_record_and_other_decisions_stay_silent(self):
         self.task('T-D', [('investigating', 1), ('implementation', 2)], {
-            'bad-time': {'decision_type': 'g2', 'verdict': 'rejected', 'decided_at': 'tomorrow'},
-            'no-time': {'verdict': 'returned'},
-            'naive-time': {'verdict': 'blocked', 'decided_at': '2026-11-20T09:05:00'},
-            'number-time': {'verdict': 'rejected', 'decided_at': 5},
+            'bad-time': {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': 'tomorrow'},
+            'no-time': {'verdict': 'changes_requested'},
+            'naive-time': {'decision_type': 'g1', 'verdict': 'blocked', 'decided_at': '2026-11-20T09:05:00'},
+            'number-time': {'verdict': 'changes_requested', 'decided_at': 5},
+            'stale-bad-time': {'verdict': 'rejected', 'decided_at': 'tomorrow'},
             'approval': {'verdict': 'approved', 'decided_at': 'tomorrow'},
             'no-verdict': {'decided_at': 'tomorrow'}})
         payload = self.payload()
@@ -718,7 +1096,7 @@ class GuardedReadTests(FactoryCase):
         self.assertEqual(([], [], []), (payload['boxes'], payload['events'], payload['warnings']))
 
     def test_a_record_without_history_at_a_non_station_stage_gives_no_box_no_event_and_no_warning_whatever_its_times(self):
-        for stage in ('ready', 'complete', None, 'other', 5):
+        for stage in ('uninvestigated', 'ready', None, 'other', 5):
             for times in ({'updated_at': stamp(2)}, {}, {'updated_at': 'yesterday', 'created_at': 5}):
                 with self.subTest(stage=stage, times=times):
                     fields = dict(times) if stage is None else {'delivery_stage': stage, **times}
@@ -726,24 +1104,25 @@ class GuardedReadTests(FactoryCase):
                     payload = self.payload()
                     self.assertEqual(([], [], []), (payload['boxes'], payload['events'], payload['warnings']))
 
-    def test_a_record_without_history_at_a_station_and_without_a_valid_time_gives_no_box_and_one_warning(self):
-        for name, times in (('no times', {}), ('both invalid', {'updated_at': 'yesterday', 'created_at': '2026-11-20T09:05:00'}),
-                            ('not text', {'updated_at': 5, 'created_at': ['x']}), ('null', {'updated_at': None, 'created_at': None})):
-            with self.subTest(name):
-                self.put_historyless(delivery_stage='verification', **times)
-                payload = self.payload()
-                self.assertEqual(([], [], ['deliveries/T-H.json: malformed factory event']),
-                                 (payload['boxes'], payload['events'], payload['warnings']))
+    def test_a_record_without_history_at_a_station_or_complete_and_without_any_valid_moment_gives_no_box_and_one_warning(self):
+        for stage in ('verification', 'complete', 'dispatched', 'verified'):
+            for name, times in (('no times', {}), ('both invalid', {'updated_at': 'yesterday', 'created_at': '2026-11-20T09:05:00'}),
+                                ('not text', {'updated_at': 5, 'created_at': ['x']}), ('null', {'updated_at': None, 'created_at': None})):
+                with self.subTest(stage=stage, times=name):
+                    self.put_historyless(delivery_stage=stage, **times)
+                    payload = self.payload()
+                    self.assertEqual(([], [], ['deliveries/T-H.json: malformed factory event']),
+                                     (payload['boxes'], payload['events'], payload['warnings']))
 
     def test_a_refusal_decided_after_the_enter_moment_of_a_record_without_history_is_a_refuse_event_at_its_station(self):
         self.put_historyless(delivery_stage='implementation', updated_at=stamp(5))
-        self.put('decisions/T-H/g2.json', {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(6)})
-        self.assertEqual([('T-H/stage/implementation', 'enter', 'implementation', None), ('T-H/refuse/g2', 'refuse', 'implementation', 'g2')],
+        self.put('decisions/T-H/review.json', {'decision_type': 'report_review', 'verdict': 'changes_requested', 'decided_at': stamp(6)})
+        self.assertEqual([('T-H/stage/implementation', 'enter', 'implementation', None), ('T-H/refuse/review', 'refuse', 'implementation', 'report')],
                          [(e['id'], e['kind'], e['stage'], e['gate']) for e in self.events_of('T-H')])
 
     def test_a_refusal_decided_before_the_enter_moment_of_a_record_without_history_is_left_out(self):
         self.put_historyless(delivery_stage='implementation', updated_at=stamp(5))
-        self.put('decisions/T-H/g2.json', {'decision_type': 'g2', 'verdict': 'changes_requested', 'decided_at': stamp(4)})
+        self.put('decisions/T-H/review.json', {'decision_type': 'report_review', 'verdict': 'changes_requested', 'decided_at': stamp(4)})
         self.assertEqual([('enter', 'implementation')], self.steps_of('T-H'))
 
     def test_a_done_or_cancelled_task_with_a_record_without_history_at_a_station_gets_no_box_no_event_and_no_warning(self):
@@ -857,7 +1236,7 @@ class UtcTimeTests(FactoryCase):
             {'stage': 'investigating', 'at': '2026-11-20T12:10:00Z'},
             {'stage': 'implementation', 'at': '2026-11-20T14:20:00.250+02:00'},
             {'stage': 'complete', 'at': '2026-11-20T15:40:00+03:00'}]})
-        self.put('decisions/T-U/g1.json', {'decision_type': 'g1', 'verdict': 'rejected', 'decided_at': '2026-11-20T14:30:00+02:00'})
+        self.put('decisions/T-U/g1.json', {'decision_type': 'g1', 'verdict': 'blocked', 'decided_at': '2026-11-20T14:30:00+02:00'})
         self.assertEqual([('enter', '2026-11-20T12:10:00Z'), ('move', '2026-11-20T12:20:00.250000Z'),
                           ('refuse', '2026-11-20T12:30:00Z'), ('exit', '2026-11-20T12:40:00Z')],
                          [(event['kind'], event['at']) for event in self.payload()['events']])
@@ -909,7 +1288,7 @@ class UnrepresentableTimeTests(FactoryCase):
             with self.subTest(value=value):
                 self.task('T-OTHER', [('investigating', 1), ('implementation', 2)], owner=BETA, project='proj-beta')
                 self.task('T-R', [('investigating', 1), ('implementation', 2)],
-                          {'bad': {'decision_type': 'g1', 'verdict': 'rejected', 'decided_at': value}})
+                          {'bad': {'decision_type': 'g1', 'verdict': 'blocked', 'decided_at': value}})
                 payload = self.payload()
                 self.assertEqual([f'decisions/T-R/bad.json: {MALFORMED}'], payload['warnings'])
                 self.assertEqual([('enter', 'investigating'), ('move', 'implementation')],

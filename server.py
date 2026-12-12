@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from dependency_graph import build_graph
-from delivery_process import CLOSED_TASK_STATUSES, STAGES, project_delivery
+from delivery_process import CLOSED_TASK_STATUSES, STAGES, TERMINAL_TASK_STATUSES as TERMINAL_OWNED_STATUSES, project_delivery
 
 ROOT = Path(__file__).parent
 logger = logging.getLogger('dashboard')
@@ -301,7 +301,6 @@ def metrics(issues, complete, model):
             'actual_machine_hours': rounded_hours_total(actuals) if actuals else None, 'measured_issues': len(actuals)}
 
 
-TERMINAL_OWNED_STATUSES = frozenset({'done', 'completed', 'cancelled', 'canceled', 'stopped', 'closed', 'retired', 'verified_done'})
 MISSED_ROUNDS_THRESHOLD = 4
 MISSED_ROUNDS_CAP = 96
 SLOT_FORMAT = '%Y-%m-%dT%H:%M:00Z'

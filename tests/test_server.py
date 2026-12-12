@@ -1021,7 +1021,7 @@ except ModuleNotFoundError:  # run as tests.test_server from the repository root
 
 class FactoryApiTests(Fixture):
     FACTORY_KEYS = {'generated_at', 'mode', 'warnings', 'stations', 'lanes', 'boxes', 'events'}
-    LANE_KEYS = {'session_id', 'project', 'session_name', 'registered_status', 'last_seen_at', 'last_status', 'incidents', 'unresponsive'}
+    LANE_KEYS = {'session_id', 'project', 'session_name', 'agent_id', 'registered_status', 'last_seen_at', 'last_status', 'incidents', 'unresponsive'}
     BOX_KEYS = {'task_id', 'title', 'project', 'session_id', 'stage', 'issue_keys'}
     EVENT_KEYS = {'id', 'at', 'task_id', 'kind', 'stage', 'gate'}
     RAW_FAILURE = ('Traceback (most recent call last):\n  File "/app/factory_floor.py", line 88, in build_factory\n'
@@ -1304,6 +1304,11 @@ class FactoryCompositionTests(unittest.TestCase):
     def test_the_closed_statuses_are_one_definition_shared_by_the_server_and_the_delivery_process(self):
         self.assertIs(delivery_process.CLOSED_TASK_STATUSES, server.CLOSED_TASK_STATUSES)
         self.assertEqual(('done', 'cancelled'), server.CLOSED_TASK_STATUSES)
+
+    def test_the_terminal_statuses_are_one_definition_shared_by_the_server_and_the_delivery_process(self):
+        self.assertIs(delivery_process.TERMINAL_TASK_STATUSES, server.TERMINAL_OWNED_STATUSES)
+        self.assertEqual(frozenset({'done', 'completed', 'cancelled', 'canceled', 'stopped', 'closed', 'retired', 'verified_done'}),
+                         delivery_process.TERMINAL_TASK_STATUSES)
 
     def test_importing_server_does_not_import_the_factory_floor(self):
         checkout = Path(server.__file__).resolve().parent

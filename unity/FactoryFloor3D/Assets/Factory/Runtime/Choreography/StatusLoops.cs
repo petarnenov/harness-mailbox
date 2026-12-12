@@ -42,10 +42,12 @@ namespace Factory.Choreography
             }
         }
 
+        /// <summary>The loop of a box on its lane; the padlock shows only on a box whose task the newest blocked report names.</summary>
         public static LoopKind Select(FactoryLane lane, FactoryBox box, bool replaying)
         {
             string activity = FactoryAdvance.LaneActivity(lane, replaying);
-            return Select(activity, FactoryAdvance.ShowsBlockResolved(box, replaying));
+            bool padlockWithheld = activity == "blocked" && !box.ReportedBlocked;
+            return padlockWithheld ? LoopKind.None : Select(activity, FactoryAdvance.ShowsBlockResolved(box, replaying));
         }
 
         public static WorkGlyph GlyphFor(int station)

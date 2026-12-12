@@ -56,7 +56,8 @@ namespace Factory.Data
             if (taskId == null || title == null || project == null || laneId == null || !laneIds.Contains(laneId)) return null;
             string stage = MiniJson.Text(MiniJson.Field(item, "stage")) ?? string.Empty;
             bool blockResolved = MiniJson.Field(item, "block_resolved") as bool? == true;
-            return new FactoryBox(taskId, title, project, laneId, stage, blockResolved, ParseIssueKeys(MiniJson.Field(item, "issue_keys")));
+            bool reportedBlocked = MiniJson.Field(item, "reported_blocked") as bool? == true;
+            return new FactoryBox(taskId, title, project, laneId, stage, blockResolved, ParseIssueKeys(MiniJson.Field(item, "issue_keys")), reportedBlocked);
         }
 
         /// <summary>The string items of the issue_keys list; a missing or wrong-typed field gives no keys.</summary>

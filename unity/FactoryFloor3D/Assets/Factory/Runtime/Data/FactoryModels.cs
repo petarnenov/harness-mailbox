@@ -43,6 +43,8 @@ namespace Factory.Data
         public readonly string LaneId;
         public readonly string Stage;
         public readonly bool BlockResolved;
+        /// <summary>True when the lane's newest status report is blocked and names this box's task.</summary>
+        public readonly bool ReportedBlocked;
         /// <summary>The ticket keys the task record names, sorted; empty when it names none.</summary>
         public readonly IReadOnlyList<string> IssueKeys;
 
@@ -52,7 +54,13 @@ namespace Factory.Data
         }
 
         public FactoryBox(string taskId, string title, string project, string laneId, string stage, bool blockResolved, IReadOnlyList<string> issueKeys)
+            : this(taskId, title, project, laneId, stage, blockResolved, issueKeys, false)
         {
+        }
+
+        public FactoryBox(string taskId, string title, string project, string laneId, string stage, bool blockResolved, IReadOnlyList<string> issueKeys, bool reportedBlocked)
+        {
+            ReportedBlocked = reportedBlocked;
             IssueKeys = issueKeys ?? new string[0];
             TaskId = taskId;
             Title = title;

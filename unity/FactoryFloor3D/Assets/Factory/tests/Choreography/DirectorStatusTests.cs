@@ -30,9 +30,14 @@ namespace Factory.Tests.Choreography
 
         [TestCase("working", null, "Glyph_Work")]
         [TestCase("waiting", null, "Glyph_Waiting")]
-        [TestCase("blocked", null, "Glyph_Blocked")]
+        [TestCase("blocked", null, null)]
+        [TestCase("blocked", "'reported_blocked':false", null)]
+        [TestCase("blocked", "'reported_blocked':'true'", null)]
+        [TestCase("blocked", "'reported_blocked':true", "Glyph_Blocked")]
+        [TestCase("blocked", "'reported_blocked':true,'block_resolved':true", null)]
+        [TestCase("blocked", "'reported_blocked':true,'block_resolved':'true'", "Glyph_Blocked")]
         [TestCase("blocked", "'block_resolved':true", null)]
-        [TestCase("blocked", "'block_resolved':'true'", "Glyph_Blocked")]
+        [TestCase("working", "'reported_blocked':true", "Glyph_Work")]
         [TestCase("working", "'block_resolved':true", "Glyph_Work")]
         [TestCase("idle", null, null)]
         [TestCase(null, null, null)]
@@ -54,7 +59,7 @@ namespace Factory.Tests.Choreography
         public void ThePadlockHangsOverTheBoxAndFacesTheCamera()
         {
             harness = new DirectorHarness();
-            harness.Adopt(PayloadWith("blocked"));
+            harness.Adopt(PayloadWith("blocked", "'reported_blocked':true"));
 
             harness.Pump(0.1f);
 
@@ -99,7 +104,7 @@ namespace Factory.Tests.Choreography
         public void AReplayShowsTheWorkAnimationWhateverTheLaneReports()
         {
             harness = new DirectorHarness();
-            harness.Adopt(PayloadWith("blocked"));
+            harness.Adopt(PayloadWith("blocked", "'reported_blocked':true"));
             harness.Replay("t1");
 
             Assert.IsTrue(harness.PumpUntil(() => harness.FinishedSteps == 2, 6f));
@@ -112,10 +117,10 @@ namespace Factory.Tests.Choreography
         public void ARefreshThatReportsABlockResolvedClearsOnlyThatPadlock()
         {
             harness = new DirectorHarness();
-            harness.Adopt(PayloadWith("blocked"));
+            harness.Adopt(PayloadWith("blocked", "'reported_blocked':true"));
             Assert.IsNotNull(harness.Find("Glyph_Blocked"));
 
-            harness.Adopt(PayloadWith("blocked", "'block_resolved':true"));
+            harness.Adopt(PayloadWith("blocked", "'reported_blocked':true,'block_resolved':true"));
 
             Assert.IsNull(harness.Find("Glyph_Blocked"));
         }
@@ -130,7 +135,7 @@ namespace Factory.Tests.Choreography
             harness.Adopt(PayloadWith("waiting"));
             Assert.AreSame(before, harness.Find("Glyph_Waiting"), "the same scene keeps its loop");
 
-            harness.Adopt(PayloadWith("blocked"));
+            harness.Adopt(PayloadWith("blocked", "'reported_blocked':true"));
             Assert.IsNull(harness.Find("Glyph_Waiting"));
             Assert.IsNotNull(harness.Find("Glyph_Blocked"));
         }
