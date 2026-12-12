@@ -111,6 +111,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-12 | `aio-folder-path.md` | HIGH | da.loop@2026-12-03.1 | 5,maxparallel1 | 1 (test-writer ×4) | 0 | 1 | 0 | ≥473k | unavailable | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-12 | `aio-case-title.md` | HIGH | da.loop@2026-12-03.1 | 4,maxparallel1 | 1 (test-writer ×2) | 0 | 0 | 0 | ≥234k | unavailable | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-12 | `aio-cycle-no-sprint.md` | HIGH | da.loop@2026-12-03.1 | 4,maxparallel1 | 1 (test-writer ×2) | 0 | 0 | 0 | ≥224k | unavailable | 0 / 0 / 0 / 0 | 0 |
+| 2026-12-12 | `jira-parent-statuses.md` | HIGH | da.loop@2026-12-03.1 | 2,maxparallel1 | 0 | 1 | 0 | 0 | ≥187k | unavailable | 0 / 0 / 0 / 0 | 0 |
 
 ## Lessons
 
