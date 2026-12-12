@@ -49,6 +49,7 @@ htmlcov/
 /.watch-factory.lock
 /telemetry/
 /orphans/
+/aio/
 
 # Live mailbox installation in a checkout that is also the mailbox root; the tracked source is under workspace/
 /.agents/skills/mailbox-*/
