@@ -91,6 +91,11 @@ namespace Factory.Floor
 
     public sealed class LaneAnchors
     {
+        internal static readonly Color FreeSignColor = FloorMaterials.Rgb(0x2e7d32);
+        static readonly Color BusySignColor = FloorMaterials.Rgb(0xc62828);
+
+        Material signMaterial;
+
         internal LaneAnchors(int index, string id, string label)
         {
             Index = index;
@@ -114,6 +119,23 @@ namespace Factory.Floor
         public PortalAnchors InGate { get; internal set; }
         public PortalAnchors OutDoor { get; internal set; }
         public CarAnchors Car { get; internal set; }
+        /// <summary>Whether the lane's name sign shows its worker as busy (red); a fresh floor's signs are free (green).</summary>
+        public bool Busy { get; private set; }
+
+        internal void BindSign(Material material)
+        {
+            signMaterial = material;
+        }
+
+        /// <summary>Colours the name sign board red while the worker is busy and green while it is free.</summary>
+        public void SetBusy(bool busy)
+        {
+            Busy = busy;
+            if (signMaterial != null && signMaterial.HasProperty("_BaseColor"))
+            {
+                signMaterial.SetColor("_BaseColor", busy ? BusySignColor : FreeSignColor);
+            }
+        }
 
         public Vector3 GetSlotPosition(int slot)
         {

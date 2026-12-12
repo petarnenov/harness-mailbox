@@ -107,6 +107,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-12 | `factory-status-sync.md` | HIGH | da.loop@2026-12-03.1 | 5,maxparallel1 | 1 (writer anchor fallback) | 0 | 1 (R1 F1 README, resolved) | 0 | ≥935k | ≈67m | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-12 | `factory-review-fixes.md` | HIGH | da.loop@2026-12-03.1 | 4,maxparallel1 | 1 (Unity padlock test ×3) | 0 | 0 | 0 | ≥291k | ≈28m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-12 | `factory-anchor-rank.md` | MEDIUM | da.loop@2026-12-03.1 | 4,maxparallel1 | 0 | 0 | 0 | 0 | ≥175k | ≈13m | 0 / 0 / 0 / 0 | 0 |
+| 2026-12-12 | `factory-worker-sign-busy.md` | MEDIUM | da.loop@2026-12-03.1 | 4,maxparallel1 | 0 | 0 | 0 | 0 | ≥222k | ≈14m | 0 / 0 / 0 / 0 | 0 |
 
 ## Lessons
 

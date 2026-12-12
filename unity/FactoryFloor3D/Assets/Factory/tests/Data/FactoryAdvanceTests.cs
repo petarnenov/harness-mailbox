@@ -234,6 +234,22 @@ namespace Factory.Tests.Data
             Assert.AreEqual(expected, FactoryAdvance.LaneActivity(TestData.Lane("s1", status), false));
         }
 
+        [TestCase("working", false, true)]
+        [TestCase("waiting", false, true)]
+        [TestCase("blocked", false, true)]
+        [TestCase("idle", false, false)]
+        [TestCase(null, false, false)]
+        [TestCase("bogus", false, false)]
+        [TestCase("idle", true, true)]
+        [TestCase(null, true, true)]
+        public void ALaneIsBusyWhenWorkingWaitingBlockedOrReplaying(string status, bool replaying, bool expected)
+        {
+            FactoryLane lane = TestData.Plan(TestData.PayloadJson(
+                TestData.LaneJson("s1", "alpha", "Ada", status == null ? null : TestData.StatusJson(status)), string.Empty, string.Empty)).Lanes[0];
+
+            Assert.AreEqual(expected, FactoryAdvance.LaneBusy(lane, replaying));
+        }
+
         [Test]
         public void ResolvedBlockIsShownOnlyOutsideAReplay()
         {

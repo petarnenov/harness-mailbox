@@ -411,6 +411,79 @@ namespace Factory.Tests.Floor
             return part.GetComponent<Renderer>().sharedMaterial.GetColor("_BaseColor");
         }
 
+        static Renderer SignPartOf(LaneAnchors lane, string partName)
+        {
+            return lane.Root.Find("LaneSign").Find(partName).GetComponent<Renderer>();
+        }
+
+        static Color SignBoardColorOf(LaneAnchors lane)
+        {
+            return SignPartOf(lane, "SignBoard").sharedMaterial.GetColor("_BaseColor");
+        }
+
+        static void AssertColour(Color expected, Color actual, string message)
+        {
+            Assert.AreEqual(expected.r, actual.r, 1e-3f, message + " red");
+            Assert.AreEqual(expected.g, actual.g, 1e-3f, message + " green");
+            Assert.AreEqual(expected.b, actual.b, 1e-3f, message + " blue");
+        }
+
+        static readonly Color Red = FloorMaterials.Rgb(0xc62828);
+
+        [Test]
+        public void AFreshFloorsLaneSignsAreGreenAndNotBusy()
+        {
+            fixture = new FloorFixture(2);
+
+            foreach (LaneAnchors lane in fixture.Floor.Lanes)
+            {
+                Assert.IsFalse(lane.Busy, "lane " + lane.Index);
+                AssertColour(LaneAnchors.FreeSignColor, SignBoardColorOf(lane), "lane " + lane.Index + " sign");
+            }
+        }
+
+        [Test]
+        public void ABusyLaneSignTurnsRedAndTurnsGreenAgainWhenFree()
+        {
+            fixture = new FloorFixture(1);
+            LaneAnchors lane = fixture.Floor.Lanes[0];
+
+            lane.SetBusy(true);
+            Assert.IsTrue(lane.Busy);
+            AssertColour(Red, SignBoardColorOf(lane), "busy sign");
+
+            lane.SetBusy(false);
+            Assert.IsFalse(lane.Busy);
+            AssertColour(LaneAnchors.FreeSignColor, SignBoardColorOf(lane), "free sign");
+        }
+
+        [Test]
+        public void LaneSignsAreColouredIndependently()
+        {
+            fixture = new FloorFixture(2);
+
+            fixture.Floor.Lanes[1].SetBusy(true);
+
+            AssertColour(LaneAnchors.FreeSignColor, SignBoardColorOf(fixture.Floor.Lanes[0]), "lane 0 sign");
+            AssertColour(Red, SignBoardColorOf(fixture.Floor.Lanes[1]), "lane 1 sign");
+            Assert.IsFalse(fixture.Floor.Lanes[0].Busy);
+            Assert.IsTrue(fixture.Floor.Lanes[1].Busy);
+        }
+
+        [Test]
+        public void TheSignLabelStaysWhiteAndThePostsStayDarkMetalWhenBusy()
+        {
+            fixture = new FloorFixture(1);
+            LaneAnchors lane = fixture.Floor.Lanes[0];
+            Color postBefore = SignPartOf(lane, "SignPost").sharedMaterial.GetColor("_BaseColor");
+
+            lane.SetBusy(true);
+
+            AssertColour(Color.white, lane.LabelText.color, "label");
+            AssertColour(FloorMaterials.Rgb(0x2b3138), SignPartOf(lane, "SignPost").sharedMaterial.GetColor("_BaseColor"), "post");
+            AssertColour(postBefore, SignPartOf(lane, "SignPost").sharedMaterial.GetColor("_BaseColor"), "post unchanged");
+        }
+
         [Test]
         public void ApplyThemeChangesTheFloorTheme()
         {

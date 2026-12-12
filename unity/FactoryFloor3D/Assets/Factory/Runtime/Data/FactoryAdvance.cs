@@ -120,6 +120,12 @@ namespace Factory.Data
             return status != null && status != FactoryConstants.StatusIdle ? status : null;
         }
 
+        /// <summary>Whether the lane's worker is busy: working, waiting or blocked (a replay counts as busy).</summary>
+        public static bool LaneBusy(FactoryLane lane, bool replaying)
+        {
+            return LaneActivity(lane, replaying) != null;
+        }
+
         /// <summary>Whether a box shows its resolved-block mark; replays never do.</summary>
         public static bool ShowsBlockResolved(FactoryBox box, bool replaying)
         {
