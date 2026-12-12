@@ -55,6 +55,47 @@ namespace Factory.Tests.Choreography
             }
         }
 
+        static string TwoLanePayload(string firstStatus, string secondStatus)
+        {
+            string lanes = TestData.LaneJson("s1", "alpha", "Ada", TestData.StatusJson(firstStatus)) + "," + TestData.LaneJson("s2", "beta", "Bob", TestData.StatusJson(secondStatus));
+            return TestData.PayloadJson(lanes, TestData.BoxJson("t1", "s1"), string.Empty);
+        }
+
+        static Color SignColourOf(DirectorHarness director, int laneIndex)
+        {
+            return director.Floor.Lanes[laneIndex].Root.Find("LaneSign").Find("SignBoard").GetComponent<Renderer>().sharedMaterial.GetColor("_BaseColor");
+        }
+
+        [Test]
+        public void ABusyLaneSignIsRedWhileAnIdleLaneSignIsGreen()
+        {
+            harness = new DirectorHarness();
+
+            harness.Adopt(TwoLanePayload("working", "idle"));
+
+            Assert.IsTrue(harness.Floor.Lanes[0].Busy);
+            Assert.IsFalse(harness.Floor.Lanes[1].Busy);
+            Assert.AreEqual(FloorMaterials.Rgb(0xc62828).r, SignColourOf(harness, 0).r, 1e-3f);
+            Assert.AreEqual(LaneAnchors.FreeSignColor.g, SignColourOf(harness, 1).g, 1e-3f);
+            Assert.AreEqual(LaneAnchors.FreeSignColor.r, SignColourOf(harness, 1).r, 1e-3f);
+        }
+
+        [Test]
+        public void ALaneSignFollowsRefreshesThatChangeTheBusyState()
+        {
+            harness = new DirectorHarness();
+            harness.Adopt(TwoLanePayload("idle", "idle"));
+            Assert.IsFalse(harness.Floor.Lanes[0].Busy);
+
+            harness.Adopt(TwoLanePayload("working", "idle"));
+            Assert.IsTrue(harness.Floor.Lanes[0].Busy, "turns busy");
+            Assert.AreEqual(FloorMaterials.Rgb(0xc62828).r, SignColourOf(harness, 0).r, 1e-3f);
+
+            harness.Adopt(TwoLanePayload("idle", "idle"));
+            Assert.IsFalse(harness.Floor.Lanes[0].Busy, "turns free again");
+            Assert.AreEqual(LaneAnchors.FreeSignColor.r, SignColourOf(harness, 0).r, 1e-3f);
+        }
+
         [Test]
         public void ThePadlockHangsOverTheBoxAndFacesTheCamera()
         {

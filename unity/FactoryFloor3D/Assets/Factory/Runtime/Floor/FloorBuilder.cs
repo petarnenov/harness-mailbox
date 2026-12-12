@@ -65,8 +65,9 @@ namespace Factory.Floor
                 InGate = GateBuilder.BuildInGate(lane),
                 OutDoor = GateBuilder.BuildOutDoor(lane),
                 Car = CarBuilder.Build(lane, floorLocal),
-                LabelText = BuildLabel(lane, spec)
+                LabelText = BuildLabel(lane, spec, out Material signMaterial)
             };
+            anchors.BindSign(signMaterial);
             BeltBuilder.BuildAisleLines(lane);
             return anchors;
         }
@@ -87,7 +88,7 @@ namespace Factory.Floor
             return positions;
         }
 
-        static TextMesh BuildLabel(LaneContext lane, LaneSpec spec)
+        static TextMesh BuildLabel(LaneContext lane, LaneSpec spec, out Material signMaterial)
         {
             FloorMaterials materials = lane.Materials;
             Transform sign = new GameObject("LaneSign").transform;
@@ -97,7 +98,8 @@ namespace Factory.Floor
             {
                 Shapes.Box(sign, "SignPost", new Vector3(LabelBoardCentreX + side * (LabelBoardWidth * 0.5f - 0.1f), LabelHeight * 0.5f, 0.05f), new Vector3(0.06f, LabelHeight, 0.06f), materials.DarkMetal);
             }
-            Shapes.Box(sign, "SignBoard", new Vector3(LabelBoardCentreX, LabelHeight, 0.02f), new Vector3(LabelBoardWidth, 0.5f, 0.04f), materials.DarkMetal);
+            signMaterial = materials.CreateLit("LaneSign", LaneAnchors.FreeSignColor, 0f, 0.35f);
+            Shapes.Box(sign, "SignBoard", new Vector3(LabelBoardCentreX, LabelHeight, 0.02f), new Vector3(LabelBoardWidth, 0.5f, 0.04f), signMaterial);
             return Labels.Create(sign, "LaneLabel", Labels.Trim(spec.Label, MaxLabelLength), new Vector3(LabelBoardCentreX, LabelHeight, -0.01f), LabelCharacterSize, Color.white);
         }
 

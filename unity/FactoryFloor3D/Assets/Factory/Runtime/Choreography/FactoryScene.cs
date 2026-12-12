@@ -29,6 +29,7 @@ namespace Factory.Choreography
             castRoot.transform.SetParent(root, false);
             Cast = CastBuilder.Build(plan.Lanes, floor, castRoot.transform);
             IndexPlan(plan);
+            ColourLaneSigns(plan, floor, replaying);
             Marker = RefuseMarker.Create(castRoot.transform);
             RedMoney = MoneyBurst.Create(castRoot.transform, "RedMoney", new Color(1f, 0.2f, 0.15f));
             GreenMoney = MoneyBurst.Create(castRoot.transform, "GreenMoney", new Color(0.2f, 0.9f, 0.3f));
@@ -102,6 +103,14 @@ namespace Factory.Choreography
                 lighting.Dispose();
                 floor.Dispose();
                 throw;
+            }
+        }
+
+        static void ColourLaneSigns(FactoryPlan plan, FloorLayoutResult floor, bool replaying)
+        {
+            for (int index = 0; index < plan.Lanes.Count; index++)
+            {
+                floor.Lanes[index].SetBusy(FactoryAdvance.LaneBusy(plan.Lanes[index], replaying));
             }
         }
 
