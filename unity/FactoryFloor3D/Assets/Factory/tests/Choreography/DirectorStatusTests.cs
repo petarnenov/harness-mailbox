@@ -126,6 +126,30 @@ namespace Factory.Tests.Choreography
         }
 
         [Test]
+        public void ARefreshMovingTheReportedBlockedMarkToAnotherBoxMovesThePadlockOfAStillBlockedLane()
+        {
+            string Payload(string firstExtra, string secondExtra)
+            {
+                string lanes = TestData.LaneJson("s1", "alpha", "Ada", TestData.StatusJson("blocked"));
+                string boxes = TestData.BoxJson("t1", "s1", firstExtra) + "," + TestData.BoxJson("t2", "s1", secondExtra);
+                string events = TestData.EventJson("e1", "t1", "enter", "investigating") + "," + TestData.EventJson("e2", "t2", "enter", "investigating")
+                    + "," + TestData.EventJson("e3", "t2", "move", "implementation");
+                return TestData.PayloadJson(lanes, boxes, events);
+            }
+            harness = new DirectorHarness();
+            harness.Adopt(Payload("'reported_blocked':true", null));
+            harness.Pump(0.1f);
+            Vector3 overT1 = harness.SpotFor(0, 0, 0) + Vector3.up * StatusLoops.PadlockHeight;
+            Assert.AreEqual(0f, Vector3.Distance(overT1, harness.Find("Glyph_Blocked").position), 1e-3f, "the padlock hangs over t1");
+
+            harness.Adopt(Payload(null, "'reported_blocked':true"));
+            harness.Pump(0.1f);
+            Vector3 overT2 = harness.SpotFor(0, 1, 0) + Vector3.up * StatusLoops.PadlockHeight;
+
+            Assert.AreEqual(0f, Vector3.Distance(overT2, harness.Find("Glyph_Blocked").position), 1e-3f, "the padlock moved over t2");
+        }
+
+        [Test]
         public void AnEquivalentRefreshKeepsTheSameLoopAndAChangedReportReplacesIt()
         {
             harness = new DirectorHarness();

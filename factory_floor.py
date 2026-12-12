@@ -259,7 +259,8 @@ def latest_moment(pairs):
 def derived_stage_moments(source, record, decisions, stage, warnings):
     """(stage, moment) pairs the records of a delivery without history evidence, unordered; moments may be None.
 
-    The delivery_stage anchor is timed updated_at, else created_at, else the latest other derived moment; it warns only when none exists.
+    The delivery_stage anchor is timed updated_at, else created_at, but never earlier than the latest other derived moment;
+    without an own time it takes that latest moment, and it warns only when none exists.
     Unreadable dispatched_at/merged_at warn once for the delivery; a stage-bearing decision without a readable time warns
     once for itself unless it is a refusal (refusal_events warns for those)."""
     pairs = [('investigating', utc_moment(record.get('dispatched_at'))), ('verification', utc_moment(record.get('merged_at')))]
@@ -268,7 +269,7 @@ def derived_stage_moments(source, record, decisions, stage, warnings):
     pairs += [(decision_stage(found), decision_moment(found)) for _, found in decisions]
     warnings += [f'{decision_source}: {MALFORMED_EVENT}' for decision_source, found in decisions
                  if decision_stage(found) and decision_moment(found) is None and not is_refusal(found)]
-    anchor = anchor_moment(record) or latest_moment(pairs)
+    anchor = max(filter(None, [anchor_moment(record), latest_moment(pairs)]), default=None)
     if unreadable_delivery_time or anchor is None:
         warnings.append(f'{source}: {MALFORMED_EVENT}')
     return pairs + [(stage, anchor)]

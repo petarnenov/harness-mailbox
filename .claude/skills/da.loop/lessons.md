@@ -105,6 +105,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-11 | `20261211T0610Z-team-safe-stop.md` | HIGH | da.loop@2026-12-03.1 | 8,maxparallel1 | 2 (writer V1, R1/R2) | 0 | 2 (spec r1, final r1/r2 on C1a; resolved) | 0 | ≥930k | ≈50m | 0 / 0 / 0 / 0 | 2 |
 | 2026-12-12 | `claude-ccm-launch.md` | MEDIUM | da.loop@2026-12-03.1 | 4,maxparallel1 | 1 (test-writer lock fix) | 0 | 1 (R1 F1 C4, resolved) | 0 | ≥267k | ≈27m | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-12 | `factory-status-sync.md` | HIGH | da.loop@2026-12-03.1 | 5,maxparallel1 | 1 (writer anchor fallback) | 0 | 1 (R1 F1 README, resolved) | 0 | ≥935k | ≈67m | 0 / 0 / 0 / 0 | 1 |
+| 2026-12-12 | `factory-review-fixes.md` | HIGH | da.loop@2026-12-03.1 | 4,maxparallel1 | 1 (Unity padlock test ×3) | 0 | 0 | 0 | ≥291k | ≈28m | 0 / 0 / 0 / 0 | 0 |
 
 ## Lessons
 

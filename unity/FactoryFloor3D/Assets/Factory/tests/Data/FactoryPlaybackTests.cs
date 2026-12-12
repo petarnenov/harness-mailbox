@@ -93,7 +93,7 @@ namespace Factory.Tests.Data
 
             string key = FactoryPlayback.SceneKey(plan, string.Empty, 1);
 
-            Assert.AreEqual(TestData.Q("[[['s1','alpha',null,false]],[['t1','s1',false]],[['e1','" + TestData.At + "','t1','enter','investigating',null]]]"), key);
+            Assert.AreEqual(TestData.Q("[[['s1','alpha',null,false]],[['t1','s1',false,false]],[['e1','" + TestData.At + "','t1','enter','investigating',null]]]"), key);
         }
 
         [Test]
@@ -134,6 +134,17 @@ namespace Factory.Tests.Data
 
             Assert.AreEqual(FactoryPlayback.SceneKey(blocked, "t1", 0), FactoryPlayback.SceneKey(idle, "t1", 0));
             Assert.AreNotEqual(FactoryPlayback.SceneKey(blocked, string.Empty, 0), FactoryPlayback.SceneKey(idle, string.Empty, 0));
+        }
+
+        [Test]
+        public void SceneKeyShowsTheReportedBlockedMarkOnlyOutsideAReplay()
+        {
+            string lane = TestData.LaneJson("s1");
+            FactoryPlan marked = Plan(lane, TestData.BoxJson("t1", "s1", "'reported_blocked':true"));
+            FactoryPlan plain = Plan(lane, TestData.BoxJson("t1", "s1"));
+
+            Assert.AreNotEqual(FactoryPlayback.SceneKey(marked, string.Empty, 0), FactoryPlayback.SceneKey(plain, string.Empty, 0));
+            Assert.AreEqual(FactoryPlayback.SceneKey(marked, "t1", 0), FactoryPlayback.SceneKey(plain, "t1", 0));
         }
 
         [Test]

@@ -882,6 +882,19 @@ class DerivedTransitionTests(FactoryCase):
         self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(2)), ('move', 'review', stamp(2))], self.moves())
         self.assertEqual([], self.payload()['warnings'])
 
+    def test_a_complete_delivery_without_history_exits_at_the_dispatch_when_created_at_precedes_it(self):
+        self.delivery(delivery_stage='complete', created_at='2026-01-01T00:00:00Z', dispatched_at='2026-01-02T00:00:00Z')
+        self.assertEqual([('enter', 'investigating', '2026-01-02T00:00:00Z'), ('exit', 'investigating', '2026-01-02T00:00:00Z')], self.moves())
+
+    def test_a_station_anchor_never_precedes_the_dispatch_when_created_at_is_earlier(self):
+        self.delivery(delivery_stage='implementation', created_at='2026-01-01T00:00:00Z', dispatched_at='2026-01-02T00:00:00Z')
+        self.assertEqual([('enter', 'investigating', '2026-01-02T00:00:00Z'), ('move', 'implementation', '2026-01-02T00:00:00Z')], self.moves())
+
+    def test_an_anchor_updated_later_than_every_other_moment_keeps_its_own_time(self):
+        self.delivery(delivery_stage='implementation', created_at='2026-01-01T00:00:00Z', dispatched_at='2026-01-02T00:00:00Z',
+                      updated_at='2026-01-05T00:00:00Z')
+        self.assertEqual([('enter', 'investigating', '2026-01-02T00:00:00Z'), ('move', 'implementation', '2026-01-05T00:00:00Z')], self.moves())
+
     def test_a_decision_that_evidences_no_stage_does_not_time_the_anchor(self):
         self.delivery(delivery_stage='implementation', dispatched_at=stamp(1))
         self.decide('note', 'note', 'accepted', 50)

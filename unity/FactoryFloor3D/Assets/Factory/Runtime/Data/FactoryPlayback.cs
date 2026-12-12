@@ -95,7 +95,7 @@ namespace Factory.Data
             for (int index = 0; index < plan.Boxes.Count; index++)
             {
                 FactoryBox box = plan.Boxes[index];
-                AppendItem(key, index, Array(Quote(box.TaskId), Quote(box.LaneId), Bool(FactoryAdvance.ShowsBlockResolved(box, replaying))));
+                AppendItem(key, index, Array(Quote(box.TaskId), Quote(box.LaneId), Bool(FactoryAdvance.ShowsBlockResolved(box, replaying)), Bool(!replaying && box.ReportedBlocked)));
             }
             key.Append("],[");
             int limit = System.Math.Min(System.Math.Max(0, stepCount), plan.Steps.Count);
