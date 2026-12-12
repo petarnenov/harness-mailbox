@@ -108,6 +108,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-12 | `factory-review-fixes.md` | HIGH | da.loop@2026-12-03.1 | 4,maxparallel1 | 1 (Unity padlock test ×3) | 0 | 0 | 0 | ≥291k | ≈28m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-12 | `factory-anchor-rank.md` | MEDIUM | da.loop@2026-12-03.1 | 4,maxparallel1 | 0 | 0 | 0 | 0 | ≥175k | ≈13m | 0 / 0 / 0 / 0 | 0 |
 | 2026-12-12 | `factory-worker-sign-busy.md` | MEDIUM | da.loop@2026-12-03.1 | 4,maxparallel1 | 0 | 0 | 0 | 0 | ≥222k | ≈14m | 0 / 0 / 0 / 0 | 0 |
+| 2026-12-12 | `aio-folder-path.md` | HIGH | da.loop@2026-12-03.1 | 5,maxparallel1 | 1 (test-writer ×4) | 0 | 1 | 0 | ≥473k | unavailable | 0 / 0 / 0 / 0 | 1 |
 
 ## Lessons
 
