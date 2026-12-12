@@ -201,6 +201,7 @@ The AIO write exception and its two moments (PR opened, post-merge verification)
 - The folder structure is built like the other products in AIO, with Billing and Trading as the model: analyse how they are built first and keep the AI project analogous to them semantically and logically, within what AIO supports. `aio_sync.py` takes the folder path of any depth as `folder_path` in its manifest.
 - A folder is created only when there are scenarios to fill it.
 - Automation or manual is marked in the case's field for it, not by a folder.
+- Case titles follow the newer Trading cases: `Functionality: behaviour - ref. GEO-xxxxx`. The manifest gives `Functionality: behaviour` as the criterion title and `aio_sync.py` appends the reference.
 
 ### Import the full scope
 

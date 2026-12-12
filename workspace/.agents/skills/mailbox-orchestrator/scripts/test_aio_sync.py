@@ -16,6 +16,8 @@ import aio_sync
 from aio_sync import main
 
 EPIC, STORY = 'Data Insights MCP (GEO-1)', 'GEO-2 Story'
+CASE_TITLE = 'Denied gets 403 - ref. GEO-3'
+LONGER_TITLE = 'Extended: ' + CASE_TITLE + ' and more'
 JUNIT = """<testsuite>
   <testcase classname="com.x.AdmissionFilterTest" name="denies()"/>
   <testcase classname="com.x.ApplicationTest" name="challenge"><failure/></testcase>
@@ -29,11 +31,13 @@ class FakeAio:
     def __init__(self, folders=None, cases=None, cycles=None):
         self.folders, self.cases, self.cycles = folders or [], cases or [], cycles or []
         self.writes = []
+        self.case_searches = []
 
     def call(self, method, path, body=None):
         if method == 'GET' and path == '/testcase/folder':
             return self.folders
         if path == '/testcase/search':
+            self.case_searches.append(body)
             folder = body['folderID']['list'][0]
             return {'items': [c for c in self.cases if c['folder'] == folder and body['title']['value'] in c['title']]}
         if path == '/testcycle/search':
@@ -87,19 +91,19 @@ class AioSyncTest(unittest.TestCase):
         (_, _, folder), (_, path, case) = fake.writes
         self.assertEqual(folder['folderHierarchy'], [EPIC, STORY])
         self.assertEqual(path, '/testcase')
-        self.assertEqual(case['title'], '[3-AC1] Denied gets 403')
+        self.assertEqual(case['title'], CASE_TITLE)
         self.assertEqual(case['jiraRequirementIDs'], ['GEO-3'])
         self.assertEqual(case['automationKey'], 'AdmissionFilterTest#denies')
         self.assertEqual(case['folder'], {'ID': 77})
         self.assertEqual(case['scriptType'], {'ID': 1})
 
     def test_apply_updates_an_existing_case_instead_of_duplicating(self):
-        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': '[3-AC1] old'}])
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
         self.run_sync(fake, 'cases', '--apply')
         self.assertEqual([(m, p) for m, p, _ in fake.writes], [('PATCH', '/testcase/GEO-TC-5/detail')])
 
     def test_cycle_records_junit_status_and_attaches_evidence(self):
-        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': '[3-AC1] x'}])
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
         plan = self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
         self.assertTrue(plan[0]['title'].endswith('Sprint 21 GEO-3') and plan[0]['title'].startswith('AI '))
         run = next(w for w in fake.writes if 'testrun' in w[1])
@@ -109,7 +113,7 @@ class AioSyncTest(unittest.TestCase):
 
     def test_cycle_marks_a_criterion_failed_when_any_test_failed(self):
         self.manifest['criteria'][0]['tests'].append('ApplicationTest#challenge')
-        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': '[3-AC1] x'}])
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
         plan = self.run_sync(fake, 'cycle', '--sprint', '21')
         self.assertEqual(next(p for p in plan if p['action'] == 'record_run')['status'], 'Failed')
         self.assertEqual(fake.writes, [])
@@ -123,7 +127,7 @@ class AioSyncTest(unittest.TestCase):
             self.run_sync(FakeAio(self.existing_tree()), 'cycle', '--sprint', '21')
 
     def test_a_parameterized_method_resolves_to_its_class_and_any_class_failure_fails_it(self):
-        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': '[3-AC1] x'}])
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
         self.manifest['criteria'][0]['tests'] = ['RateLimitHttpTest#sixtyCallsAreAdmitted']
         plan = self.run_sync(fake, 'cycle', '--sprint', '21')
         self.assertEqual(next(p for p in plan if p['action'] == 'record_run')['status'], 'Passed')
@@ -137,7 +141,7 @@ class AioSyncTest(unittest.TestCase):
         report = self.dir / 'report.json'
         report.write_text('{}')
         self.manifest['reported_evidence'] = [str(report)]
-        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': '[3-AC1] x'}])
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
         plan = self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
         run = next(w for w in fake.writes if 'testrun' in w[1])
         self.assertEqual(run[2]['testRunStatus'], 'Passed')
@@ -145,7 +149,7 @@ class AioSyncTest(unittest.TestCase):
 
     def test_a_reported_failure_overrides_a_passing_junit_result(self):
         self.manifest['reported_results'] = {self.manifest['criteria'][0]['tests'][0]: 'failed'}
-        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': '[3-AC1] x'}])
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
         plan = self.run_sync(fake, 'cycle', '--sprint', '21')
         self.assertEqual(next(p for p in plan if p['action'] == 'record_run')['status'], 'Failed')
         self.manifest['reported_results'] = {'x#y': 'flaky'}
@@ -153,7 +157,7 @@ class AioSyncTest(unittest.TestCase):
             self.run_sync(fake, 'cycle', '--sprint', '21')
 
     def test_a_rerun_resumes_from_the_ledger_without_duplicating_runs_or_attachments(self):
-        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': '[3-AC1] x'}],
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}],
                        [{'key': 'GEO-CY-9', 'title': f'AI {datetime.now(timezone.utc).year} Sprint 21 GEO-3'}])
         ledger = self.dir / 'aio' / 'ledger' / 'GEO-3-sprint-21.json'
         ledger.parent.mkdir(parents=True)
@@ -220,7 +224,7 @@ class AioSyncTest(unittest.TestCase):
                 self.assertEqual(folder_write, ('PUT', '/testcase/folder/hierarchy', {'folderHierarchy': names}))
                 self.assertEqual(case_write[1], '/testcase')
                 self.assertEqual(case_write[2]['folder'], {'ID': 77})
-                self.assertEqual(case_write[2]['title'], '[3-AC1] Denied gets 403')
+                self.assertEqual(case_write[2]['title'], CASE_TITLE)
                 self.assertEqual(case_write[2]['jiraRequirementIDs'], ['GEO-3'])
                 self.assertEqual(case_write[2]['automationKey'], 'AdmissionFilterTest#denies')
 
@@ -236,7 +240,7 @@ class AioSyncTest(unittest.TestCase):
     def test_cases_apply_updates_the_case_found_in_the_deep_leaf_folder(self):
         names = ['Area', 'Epic', 'Story']
         self.use_folder_path(names)
-        fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 40, 'title': '[3-AC1] old'}])
+        fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 40, 'title': CASE_TITLE}])
         self.run_sync(fake, 'cases', '--apply')
         self.assertEqual([(m, p) for m, p, _ in fake.writes], [('PATCH', '/testcase/GEO-TC-5/detail')])
 
@@ -245,7 +249,7 @@ class AioSyncTest(unittest.TestCase):
             with self.subTest(depth=len(names)):
                 self.use_folder_path(names)
                 self.manifest['revision'] = f'rev-depth-{len(names)}'
-                fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 40, 'title': '[3-AC1] x'}])
+                fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 40, 'title': CASE_TITLE}])
                 self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
                 run = next(w for w in fake.writes if 'testrun' in w[1])
                 self.assertEqual(run[2]['testRunStatus'], 'Passed')
@@ -254,7 +258,7 @@ class AioSyncTest(unittest.TestCase):
     def test_cycle_does_not_find_cases_outside_the_deep_folder(self):
         names = ['Area', 'Epic', 'Story']
         self.use_folder_path(names)
-        fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 39, 'title': '[3-AC1] x'}])
+        fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 39, 'title': CASE_TITLE}])
         with self.assertRaisesRegex(ValueError, 'Run `cases --apply` first'):
             self.run_sync(fake, 'cycle', '--sprint', '21')
 
@@ -272,6 +276,80 @@ class AioSyncTest(unittest.TestCase):
         fake = FakeAio(self.existing_tree())
         self.run_sync(fake, 'cases', '--apply')
         self.assertEqual(fake.writes[0], ('PUT', '/testcase/folder/hierarchy', {'folderHierarchy': ['Other']}))
+
+    def test_a_created_case_is_titled_with_the_issue_reference_and_no_id_prefix(self):
+        fake = FakeAio()
+        self.run_sync(fake, 'cases', '--apply')
+        created = next(body for method, path, body in fake.writes if path == '/testcase')
+        self.assertEqual(created['title'], 'Denied gets 403 - ref. GEO-3')
+        self.assertFalse(created['title'].startswith('['))
+
+    def test_an_updated_case_keeps_the_issue_reference_title_and_no_id_prefix(self):
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
+        plan = self.run_sync(fake, 'cases', '--apply')
+        patched = next(body for method, path, body in fake.writes if method == 'PATCH')
+        self.assertEqual(patched['title'], 'Denied gets 403 - ref. GEO-3')
+        self.assertFalse(patched['title'].startswith('['))
+        self.assertEqual(plan[0]['title'], 'Denied gets 403 - ref. GEO-3')
+
+    def test_the_case_search_asks_for_the_folder_and_the_full_title(self):
+        fake = FakeAio(self.existing_tree())
+        self.run_sync(fake, 'cases')
+        self.assertEqual(fake.case_searches, [{'folderID': {'comparisonType': 'IN', 'list': [11]},
+                                               'title': {'comparisonType': 'CONTAINS',
+                                                         'value': 'Denied gets 403 - ref. GEO-3'}}])
+
+    def test_the_cycle_case_search_asks_for_the_folder_and_the_full_title(self):
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
+        self.run_sync(fake, 'cycle', '--sprint', '21')
+        self.assertEqual(fake.case_searches, [{'folderID': {'comparisonType': 'IN', 'list': [11]},
+                                               'title': {'comparisonType': 'CONTAINS',
+                                                         'value': 'Denied gets 403 - ref. GEO-3'}}])
+
+    def test_a_second_apply_of_an_unchanged_manifest_creates_no_second_case(self):
+        fake = FakeAio(self.existing_tree())
+        self.run_sync(fake, 'cases', '--apply')
+        created = next(body for method, path, body in fake.writes if path == '/testcase')
+        fake.cases.append({'key': 'GEO-TC-1', 'folder': 11, 'title': created['title']})
+        fake.writes.clear()
+        plan = self.run_sync(fake, 'cases', '--apply')
+        self.assertEqual([action['action'] for action in plan], ['update_case'])
+        self.assertEqual([(m, p) for m, p, _ in fake.writes], [('PATCH', '/testcase/GEO-TC-1/detail')])
+
+    def test_cycle_finds_the_case_that_has_exactly_the_issue_reference_title(self):
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
+        self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
+        run = next(w for w in fake.writes if 'testrun' in w[1])
+        self.assertIn('GEO-TC-5', run[1])
+
+    def test_a_longer_title_that_only_contains_the_case_title_is_not_matched_by_cases(self):
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-8', 'folder': 11, 'title': LONGER_TITLE}])
+        plan = self.run_sync(fake, 'cases', '--apply')
+        self.assertEqual([action['action'] for action in plan], ['create_case'])
+        self.assertEqual([(m, p) for m, p, _ in fake.writes], [('POST', '/testcase')])
+        self.assertEqual(fake.writes[0][2]['title'], CASE_TITLE)
+
+    def test_a_longer_title_that_only_contains_the_case_title_is_not_matched_by_cycle(self):
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-8', 'folder': 11, 'title': LONGER_TITLE}])
+        with self.assertRaisesRegex(ValueError, 'Run `cases --apply` first'):
+            self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
+        self.assertEqual(fake.writes, [])
+
+    def test_the_exact_case_wins_over_a_longer_title_returned_by_the_same_search(self):
+        fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-8', 'folder': 11, 'title': LONGER_TITLE},
+                                              {'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
+        self.run_sync(fake, 'cases', '--apply')
+        self.assertEqual([(m, p) for m, p, _ in fake.writes], [('PATCH', '/testcase/GEO-TC-5/detail')])
+
+    def test_manifest_criteria_with_the_same_title_are_refused_before_any_write(self):
+        for command in (('cases', '--apply'), ('cycle', '--sprint', '21', '--apply')):
+            with self.subTest(command=command[0]):
+                self.manifest['criteria'] = [dict(self.manifest['criteria'][0]),
+                                             dict(self.manifest['criteria'][0], id='3-AC2')]
+                fake = FakeAio(self.existing_tree(), [{'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}])
+                with self.assertRaisesRegex(ValueError, '^Manifest criteria titles must be unique$'):
+                    self.run_sync(fake, *command)
+                self.assertEqual(fake.writes, [])
 
     def test_a_missing_old_folder_field_is_still_reported_by_name(self):
         for field in ('epic_folder', 'story_folder'):
@@ -291,7 +369,7 @@ class AioSyncTest(unittest.TestCase):
 
 TOKEN_MARKER = 'FAKE-TOKEN-MARKER-0000'
 BODY_MARKER = 'AIO-RESPONSE-BODY-MARKER'
-CASE_ROW = {'key': 'GEO-TC-5', 'folder': 11, 'title': '[3-AC1] x'}
+CASE_ROW = {'key': 'GEO-TC-5', 'folder': 11, 'title': CASE_TITLE}
 
 
 class RecordingAio(FakeAio):
@@ -576,7 +654,8 @@ class AioSyncSafetyTest(unittest.TestCase):
 
     def test_well_formed_issue_keys_still_get_their_ledger(self):
         self.manifest['issue'] = 'AB_C1-12'
-        self.run_sync(self.fake(), 'cycle', '--sprint', '21', '--apply')
+        fake = RecordingAio(self.tree, [dict(CASE_ROW, title='Denied gets 403 - ref. AB_C1-12')])
+        self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
         self.assertTrue((self.dir / 'aio' / 'ledger' / 'AB_C1-12-sprint-21.json').is_file())
 
     @staticmethod
@@ -710,6 +789,21 @@ class AioSyncSafetyTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn(TOKEN_MARKER, text)
 
+    DUPLICATE_TITLES_LINE = 'aio_sync: Manifest criteria titles must be unique'
+
+    def test_duplicate_criterion_titles_end_with_one_fixed_line_and_no_write(self):
+        self.write_token()
+        for command, extra in (('cases', ('--apply',)), ('cycle', ('--sprint', '21', '--apply'))):
+            with self.subTest(command=command):
+                self.manifest['criteria'] = [dict(self.manifest['criteria'][0]),
+                                             dict(self.manifest['criteria'][0], id='3-AC2')]
+                transport = FakeTransport(self.tree, [dict(CASE_ROW)])
+                code, text = self.cli(command, urlopen=transport, extra=extra)
+                self.assert_one_code_written_line(code, text)
+                self.assertEqual(code, self.DUPLICATE_TITLES_LINE)  # sys.exit(str) leaves exit status 1
+                self.assertEqual(text.strip(), self.DUPLICATE_TITLES_LINE)
+                self.assertEqual(transport.writes(), [])
+
     def test_a_missing_token_file_ends_with_one_clean_line(self):
         code, text = self.cli()
         self.assert_one_code_written_line(code, text)
@@ -818,7 +912,7 @@ class AioSyncSafetyTest(unittest.TestCase):
     def test_an_unexpected_case_search_reply_ends_with_one_fixed_line(self):
         shapes = ['text', ['text'], {'items': 'text'}, {'items': None}, {'items': {'key': 'GEO-TC-5'}},
                   {'items': ['text']}, {'items': [None]}, {'items': [{'key': 'GEO-TC-5'}]},
-                  {'items': [{'title': '[3-AC1] x'}]}]
+                  {'items': [{'title': CASE_TITLE}]}]
         for reply in shapes:
             for flags in ((), ('--apply',)):
                 with self.subTest(reply=reply, flags=flags):

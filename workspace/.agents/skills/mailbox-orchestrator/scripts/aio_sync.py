@@ -15,12 +15,16 @@ resumes without duplicating any of them, even across a change of calendar year.
 
 The manifest comes from the worker's G2 / post-merge report:
   {"issue": "GEO-1", "epic_folder": "...", "story_folder": "...", "revision": "<sha>",
-   "criteria": [{"id": "1-AC1", "title": "...", "type": "Security", "precondition": "...",
+   "criteria": [{"id": "1-AC1", "title": "Functionality: behaviour", "type": "Security", "precondition": "...",
                  "steps": [{"step": "...", "expected": "..."}], "tests": ["Class#method"]}],
    "junit": ["<path to junit xml>"], "coverage": {"threshold": 85, "summary_file": "<path>"}}
 
 Instead of "epic_folder" and "story_folder" the manifest may carry "folder_path": ["<folder>", ...], a non-empty
 list of non-blank folder names of any depth; when present it is used and both old fields are ignored.
+
+A Case is titled `<criterion title> - ref. <issue>`, so the script appends ` - ref. <issue>` to the criterion title
+and recognises an already created Case by that exact title in the folder. A criterion whose title changes
+therefore becomes a new Case. Criterion titles of one manifest must be unique.
 
 Tests without JUnit output (SQL check blocks, manual owner evidence) go in "reported_results", taken from the
 worker's verified post-merge report: {"<test id>": "passed" | "failed"}, with their report files in
@@ -153,6 +157,9 @@ def load_manifest(path):
             raise ValueError('Criterion needs id, title and tests')
         if criterion.get('type', 'Functional') not in CASE_TYPES:
             raise ValueError(f'Unknown case type {criterion.get("type")!r}')
+    titles = [criterion['title'] for criterion in manifest['criteria']]
+    if any(title in titles[:index] for index, title in enumerate(titles)):
+        raise ValueError('Manifest criteria titles must be unique')
     return manifest
 
 
@@ -248,15 +255,15 @@ def with_checked_evidence(manifest, root):
     return checked
 
 
-def case_title(criterion):
-    return f'[{criterion["id"]}] {criterion["title"]}'
+def case_title(manifest, criterion):
+    return f'{criterion["title"]} - ref. {manifest["issue"]}'
 
 
 def case_body(manifest, criterion, folder_id):
     tests = criterion['tests']
     description = ('Automated tests: ' + ', '.join(tests)
                    + f'\nIssue {manifest["issue"]}; revision {manifest.get("revision", "unknown")}.')
-    return {'title': case_title(criterion), 'description': description,
+    return {'title': case_title(manifest, criterion), 'description': description,
             'precondition': criterion.get('precondition', ''),
             'folder': {'ID': folder_id}, 'status': {'ID': PUBLISHED}, 'scriptType': {'ID': CLASSIC_SCRIPT},
             'type': {'ID': CASE_TYPES[criterion.get('type', 'Functional')]},
@@ -315,17 +322,18 @@ def find_folder(tree, names):
     return found['ID']
 
 
-def find_case(client, folder_id, criterion):
+def find_case(client, folder_id, manifest, criterion):
     if folder_id is None:
         return None
+    title = case_title(manifest, criterion)
     query = {'folderID': {'comparisonType': 'IN', 'list': [folder_id]},
-             'title': {'comparisonType': 'CONTAINS', 'value': f'[{criterion["id"]}]'}}
+             'title': {'comparisonType': 'CONTAINS', 'value': title}}
     label = 'POST /testcase/search'
     items = reply_items(client.call('POST', '/testcase/search', query), label)
     for item in items:
         reply_field(item, 'title', label)
         reply_field(item, 'key', label)
-    return next((item for item in items if item['title'].startswith(f'[{criterion["id"]}]')), None)
+    return next((item for item in items if item['title'] == title), None)
 
 
 def story_folder_id(client, manifest):
@@ -344,7 +352,7 @@ def sync_cases(client, manifest, apply):
             created_folder = client.call('PUT', '/testcase/folder/hierarchy', {'folderHierarchy': names})
             folder_id = reply_field(created_folder, 'ID', 'PUT /testcase/folder/hierarchy', (int, str))
     for criterion in manifest['criteria']:
-        existing = find_case(client, folder_id, criterion)
+        existing = find_case(client, folder_id, manifest, criterion)
         body = case_body(manifest, criterion, folder_id)
         if existing:
             plan.append({'action': 'update_case', 'key': existing['key'], 'title': body['title']})
@@ -517,7 +525,7 @@ def sync_cycle(client, manifest, sprint, apply, ledger=None):
     outcomes = combined_outcomes(manifest)
     statuses = {c['id']: criterion_status(c, outcomes) for c in manifest['criteria']}
     folder_id = story_folder_id(client, manifest)
-    cases = {c['id']: find_case(client, folder_id, c) for c in manifest['criteria']}
+    cases = {c['id']: find_case(client, folder_id, manifest, c) for c in manifest['criteria']}
     absent = [k for k, v in cases.items() if v is None]
     if absent:
         raise ValueError('Run `cases --apply` first; no AIO Case for ' + ', '.join(absent))
