@@ -180,6 +180,8 @@ TELEMETRY_SETTINGS = {
     "OTEL_METRICS_INCLUDE_ACCOUNT_UUID": "false",
     "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
 }
+# Matches the user's `ccm` alias (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude); an alias cannot be exec'd.
+CODE_MODE_SETTINGS = {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}
 TELEMETRY_DROPPED = frozenset(
     ["OTEL_LOG_USER_PROMPTS", "OTEL_LOG_ASSISTANT_RESPONSES", "OTEL_LOG_TOOL_DETAILS",
      "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_RAW_API_BODIES", "OTEL_LOG_MANAGED_SETTINGS",
@@ -361,6 +363,7 @@ def main(on_ready=None):
         os.environ.pop("HARNESS_MAILBOX_WORKER_NUMBER", None)
     if args.harness == "claude":
         launch_environment = telemetry_environment(os.environ, root, route, worker, args.worker_number, watcher)
+        launch_environment.update(CODE_MODE_SETTINGS)
         os.environ.clear()
         os.environ.update(launch_environment)
     directories = [root] if worker else list(dict.fromkeys(extra_directories))

@@ -164,7 +164,8 @@ try:
 except BlockingIOError:
     held = True
 keys = ('HARNESS_MAILBOX_ROOT', 'HARNESS_MAILBOX_CWD', 'HARNESS_MAILBOX_ROUTE', 'HARNESS_MAILBOX_WORKER_NUMBER',
-        'HARNESS_MAILBOX_AGENT_PID', 'OTEL_RESOURCE_ATTRIBUTES', 'CLAUDE_CODE_ENABLE_TELEMETRY')
+        'HARNESS_MAILBOX_AGENT_PID', 'OTEL_RESOURCE_ATTRIBUTES', 'CLAUDE_CODE_ENABLE_TELEMETRY',
+        'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE')
 print(json.dumps({{'cwd': os.getcwd(), 'options': sys.argv[1:], 'lock_held': held, 'pid': os.getpid(),
                    'env': {{key: os.environ.get(key) for key in keys}}}}), flush=True)
 '''
@@ -304,6 +305,15 @@ class WatcherLauncherTests(unittest.TestCase):
         attributes = self.report('--harness', 'claude')['env']['OTEL_RESOURCE_ATTRIBUTES']
         self.assertEqual(attributes, 'mailbox.project=watcher,mailbox.role=watcher')
         self.assertEqual(self.report('--harness', 'claude')['env']['CLAUDE_CODE_ENABLE_TELEMETRY'], '1')
+
+    def test_watcher_runs_claude_in_code_mode_with_and_without_telemetry(self):
+        self.assertEqual(self.report('--harness', 'claude')['env']['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE'], '1')
+        (self.root / 'telemetry').mkdir()
+        self.assertEqual(self.report('--harness', 'claude')['env']['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE'], '1')
+
+    def test_watcher_code_mode_overrides_an_inherited_value(self):
+        report = self.report('--harness', 'claude', CLAUDE_CODE_EXPERIMENTAL_CODE_MODE='0')
+        self.assertEqual(report['env']['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE'], '1')
 
     def test_no_telemetry_without_the_opt_in_directory(self):
         env = self.report('--harness', 'claude')['env']

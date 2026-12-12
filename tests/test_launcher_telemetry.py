@@ -23,6 +23,9 @@ TELEMETRY_SETTINGS_EXPECTED = {
 }
 
 
+CODE_MODE = 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE'
+
+
 def refuse_network(*args, **kwargs):
     raise AssertionError('the launcher opened a network connection')
 
@@ -36,6 +39,10 @@ class TelemetryEnvironmentTests(unittest.TestCase):
 
     def environment(self, environ, route='sample', worker=True, number='2'):
         return self.launcher['telemetry_environment'](environ, self.root, route, worker, number)
+
+    def test_telemetry_environment_itself_carries_no_code_mode_variable(self):
+        (self.root / 'telemetry').mkdir()
+        self.assertNotIn(CODE_MODE, self.environment({'PATH': '/bin'}))
 
     def opt_in(self):
         (self.root / 'telemetry').mkdir()
@@ -199,6 +206,40 @@ class MainTelemetryTests(unittest.TestCase):
         self.assertEqual(env['OTEL_LOG_USER_PROMPTS'], '1')
         self.assertEqual(env['OTEL_RESOURCE_ATTRIBUTES'], 'foo=bar')
         self.assertNotIn('CLAUDE_CODE_ENABLE_TELEMETRY', env)
+
+    def test_claude_worker_runs_in_code_mode_with_and_without_telemetry(self):
+        for telemetry in (True, False):
+            with self.subTest(telemetry=telemetry):
+                self.assertEqual(self.launch('claude', 'worker', 'sample', telemetry=telemetry)[CODE_MODE], '1')
+
+    def test_claude_orchestrator_runs_in_code_mode_with_telemetry(self):
+        self.assertEqual(self.launch('claude', 'orchestrator')[CODE_MODE], '1')
+
+    def test_claude_orchestrator_runs_in_code_mode_without_telemetry(self):
+        self.assertEqual(self.launch('claude', 'orchestrator', telemetry=False)[CODE_MODE], '1')
+
+    def test_claude_code_mode_overrides_an_inherited_value(self):
+        for telemetry in (True, False):
+            with self.subTest(telemetry=telemetry):
+                env = self.launch('claude', 'worker', 'sample', telemetry=telemetry, inherited={CODE_MODE: '0'})
+                self.assertEqual(env[CODE_MODE], '1')
+
+    def test_claude_code_mode_keeps_telemetry_and_other_inherited_variables(self):
+        env = self.launch('claude', 'worker', 'sample', inherited={'EXAMPLE_KEPT': 'yes'})
+        self.assertEqual(env['EXAMPLE_KEPT'], 'yes')
+        self.assertNotIn('OTEL_LOG_USER_PROMPTS', env)
+        for name, value in TELEMETRY_SETTINGS_EXPECTED.items():
+            self.assertEqual(env[name], value, name)
+
+    def test_other_harnesses_add_no_code_mode_variable(self):
+        for harness in ('codex', 'copilot'):
+            with self.subTest(harness=harness):
+                self.assertNotIn(CODE_MODE, self.launch(harness, 'worker', 'sample'))
+
+    def test_other_harnesses_keep_an_inherited_code_mode_value(self):
+        for harness in ('codex', 'copilot'):
+            with self.subTest(harness=harness):
+                self.assertEqual(self.launch(harness, 'worker', 'sample', inherited={CODE_MODE: '0'})[CODE_MODE], '0')
 
     def test_other_harnesses_leave_otel_environment_untouched(self):
         for harness in ('codex', 'copilot'):

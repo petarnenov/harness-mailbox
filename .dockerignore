@@ -46,6 +46,7 @@ next-work
 watch-runs
 incidents
 .watch-factory.lock
+orphans
 telemetry
 unity
 static/unity/index.html
