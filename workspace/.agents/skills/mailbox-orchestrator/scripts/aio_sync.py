@@ -3,14 +3,14 @@
 
 Usage:
   aio_sync.py cases --manifest <file> [--apply]
-  aio_sync.py cycle --manifest <file> --sprint <N> [--apply]
+  aio_sync.py cycle --manifest <file> [--sprint <N>] [--apply]
 
 `cases` runs when the issue's PR opens. It creates or updates one AIO Case per acceptance criterion in
 `<epic_folder>/<story_folder>` or, when the manifest has `folder_path`, in that folder path, linked to the issue. `cycle` runs at post-merge verification. It creates
-the Cycle `AI <year> Sprint <N> <issue>`, sets each Case's run from the JUnit results of the merged
+the Cycle `AI <year> Sprint <N> <issue>` (`AI <year> <issue>` without --sprint), sets each Case's run from the JUnit results of the merged
 revision, and attaches the JUnit, reported-evidence and coverage files as one ZIP. Without --apply nothing is written; the planned
 writes are printed instead. Each recorded run (with its revision), the cycle key and title, and each attachment
-are saved in aio/ledger/<issue>-sprint-<N>.json, so a rerun after a failure (AIO answers 429 when rate limited)
+are saved in aio/ledger/<issue>-sprint-<N>.json (aio/ledger/<issue>.json without --sprint), so a rerun after a failure (AIO answers 429 when rate limited)
 resumes without duplicating any of them, even across a change of calendar year.
 
 The manifest comes from the worker's G2 / post-merge report:
@@ -505,7 +505,8 @@ def locate_cycle(client, manifest, sprint, ledger):
     recorded = ledger.recorded_cycle()
     if recorded:
         return 'use_cycle', recorded['title'], recorded['key']
-    title = f'AI {datetime.now(timezone.utc).year} Sprint {sprint} {manifest["issue"]}'
+    sprint_part = '' if sprint is None else f'Sprint {sprint} '
+    title = f'AI {datetime.now(timezone.utc).year} {sprint_part}{manifest["issue"]}'
     label = 'POST /testcycle/search'
     reply = client.call('POST', '/testcycle/search', {'title': {'comparisonType': 'EXACT_MATCH', 'value': title}})
     found = reply_items(reply, label)
@@ -576,17 +577,19 @@ def main(argv=None, client=None):
         command.add_argument('--manifest', required=True)
         command.add_argument('--apply', action='store_true')
         if name == 'cycle':
-            command.add_argument('--sprint', required=True)
+            command.add_argument('--sprint', default=None)
     args = parser.parse_args(argv)
     manifest = load_manifest(args.manifest)
     if args.command == 'cycle':
-        require_sprint(args.sprint)
+        if args.sprint is not None:
+            require_sprint(args.sprint)
         manifest = with_checked_evidence(manifest, args.root)
     client = client or AioClient(read_token(args.root))
     if args.command == 'cases':
         plan = sync_cases(client, manifest, args.apply)
     else:
-        ledger = CycleLedger(args.root / 'aio' / 'ledger' / f'{manifest["issue"]}-sprint-{args.sprint}.json')
+        sprint_suffix = '' if args.sprint is None else f'-sprint-{args.sprint}'
+        ledger = CycleLedger(args.root / 'aio' / 'ledger' / f'{manifest["issue"]}{sprint_suffix}.json')
         plan = sync_cycle(client, manifest, args.sprint, args.apply, ledger)
     print(json.dumps({'issue': manifest['issue'], 'command': args.command, 'applied': args.apply,
                       'plan': plan}, indent=2, ensure_ascii=False))

@@ -641,7 +641,7 @@ class AioSyncSafetyTest(unittest.TestCase):
     def test_invalid_issue_or_sprint_is_refused_before_any_ledger_path_exists(self):
         refusals = [('../../x', '21'), ('GEO-1/../..', '21'), ('geo-1', '21'), ('GEO-', '21'),
                     ('1-GEO', '21'), ('GEO-3', '../x'), ('GEO-3', 'x'), ('GEO-3', '2.5'),
-                    ('GEO-3', '21/../..'), ('GEO-3', '١٢')]
+                    ('GEO-3', '21/../..'), ('GEO-3', '١٢'), ('GEO-3', '')]
         for issue, sprint in refusals:
             with self.subTest(issue=issue, sprint=sprint):
                 self.manifest['issue'] = issue
@@ -682,6 +682,87 @@ class AioSyncSafetyTest(unittest.TestCase):
         plan = self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
         self.assertIn('run_already_recorded', [p['action'] for p in plan])
         self.assertEqual(len(self.recorded_runs(fake)), 1)
+
+    def ledger_path(self, name):
+        return self.dir / 'aio' / 'ledger' / name
+
+    def fake_recording_searches(self):
+        fake = self.fake()
+        fake.searched = []
+        original = fake.call
+
+        def call(method, path, body=None):
+            fake.searched.append((method, path, body))
+            return original(method, path, body)
+        fake.call = call
+        return fake
+
+    def test_a_cycle_without_a_sprint_creates_the_cycle_and_ledger_named_without_a_sprint(self):
+        self.set_year(2026)
+        fake = self.fake_recording_searches()
+        plan = self.run_sync(fake, 'cycle', '--apply')
+        self.assertEqual(plan[0], {'action': 'create_cycle', 'title': 'AI 2026 GEO-3', 'key': 'GEO-CY-1'})
+        self.assertEqual([body for _, path, body in fake.searched if path == '/testcycle/search'],
+                         [{'title': {'comparisonType': 'EXACT_MATCH', 'value': 'AI 2026 GEO-3'}}])
+        created = [body for _, path, body in fake.writes if path == '/testcycle/detail']
+        self.assertEqual([body['title'] for body in created], ['AI 2026 GEO-3'])
+        self.assertEqual(len(self.recorded_runs(fake)), 1)
+        self.assertTrue(self.ledger_path('GEO-3.json').is_file())
+        self.assertFalse(self.ledger_path('GEO-3-sprint-21.json').exists())
+
+    def test_a_cycle_without_a_sprint_uses_the_cycle_with_that_exact_title(self):
+        self.set_year(2026)
+        fake = self.fake()
+        fake.cycles = [{'key': 'GEO-CY-9', 'title': 'AI 2026 GEO-3'}]
+        plan = self.run_sync(fake, 'cycle', '--apply')
+        self.assertEqual(plan[0], {'action': 'use_cycle', 'title': 'AI 2026 GEO-3', 'key': 'GEO-CY-9'})
+        self.assertEqual(fake.created_cycles, 0)
+        self.assertEqual(len(self.recorded_runs(fake)), 1)
+        self.assertTrue(self.ledger_path('GEO-3.json').is_file())
+
+    def test_a_rerun_without_a_sprint_records_nothing_twice(self):
+        self.set_year(2026)
+        fake = self.fake()
+        self.run_sync(fake, 'cycle', '--apply')
+        writes_after_first = list(fake.writes)
+        plan = self.run_sync(fake, 'cycle', '--apply')
+        self.assertEqual([p['action'] for p in plan], ['use_cycle', 'run_already_recorded', 'already_attached'])
+        self.assertEqual(fake.writes, writes_after_first)
+        self.assertEqual(len(self.recorded_runs(fake)), 1)
+        self.assertEqual(fake.created_cycles, 1)
+
+    def test_a_dry_run_without_a_sprint_writes_nothing(self):
+        self.set_year(2026)
+        fake = self.fake()
+        plan = self.run_sync(fake, 'cycle')
+        self.assertEqual(plan[0], {'action': 'create_cycle', 'title': 'AI 2026 GEO-3'})
+        self.assertEqual(fake.writes, [])
+        self.assertFalse((self.dir / 'aio').exists())
+
+    def test_a_run_without_a_sprint_leaves_the_sprint_ledger_and_cycle_untouched(self):
+        fake = self.fake_with_cycle()
+        self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
+        sprint_ledger = self.ledger_path('GEO-3-sprint-21.json')
+        before = sprint_ledger.read_bytes()
+        plan = self.run_sync(fake, 'cycle', '--apply')
+        self.assertEqual(plan[0], {'action': 'create_cycle', 'title': 'AI 2026 GEO-3', 'key': 'GEO-CY-1'})
+        self.assertEqual(fake.created_cycles, 1)
+        self.assertTrue(self.ledger_path('GEO-3.json').is_file())
+        self.assertEqual(sprint_ledger.read_bytes(), before)
+
+    def test_a_run_with_a_sprint_leaves_the_sprintless_ledger_and_cycle_untouched(self):
+        self.set_year(2026)
+        fake = self.fake()
+        fake.cycles = [{'key': 'GEO-CY-8', 'title': 'AI 2026 GEO-3'}]
+        self.run_sync(fake, 'cycle', '--apply')
+        plain_ledger = self.ledger_path('GEO-3.json')
+        before = plain_ledger.read_bytes()
+        plan = self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
+        self.assertEqual(plan[0], {'action': 'create_cycle', 'title': 'AI 2026 Sprint 21 GEO-3',
+                                   'key': 'GEO-CY-1'})
+        self.assertEqual(fake.created_cycles, 1)
+        self.assertTrue(self.ledger_path('GEO-3-sprint-21.json').is_file())
+        self.assertEqual(plain_ledger.read_bytes(), before)
 
     def test_a_ledger_written_without_a_revision_still_counts_as_recorded(self):
         fake = self.fake_with_cycle()
