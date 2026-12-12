@@ -882,6 +882,29 @@ class DerivedTransitionTests(FactoryCase):
         self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(2)), ('move', 'review', stamp(2))], self.moves())
         self.assertEqual([], self.payload()['warnings'])
 
+    def test_an_implementation_anchor_ignores_a_g2_that_ranks_above_it_and_keeps_the_refusal_at_implementation(self):
+        self.delivery(delivery_stage='implementation', dispatched_at=stamp(1), updated_at=stamp(2))
+        self.decide('review', 'report_review', 'changes_requested', 3)
+        self.decide('g2', 'g2', 'accepted', 4)
+        self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(2)), ('move', 'review', stamp(4))], self.moves())
+        self.assertEqual([('implementation', 'report')], [(e['stage'], e['gate']) for e in self.events_of('T-D') if e['kind'] == 'refuse'])
+
+    def test_an_implementation_anchor_keeps_its_own_time_against_an_equal_rank_g1_decided_later(self):
+        self.delivery(delivery_stage='implementation', dispatched_at=stamp(1), updated_at=stamp(2))
+        self.decide('g1', 'g1', 'accepted', 5)
+        self.assertEqual([('enter', 'investigating', stamp(1)), ('move', 'implementation', stamp(2))], self.moves())
+
+    def test_an_investigating_anchor_updated_before_a_later_g1_still_enters_before_it_moves_to_implementation(self):
+        self.delivery(delivery_stage='investigating', updated_at=stamp(0))
+        self.decide('g1', 'g1_request', 'accepted', 19)
+        self.assertEqual([('enter', 'investigating', stamp(0)), ('move', 'implementation', stamp(19))], self.moves())
+
+    def test_an_investigating_anchor_without_its_own_time_takes_the_g1_moment_for_both_steps_without_a_warning(self):
+        self.delivery(delivery_stage='investigating')
+        self.decide('g1', 'g1', 'accepted', 2)
+        self.assertEqual([('enter', 'investigating', stamp(2)), ('move', 'implementation', stamp(2))], self.moves())
+        self.assertEqual([], self.payload()['warnings'])
+
     def test_a_complete_delivery_without_history_exits_at_the_dispatch_when_created_at_precedes_it(self):
         self.delivery(delivery_stage='complete', created_at='2026-01-01T00:00:00Z', dispatched_at='2026-01-02T00:00:00Z')
         self.assertEqual([('enter', 'investigating', '2026-01-02T00:00:00Z'), ('exit', 'investigating', '2026-01-02T00:00:00Z')], self.moves())

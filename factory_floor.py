@@ -256,11 +256,17 @@ def latest_moment(pairs):
     return max(moments, default=None)
 
 
+def lower_ranked(pairs, stage):
+    """The (stage, moment) pairs whose stage ranks strictly below stage."""
+    return [(found, moment) for found, moment in pairs if found and STAGE_RANK[found] < STAGE_RANK[stage]]
+
+
 def derived_stage_moments(source, record, decisions, stage, warnings):
     """(stage, moment) pairs the records of a delivery without history evidence, unordered; moments may be None.
 
-    The delivery_stage anchor is timed updated_at, else created_at, but never earlier than the latest other derived moment;
-    without an own time it takes that latest moment, and it warns only when none exists.
+    The delivery_stage anchor is timed updated_at, else created_at, but never earlier than the latest derived moment of a stage
+    ranking strictly below it (stations by position, complete above all); later moments of equal or higher stages never move it.
+    Without an own time it takes the latest moment of all derived pairs, and it warns only when none exists.
     Unreadable dispatched_at/merged_at warn once for the delivery; a stage-bearing decision without a readable time warns
     once for itself unless it is a refusal (refusal_events warns for those)."""
     pairs = [('investigating', utc_moment(record.get('dispatched_at'))), ('verification', utc_moment(record.get('merged_at')))]
@@ -269,7 +275,11 @@ def derived_stage_moments(source, record, decisions, stage, warnings):
     pairs += [(decision_stage(found), decision_moment(found)) for _, found in decisions]
     warnings += [f'{decision_source}: {MALFORMED_EVENT}' for decision_source, found in decisions
                  if decision_stage(found) and decision_moment(found) is None and not is_refusal(found)]
-    anchor = max(filter(None, [anchor_moment(record), latest_moment(pairs)]), default=None)
+    own_moment = anchor_moment(record)
+    if own_moment is None:
+        anchor = latest_moment(pairs)
+    else:
+        anchor = max(filter(None, [own_moment, latest_moment(lower_ranked(pairs, stage))]))
     if unreadable_delivery_time or anchor is None:
         warnings.append(f'{source}: {MALFORMED_EVENT}')
     return pairs + [(stage, anchor)]
