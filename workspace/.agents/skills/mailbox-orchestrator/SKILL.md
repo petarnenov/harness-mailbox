@@ -193,6 +193,15 @@ The current user policy is **Jira read-only except the exceptions below**. Read 
 - If the baseline later shows the estimate is materially wrong, tell the user; do not change the Jira value without their instruction.
 - Workers and their loops never estimate in Jira.
 
+### AIO Tests: what the orchestrator writes and where
+
+The AIO write exception and its two moments (PR opened, post-merge verification) are in the mailbox `AGENTS.md`. User clarification (2026-12-12):
+
+- AIO holds only meaningful tests. Nothing that does not cover a use case goes into AIO.
+- The folder structure is built like the other products in AIO, with Billing and Trading as the model: analyse how they are built first and keep the AI project analogous to them semantically and logically, within what AIO supports. `aio_sync.py` takes the folder path of any depth as `folder_path` in its manifest.
+- A folder is created only when there are scenarios to fill it.
+- Automation or manual is marked in the case's field for it, not by a folder.
+
 ### Import the full scope
 
 - Discover available Jira read tools. Fetch the Epic and all its children, following every results page. Include child subtasks where applicable, and inspect relevant dependency links; linked issues outside the Epic remain dependencies, not automatically added scope.

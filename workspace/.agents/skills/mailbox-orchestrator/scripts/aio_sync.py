@@ -6,7 +6,7 @@ Usage:
   aio_sync.py cycle --manifest <file> --sprint <N> [--apply]
 
 `cases` runs when the issue's PR opens. It creates or updates one AIO Case per acceptance criterion in
-`<epic_folder>/<story_folder>`, linked to the issue. `cycle` runs at post-merge verification. It creates
+`<epic_folder>/<story_folder>` or, when the manifest has `folder_path`, in that folder path, linked to the issue. `cycle` runs at post-merge verification. It creates
 the Cycle `AI <year> Sprint <N> <issue>`, sets each Case's run from the JUnit results of the merged
 revision, and attaches the JUnit, reported-evidence and coverage files as one ZIP. Without --apply nothing is written; the planned
 writes are printed instead. Each recorded run (with its revision), the cycle key and title, and each attachment
@@ -18,6 +18,9 @@ The manifest comes from the worker's G2 / post-merge report:
    "criteria": [{"id": "1-AC1", "title": "...", "type": "Security", "precondition": "...",
                  "steps": [{"step": "...", "expected": "..."}], "tests": ["Class#method"]}],
    "junit": ["<path to junit xml>"], "coverage": {"threshold": 85, "summary_file": "<path>"}}
+
+Instead of "epic_folder" and "story_folder" the manifest may carry "folder_path": ["<folder>", ...], a non-empty
+list of non-blank folder names of any depth; when present it is used and both old fields are ignored.
 
 Tests without JUnit output (SQL check blocks, manual owner evidence) go in "reported_results", taken from the
 worker's verified post-merge report: {"<test id>": "passed" | "failed"}, with their report files in
@@ -114,6 +117,19 @@ def read_token(root):
     raise ValueError('AIO_API_TOKEN is missing from .env.local')
 
 
+def folder_names(manifest):
+    """The AIO folder path of the manifest's cases: `folder_path`, else `epic_folder` and `story_folder`."""
+    if 'folder_path' in manifest:
+        names = manifest['folder_path']
+        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
+            raise ValueError('Manifest folder_path must be a non-empty list of folder names')
+        return names
+    for field in ('epic_folder', 'story_folder'):
+        if not manifest.get(field):
+            raise ValueError(f'Manifest field {field!r} is required')
+    return [manifest['epic_folder'], manifest['story_folder']]
+
+
 def load_manifest(path):
     try:
         manifest = json.loads(Path(path).read_text())
@@ -121,9 +137,11 @@ def load_manifest(path):
         raise ValueError('The manifest could not be read as JSON') from None
     if not isinstance(manifest, dict):
         raise ValueError('The manifest must be a JSON object')
-    for field in ('issue', 'epic_folder', 'story_folder', 'criteria'):
-        if not manifest.get(field):
-            raise ValueError(f'Manifest field {field!r} is required')
+    if not manifest.get('issue'):
+        raise ValueError("Manifest field 'issue' is required")
+    folder_names(manifest)
+    if not manifest.get('criteria'):
+        raise ValueError("Manifest field 'criteria' is required")
     if not isinstance(manifest['issue'], str) or not ISSUE_PATTERN.fullmatch(manifest['issue']):
         raise ValueError('Manifest issue must look like GEO-1')
     if not isinstance(manifest.get('revision', ''), str):
@@ -313,11 +331,11 @@ def find_case(client, folder_id, criterion):
 def story_folder_id(client, manifest):
     label = 'GET /testcase/folder'
     tree = folder_tree(client.call('GET', '/testcase/folder'), label)
-    return find_folder(tree, [manifest['epic_folder'], manifest['story_folder']])
+    return find_folder(tree, folder_names(manifest))
 
 
 def sync_cases(client, manifest, apply):
-    names = [manifest['epic_folder'], manifest['story_folder']]
+    names = folder_names(manifest)
     folder_id = story_folder_id(client, manifest)
     plan = []
     if folder_id is None:

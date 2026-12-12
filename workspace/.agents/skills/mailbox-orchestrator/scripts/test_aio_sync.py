@@ -196,6 +196,98 @@ class AioSyncTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'needs id, title and tests'):
             self.run_sync(FakeAio(), 'cases')
 
+    FOLDER_PATHS = (['Solo'], ['Epic', 'Story'], ['Area', 'Epic', 'Story'])
+
+    @staticmethod
+    def tree_of(names, leaf_id=40):
+        node = {'ID': leaf_id, 'name': names[-1], 'children': []}
+        for depth, name in enumerate(reversed(names[:-1]), start=1):
+            node = {'ID': leaf_id - depth, 'name': name, 'children': [node]}
+        return [node]
+
+    def use_folder_path(self, names):
+        for field in ('epic_folder', 'story_folder'):
+            self.manifest.pop(field, None)
+        self.manifest['folder_path'] = names
+
+    def test_cases_apply_creates_a_missing_folder_path_of_any_depth_with_one_write(self):
+        for names in self.FOLDER_PATHS:
+            with self.subTest(depth=len(names)):
+                self.use_folder_path(names)
+                fake = FakeAio()
+                self.run_sync(fake, 'cases', '--apply')
+                (folder_write, case_write) = fake.writes
+                self.assertEqual(folder_write, ('PUT', '/testcase/folder/hierarchy', {'folderHierarchy': names}))
+                self.assertEqual(case_write[1], '/testcase')
+                self.assertEqual(case_write[2]['folder'], {'ID': 77})
+                self.assertEqual(case_write[2]['title'], '[3-AC1] Denied gets 403')
+                self.assertEqual(case_write[2]['jiraRequirementIDs'], ['GEO-3'])
+                self.assertEqual(case_write[2]['automationKey'], 'AdmissionFilterTest#denies')
+
+    def test_cases_apply_reuses_the_leaf_of_an_existing_deep_tree_without_a_folder_write(self):
+        for names in self.FOLDER_PATHS:
+            with self.subTest(depth=len(names)):
+                self.use_folder_path(names)
+                fake = FakeAio(self.tree_of(names))
+                self.run_sync(fake, 'cases', '--apply')
+                self.assertEqual([(m, p) for m, p, _ in fake.writes], [('POST', '/testcase')])
+                self.assertEqual(fake.writes[0][2]['folder'], {'ID': 40})
+
+    def test_cases_apply_updates_the_case_found_in_the_deep_leaf_folder(self):
+        names = ['Area', 'Epic', 'Story']
+        self.use_folder_path(names)
+        fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 40, 'title': '[3-AC1] old'}])
+        self.run_sync(fake, 'cases', '--apply')
+        self.assertEqual([(m, p) for m, p, _ in fake.writes], [('PATCH', '/testcase/GEO-TC-5/detail')])
+
+    def test_cycle_finds_the_cases_in_the_deep_folder(self):
+        for names in self.FOLDER_PATHS:
+            with self.subTest(depth=len(names)):
+                self.use_folder_path(names)
+                self.manifest['revision'] = f'rev-depth-{len(names)}'
+                fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 40, 'title': '[3-AC1] x'}])
+                self.run_sync(fake, 'cycle', '--sprint', '21', '--apply')
+                run = next(w for w in fake.writes if 'testrun' in w[1])
+                self.assertEqual(run[2]['testRunStatus'], 'Passed')
+                self.assertIn('GEO-TC-5', run[1])
+
+    def test_cycle_does_not_find_cases_outside_the_deep_folder(self):
+        names = ['Area', 'Epic', 'Story']
+        self.use_folder_path(names)
+        fake = FakeAio(self.tree_of(names), [{'key': 'GEO-TC-5', 'folder': 39, 'title': '[3-AC1] x'}])
+        with self.assertRaisesRegex(ValueError, 'Run `cases --apply` first'):
+            self.run_sync(fake, 'cycle', '--sprint', '21')
+
+    def test_a_dry_run_with_a_missing_deep_folder_plans_the_path_and_writes_nothing(self):
+        names = ['Area', 'Epic', 'Story']
+        self.use_folder_path(names)
+        fake = FakeAio()
+        plan = self.run_sync(fake, 'cases')
+        self.assertEqual([p['action'] for p in plan], ['create_folder', 'create_case'])
+        self.assertEqual(plan[0]['path'], names)
+        self.assertEqual(fake.writes, [])
+
+    def test_folder_path_wins_over_valid_epic_and_story_folders(self):
+        self.manifest['folder_path'] = ['Other']
+        fake = FakeAio(self.existing_tree())
+        self.run_sync(fake, 'cases', '--apply')
+        self.assertEqual(fake.writes[0], ('PUT', '/testcase/folder/hierarchy', {'folderHierarchy': ['Other']}))
+
+    def test_a_missing_old_folder_field_is_still_reported_by_name(self):
+        for field in ('epic_folder', 'story_folder'):
+            with self.subTest(field=field):
+                manifest = dict(self.manifest)
+                del self.manifest[field]
+                with self.assertRaisesRegex(ValueError, f"^Manifest field '{field}' is required$"):
+                    self.run_sync(FakeAio(), 'cases')
+                self.manifest = manifest
+
+    def test_a_missing_issue_is_reported_before_the_folder_fields(self):
+        for field in ('issue', 'epic_folder', 'story_folder'):
+            del self.manifest[field]
+        with self.assertRaisesRegex(ValueError, "^Manifest field 'issue' is required$"):
+            self.run_sync(FakeAio(), 'cases')
+
 
 TOKEN_MARKER = 'FAKE-TOKEN-MARKER-0000'
 BODY_MARKER = 'AIO-RESPONSE-BODY-MARKER'
@@ -587,6 +679,36 @@ class AioSyncSafetyTest(unittest.TestCase):
             with self.subTest(content=content):
                 code, text = self.cli(manifest_text=content)
                 self.assert_one_code_written_line(code, text, ('Expecting', 'column', 'attribute'))
+
+    INVALID_FOLDER_PATHS = ('a string', {'a': 1}, None, 5, [], [''], ['  '], [1], ['a', None], ['a', ''])
+    FOLDER_PATH_LINE = 'aio_sync: Manifest folder_path must be a non-empty list of folder names'
+
+    def test_an_invalid_folder_path_ends_with_one_fixed_line(self):
+        self.write_token()
+        with_old_fields_manifest = dict(self.manifest)
+        for with_old_fields in (False, True):
+            for value in self.INVALID_FOLDER_PATHS:
+                with self.subTest(value=value, with_old_fields=with_old_fields):
+                    self.manifest = dict(with_old_fields_manifest, folder_path=value)
+                    if not with_old_fields:
+                        del self.manifest['epic_folder'], self.manifest['story_folder']
+                    else:
+                        self.assertEqual((self.manifest['epic_folder'], self.manifest['story_folder']),
+                                         (EPIC, STORY))
+                    transport = FakeTransport(self.tree, [dict(CASE_ROW)])
+                    code, text = self.cli(urlopen=transport)
+                    self.assert_one_code_written_line(code, text)
+                    self.assertEqual(text.strip(), self.FOLDER_PATH_LINE)
+                    self.assertEqual(transport.writes(), [])
+
+    def test_a_valid_folder_path_alone_runs_without_the_old_fields(self):
+        self.write_token()
+        self.manifest.pop('epic_folder')
+        self.manifest.pop('story_folder')
+        self.manifest['folder_path'] = ['Area', 'Epic', 'Story']
+        code, text = self.cli(urlopen=FakeTransport([], []))
+        self.assertEqual(code, 0)
+        self.assertNotIn(TOKEN_MARKER, text)
 
     def test_a_missing_token_file_ends_with_one_clean_line(self):
         code, text = self.cli()
