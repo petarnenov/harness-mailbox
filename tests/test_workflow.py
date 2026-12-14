@@ -707,7 +707,8 @@ command = args[2]
 docker_log = os.environ['DOCKER_LOG']
 docker_before = [json.loads(line)['args'][0] for line in open(docker_log)] if os.path.exists(docker_log) else []
 with open(os.environ['EVENT_LOG'], 'a') as events:
-    events.write(json.dumps({'step': 'runner-LABEL ' + command, 'args': args, 'docker_before': docker_before}) + '\n')
+    events.write(json.dumps({'step': 'runner-LABEL ' + command, 'args': args,
+                             'path': __file__, 'docker_before': docker_before}) + '\n')
 noise = ('Traceback (most recent call last):\n  File "/srv/private/status_round_runner.py", line 9\n'
          'RuntimeError: RAW-RUNNER-DETAIL')
 print(noise, file=sys.stderr)
@@ -801,6 +802,118 @@ class SetupUpgradeTests(WorkflowFixture):
         self.assertFalse((self.root / 'install-team.sh').exists())
         self.assertNotIn('install-team', self.steps())
         self.assertNotIn('build', self.docker_commands())
+
+    def test_setup_mailbox_rejects_an_invalid_registry_before_runner_or_deployment(self):
+        registry = self.root / 'projects.json'
+        for content in ('synthetic-private-detail', '{"projects": null}',
+                        '{"projects": [{"id": "duplicate"}, {"id": "DUPLICATE"}]}'):
+            with self.subTest(content=content):
+                self.reset_scenario()
+                before = set(self.root.rglob('*'))
+                registry.write_text(content)
+                result = self.run_workflow('setup-mailbox', MAILBOX_ROOT=str(self.root),
+                                           RUNNER_STATUS=self.running())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stderr, 'ERROR: Cannot read projects.json as a team registry. '
+                                                'Check its format and project IDs.\n')
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(set(self.root.rglob('*')), before)
+                self.assertEqual(registry.read_text(), content)
+                self.assertEqual(self.events(), [])
+                self.assertEqual(self.calls(), [])
+                self.assertFalse(self.installer_log.exists())
+
+    def test_setup_mailbox_restarts_only_the_selected_runner_around_deployment(self):
+        self.install_fakes()
+        selected = self.root.parent / 'selected mailbox $ #'
+        runner = selected / RUNNER_DIR / 'status_round_runner.py'
+        runner.parent.mkdir(parents=True)
+        self.write_runner(runner, 'selected-old')
+        (selected / 'projects.json').write_text('{"projects": []}')
+        result = self.run_workflow('setup-mailbox', MAILBOX_ROOT=str(selected),
+                                   RUNNER_STATUS=self.running())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.steps(), ['runner-new status', 'runner-new stop', 'runner-new start'])
+        for command in ('status', 'stop'):
+            event = self.event('runner-new ' + command)
+            self.assertEqual(event['args'], ['--root', str(selected), command])
+            self.assertEqual(Path(event['path']), self.template_dir / runner.name)
+        start = self.event('runner-new start')
+        self.assertEqual(start['args'], ['--root', str(selected), 'start', '--endpoint', ENDPOINT])
+        self.assertEqual(Path(start['path']), runner)
+        self.assertEqual(runner.read_bytes(), (self.template_dir / runner.name).read_bytes())
+        self.assertTrue((selected / 'team').is_file())
+        self.assertFalse((self.root / 'team').exists())
+        self.assertFalse(self.installer_log.exists())
+        self.assertEqual(self.calls(), [])
+        self.assertIn('Mailbox prepared.', result.stdout)
+        self.assert_no_raw_text(result)
+
+    def test_setup_mailbox_preserves_the_runtime_when_runner_status_or_stop_fails(self):
+        for failure, expected in (
+            ({'RUNNER_STATUS_EXIT': '1'}, ['runner-new status']),
+            ({'RUNNER_STOP_EXIT': '1'}, ['runner-new status', 'runner-new stop']),
+        ):
+            with self.subTest(failure=failure):
+                self.reset_scenario()
+                runner = self.mailbox_dir / 'status_round_runner.py'
+                installed = runner.read_bytes()
+                result = self.run_workflow('setup-mailbox', MAILBOX_ROOT=str(self.root),
+                                           RUNNER_STATUS=self.running(), **failure)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(RUNNER_UNREADABLE.replace('make setup', 'make setup-mailbox'), result.stderr)
+                self.assertNotIn('Mailbox prepared.', result.stdout)
+                self.assertEqual(self.steps(), expected)
+                self.assertEqual(runner.read_bytes(), installed)
+                self.assert_prepare_team_not_reached()
+                self.assertEqual(self.calls(), [])
+                self.assert_no_raw_text(result)
+
+    def test_setup_mailbox_recovers_a_running_runner_with_a_missing_installed_script(self):
+        self.install_fakes(installed_runner=False)
+        runner = self.mailbox_dir / 'status_round_runner.py'
+        self.assertFalse(runner.exists())
+        result = self.run_workflow('setup-mailbox', MAILBOX_ROOT=str(self.root),
+                                   RUNNER_STATUS=self.running())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.steps(), ['runner-new status', 'runner-new stop', 'runner-new start'])
+        start = self.event('runner-new start')
+        self.assertEqual(start['args'], ['--root', str(self.root), 'start', '--endpoint', ENDPOINT])
+        self.assertEqual(Path(start['path']), runner)
+        self.assertEqual(self.calls(), [])
+
+    def test_setup_mailbox_refuses_a_symlinked_runner_before_probing_or_deploying(self):
+        self.install_fakes(installed_runner=False)
+        outside = self.home / 'outside runtime'
+        outside.mkdir()
+        external_runner = outside / 'status_round_runner.py'
+        self.write_runner(external_runner, 'external')
+        before = external_runner.read_bytes()
+        for symlink in ('runner', 'ancestor'):
+            with self.subTest(symlink=symlink):
+                selected = self.root.parent / f'symlinked {symlink} mailbox'
+                scripts = selected / RUNNER_DIR
+                if symlink == 'runner':
+                    scripts.mkdir(parents=True)
+                    (scripts / external_runner.name).symlink_to(external_runner)
+                else:
+                    scripts.parent.mkdir(parents=True)
+                    scripts.symlink_to(outside, target_is_directory=True)
+                (selected / 'projects.json').write_text('{"projects": []}')
+                self.assert_symlinked_setup_mailbox_runner_refused(selected)
+        self.assertEqual(external_runner.read_bytes(), before)
+
+    def assert_symlinked_setup_mailbox_runner_refused(self, selected):
+        result = self.run_workflow('setup-mailbox', MAILBOX_ROOT=str(selected),
+                                   RUNNER_STATUS=self.running())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(RUNNER_UNREADABLE.replace('make setup', 'make setup-mailbox'), result.stderr)
+        self.assertNotIn('Mailbox prepared.', result.stdout)
+        self.assertEqual(self.events(), [])
+        self.assertFalse((selected / 'team').exists())
+        self.assertFalse((selected / 'install-team.sh').exists())
+        self.assertEqual(self.calls(), [])
+        self.assert_no_raw_text(result)
 
     def test_running_runner_is_stopped_then_restarted_with_its_endpoint_before_the_image_build(self):
         self.install_fakes()

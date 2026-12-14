@@ -154,7 +154,7 @@ prepare_config() {
 }
 
 RUNNER_SCRIPTS=.agents/skills/mailbox-orchestrator/scripts
-RUNNER_UNREADABLE='Cannot check or stop the status round runner. Stop the orchestrator (its runner ends at the next 15-minute boundary), then run make setup again.'
+RUNNER_UNREADABLE="Cannot check or stop the status round runner. Stop the orchestrator (its runner ends at the next 15-minute boundary), then run make ${1:-setup} again."
 runner_endpoint=
 
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
@@ -174,8 +174,9 @@ print(endpoint if running else "")' 2>/dev/null
 
 # A runner keeps the code it started with, so stop it before its modules are replaced.
 stop_status_runner() {
-    runner="$data_root/$RUNNER_SCRIPTS/status_round_runner.py"
-    [ -f "$runner" ] || return 0
+    installed_runner="$data_root/$RUNNER_SCRIPTS/status_round_runner.py"
+    [ "$#" -gt 0 ] || [ -f "$installed_runner" ] || return 0
+    runner=${1:-$installed_runner}
     runner_endpoint=$(running_runner_endpoint "$runner") || fail "$RUNNER_UNREADABLE"
     [ -n "$runner_endpoint" ] || return 0
     python3 "$runner" --root "$data_root" stop >/dev/null 2>&1 || fail "$RUNNER_UNREADABLE"
@@ -265,8 +266,27 @@ case "${1:-help}" in
         esac
         [ -d "$MAILBOX_ROOT" ] && [ -f "$MAILBOX_ROOT/projects.json" ] ||
             fail 'The selected mailbox directory must contain projects.json.'
-        sh scripts/prepare-team.sh "$MAILBOX_ROOT" 2>/dev/null ||
+        data_root=$MAILBOX_ROOT
+        python3 -B - "$APP_DIR/workspace/copilot-mailbox" "$data_root" 2>/dev/null <<'PYTHON' ||
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from team_ui_data import projects
+
+projects(Path(sys.argv[2]))
+PYTHON
+            fail 'Cannot read projects.json as a team registry. Check its format and project IDs.'
+        runner_path=$data_root
+        for component in .agents skills mailbox-orchestrator scripts status_round_runner.py; do
+            runner_path="$runner_path/$component"
+            [ ! -L "$runner_path" ] || fail "$RUNNER_UNREADABLE"
+        done
+        # A mailbox chosen from the browser may contain scripts this checkout did not install.
+        stop_status_runner "$APP_DIR/workspace/$RUNNER_SCRIPTS/status_round_runner.py"
+        sh scripts/prepare-team.sh "$data_root" 2>/dev/null ||
             fail 'Could not prepare the selected mailbox. Check its permissions and dashboard path.'
+        restart_status_runner
         printf 'Mailbox prepared. Open it with team --mailbox PATH.\n'
         ;;
     build) doctor_deps; doctor_config; compose build ;;
