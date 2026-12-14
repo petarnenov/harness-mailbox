@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -2192,7 +2193,8 @@ class SlotHelperTests(unittest.TestCase):
 
 RAW_FAILURE = 'PermissionError: [Errno 13] /srv/mailbox-secret/tasks/p/T-1.json token=ghp_REALISTICLEAK'
 REQUEST_ID_PATTERN = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
-ROUTE_LABELS = {'healthz', 'readyz', 'dashboard', 'context', 'factory', 'governance', 'metrics', 'static', 'not_found', 'invalid'}
+ROUTE_LABELS = {'healthz', 'readyz', 'dashboard', 'context', 'factory', 'governance', 'mailboxes',
+                'metrics', 'static', 'not_found', 'invalid'}
 
 
 class ObservabilityTests(Fixture):
@@ -2243,6 +2245,233 @@ class ObservabilityTests(Fixture):
     def request_lines(self, logs):
         records = [json.loads(line.getMessage()) for line in logs.records]
         return [r for r in records if r.get('event') == 'request']
+
+
+class DashboardMailboxTests(ObservabilityTests):
+    ROUTES = ('/api/dashboard', '/api/context?node=task:SHARED', '/api/factory', '/api/governance')
+    DEFAULT = {'id': 'default', 'name': 'Default mailbox'}
+    INVALID = {'error': {'code': 'invalid_request', 'message': 'Unknown mailbox'}}
+
+    def setUp(self):
+        super().setUp()
+        self.library = self.root / 'managed-mailboxes'
+        self.library.mkdir()
+        environment = patch.dict(os.environ, {'DASHBOARD_MAILBOX_LIBRARY': str(self.library)})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def scenario(self, scope, project):
+        prefix = f'{scope}/' if scope else ''
+        self.put(prefix + 'projects.json', {'projects': [{'id': project, 'name': f'{project} project'}]})
+        self.put(prefix + f'tasks/{project}/SHARED.json',
+                 {'id': 'SHARED', 'project': project, 'title': f'{project} shared task'})
+        self.put(prefix + 'sessions/worker.json', {'session_id': f'{project}-session', 'project': project, 'role': 'worker'})
+        self.put(prefix + 'decisions/SHARED/g1.json', {'id': str(uuid.uuid5(uuid.NAMESPACE_URL, project)), 'task_id': 'SHARED',
+                                                     'decision_type': 'g1', 'verdict': 'accepted'})
+
+    def get_json(self, path, status=200):
+        code, body, headers = self.request('GET', path)
+        self.assertEqual(status, code, body)
+        self.assertEqual(CSP, headers['Content-Security-Policy'])
+        self.assertEqual('no-store', headers['Cache-Control'])
+        self.assertEqual('nosniff', headers['X-Content-Type-Options'])
+        return json.loads(body)
+
+    def assert_projected_routes(self, query, project):
+        dashboard, context, factory, governance = [
+            self.get_json(path + ('&' if '?' in path else '?') + query) for path in self.ROUTES
+        ]
+        self.assertEqual([project], [record['id'] for record in dashboard['projects']])
+        self.assertEqual(f'{project} shared task', context['node']['label'])
+        self.assertEqual([f'{project}-session'], [record['session_id'] for record in factory['lanes']])
+        self.assertEqual([str(uuid.uuid5(uuid.NAMESPACE_URL, project))],
+                         [record['id'] for record in governance['decisions']['items']])
+
+    def test_catalog_lists_only_readable_managed_children_in_name_order(self):
+        self.put('managed-mailboxes/zeta/projects.json', {'projects': []})
+        self.put('managed-mailboxes/Alpha/projects.json', [])
+        self.put('managed-mailboxes/default/projects.json', {'alpha': {'name': 'Alpha'}})
+        self.put('managed-mailboxes/bad name/projects.json', [])
+        self.put('managed-mailboxes/broken/projects.json', {'projects': None})
+        self.put('managed-mailboxes/broken-json/projects.json', [])
+        (self.library / 'broken-json/projects.json').write_text('invalid private content')
+        (self.library / 'no-registry').mkdir()
+        self.put('outside/projects.json', [])
+        (self.library / 'alias').symlink_to(self.root / 'outside', target_is_directory=True)
+        (self.library / 'linked-registry').mkdir()
+        (self.library / 'linked-registry/projects.json').symlink_to(self.root / 'outside/projects.json')
+        self.put('managed-mailboxes/nested/child/projects.json', [])
+        expected = [self.DEFAULT, *({'id': f'managed:{name}', 'name': name}
+                                    for name in ('Alpha', 'default', 'zeta'))]
+        self.assertEqual({'mailboxes': expected}, self.get_json('/api/mailboxes'))
+        for unavailable in ('alias', 'linked-registry', 'nested', 'broken'):
+            with self.subTest(unavailable=unavailable):
+                self.assertEqual(self.INVALID,
+                                 self.get_json(f'/api/dashboard?mailbox=managed:{unavailable}', 400))
+
+    def test_catalog_keeps_the_default_when_library_is_unavailable(self):
+        with patch.dict(os.environ, {'DASHBOARD_MAILBOX_LIBRARY': str(self.root / 'missing')}):
+            self.assertEqual({'mailboxes': [self.DEFAULT]}, self.get_json('/api/mailboxes'))
+        os.environ.pop('DASHBOARD_MAILBOX_LIBRARY')
+        self.assertEqual({'mailboxes': [self.DEFAULT]}, self.get_json('/api/mailboxes'))
+
+    def test_all_live_projections_follow_the_selected_mailbox_without_writing(self):
+        self.scenario('', 'primary')
+        self.scenario('managed-mailboxes/bravo', 'secondary')
+        before = {path: (path.stat().st_mtime_ns, path.read_bytes())
+                  for path in self.root.rglob('*') if path.is_file()}
+        for query, project in (('', 'primary'), ('mailbox=default', 'primary'), ('mailbox=managed:bravo', 'secondary')):
+            with self.subTest(query=query):
+                self.assert_projected_routes(query, project)
+        for path in ('/api/mailboxes', *(route + ('&' if '?' in route else '?') + 'mailbox=managed:bravo'
+                                       for route in self.ROUTES)):
+            for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+                with self.subTest(path=path, method=method):
+                    status, body, _ = self.request(method, path)
+                    self.assertEqual((405, {'error': {'code': 'read_only', 'message': 'This dashboard is read-only'}}),
+                                     (status, json.loads(body)))
+        self.assertEqual(before, {path: (path.stat().st_mtime_ns, path.read_bytes())
+                                  for path in self.root.rglob('*') if path.is_file()})
+
+    def test_all_projections_reject_invalid_mailbox_queries_with_a_fixed_body(self):
+        self.scenario('managed-mailboxes/bravo', 'secondary')
+        for path in self.ROUTES:
+            separator = '&' if '?' in path else '?'
+            for query in ('mailbox=missing', 'mailbox=', 'mailbox', 'mailbox=default&mailbox=',
+                          'mailbox=managed%3A..%2Foutside', 'mailbox=managed%3Abravo%0A',
+                          'mailbox=default&mailbox=managed:bravo', 'mode=demo&mailbox=managed:bravo'):
+                with self.subTest(path=path, query=query):
+                    self.assertEqual(self.INVALID, self.get_json(path + separator + query, 400))
+
+    def test_demo_reads_only_the_bundled_root_with_default_selection(self):
+        self.scenario('', 'primary')
+        self.scenario('managed-mailboxes/bravo', 'secondary')
+        self.scenario('fixture-checkout/demo', 'sample')
+        with patch.object(server, 'ROOT', self.root / 'fixture-checkout'):
+            for suffix in ('?mode=demo', '?mode=demo&mailbox=default'):
+                payload = self.get_json('/api/dashboard' + suffix)
+                self.assertEqual(('demo', ['sample']), (payload['mode'], [record['id'] for record in payload['projects']]))
+
+    def test_isolated_reader_supplies_each_managed_projection_without_owning_default_mode(self):
+        self.scenario('', 'primary')
+        self.scenario('managed-mailboxes/bravo', 'secondary')
+        socket_path = self.root / 'reader.sock'
+        with (patch.dict(os.environ, {'DASHBOARD_MANAGED_READER': '1'}),
+              patch.object(server, 'READER_SOCKET', socket_path),
+              server.ManagedReaderServer(str(socket_path)) as reader):
+            worker = threading.Thread(target=reader.serve_forever, daemon=True)
+            worker.start()
+            try:
+                self.assertEqual({'mailboxes': [self.DEFAULT, {'id': 'managed:bravo', 'name': 'bravo'}]},
+                                 self.get_json('/api/mailboxes'))
+                self.assert_projected_routes('mailbox=managed:bravo', 'secondary')
+                self.assert_projected_routes('mailbox=default', 'primary')
+                for method, path, expected in (
+                    ('GET', '/metrics', 404), ('GET', '/app.js', 404),
+                    ('GET', '/api/dashboard', 400), ('GET', '/api/dashboard?mailbox=default', 400),
+                    ('GET', '/api/dashboard?mode=demo&mailbox=managed:bravo', 400),
+                    ('GET', '/api/dashboard?mailbox=managed:missing', 400),
+                    ('POST', '/api/dashboard?mailbox=managed:bravo', 405),
+                ):
+                    with self.subTest(method=method, path=path):
+                        conn = server.UnixHTTPConnection(str(socket_path))
+                        try:
+                            conn.request(method, path)
+                            response = conn.getresponse()
+                            self.assertEqual(expected, response.status)
+                            body = json.loads(response.read())
+                            if expected == 400:
+                                self.assertEqual(self.INVALID, body)
+                        finally:
+                            conn.close()
+            finally:
+                reader.shutdown()
+                worker.join(timeout=2)
+
+    def test_unavailable_reader_preserves_default_and_demo_with_fixed_managed_errors(self):
+        self.scenario('', 'primary')
+        self.scenario('managed-mailboxes/bravo', 'secondary')
+        self.scenario('fixture-checkout/demo', 'sample')
+        with (patch.dict(os.environ, {'DASHBOARD_MANAGED_READER': '1'}),
+              patch.object(server, 'READER_SOCKET', self.root / 'missing.sock'),
+              patch.object(server, 'ROOT', self.root / 'fixture-checkout')):
+            self.assertEqual({'mailboxes': [self.DEFAULT]}, self.get_json('/api/mailboxes'))
+            self.assert_projected_routes('mailbox=default', 'primary')
+            demo = self.get_json('/api/dashboard?mode=demo')
+            self.assertEqual(['sample'], [record['id'] for record in demo['projects']])
+            unavailable = {'error': {'code': 'mailbox_unavailable', 'message': 'Managed mailbox reader is unavailable'}}
+            self.assertEqual(unavailable, self.get_json('/api/dashboard?mailbox=managed:bravo', 503))
+            self.assertEqual(self.INVALID, self.get_json('/api/dashboard?mailbox=../bravo', 400))
+
+    def test_public_catalog_filters_reader_rows_and_uses_labels_derived_from_ids(self):
+        catalog = {'mailboxes': [
+            {'id': 'managed:bravo', 'name': '/private/path'},
+            {'id': 'managed:bravo', 'name': 'duplicate'},
+            {'id': 'managed:Alpha'}, {'id': 'default'}, {'id': 'managed:../path'}, {'id': 42}, [],
+        ]}
+        with (patch.dict(os.environ, {'DASHBOARD_MANAGED_READER': '1'}),
+              patch.object(server, 'UnixHTTPConnection') as connection):
+            reply = connection.return_value.getresponse.return_value
+            reply.status = 200
+            reply.headers.get_content_type.return_value = 'application/json'
+            reply.length = 0
+            for body in (b'not-json', b'[]', b'{"mailboxes": "secret"}'):
+                with self.subTest(body=body):
+                    reply.read.return_value = body
+                    self.assertEqual({'mailboxes': [self.DEFAULT]}, self.get_json('/api/mailboxes'))
+            reply.read.return_value = json.dumps(catalog).encode()
+            self.assertEqual({'mailboxes': [self.DEFAULT, {'id': 'managed:Alpha', 'name': 'Alpha'},
+                                            {'id': 'managed:bravo', 'name': 'bravo'}]},
+                             self.get_json('/api/mailboxes'))
+
+    def test_reader_replaces_only_a_stale_socket_and_leaves_existing_files_and_listeners(self):
+        path = self.root / 'reader.sock'
+        path.write_text('existing fixture')
+        with self.assertRaises(OSError):
+            server.ManagedReaderServer(path)
+        self.assertEqual('existing fixture', path.read_text())
+        path.unlink()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
+            stale.bind(str(path))
+        self.assertTrue(path.is_socket())
+        with server.ManagedReaderServer(path):
+            self.assertEqual(0o666, path.stat().st_mode & 0o777)
+            with self.assertRaises(OSError):
+                server.ManagedReaderServer(path)
+            self.assertTrue(path.is_socket())
+        self.assertFalse(path.exists())
+
+    def test_reader_sigterm_cleans_up_its_socket(self):
+        path = self.root / 'reader.sock'
+        command = [sys.executable, '-B', '-c',
+                   'import sys; from pathlib import Path; import server; '
+                   'server.READER_SOCKET = Path(sys.argv[1]); sys.exit(server.main())', str(path)]
+        env = dict(os.environ, DASHBOARD_READER_ONLY='1')
+        with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as reader:
+            try:
+                deadline = time.monotonic() + 5
+                while reader.poll() is None and time.monotonic() < deadline:
+                    conn = server.UnixHTTPConnection(path)
+                    try:
+                        conn.request('GET', '/api/mailboxes')
+                        response = conn.getresponse()
+                        self.assertEqual(200, response.status)
+                        response.read()
+                    except (FileNotFoundError, ConnectionRefusedError):
+                        time.sleep(0.01)
+                    else:
+                        break
+                    finally:
+                        conn.close()
+                else:
+                    self.fail('managed reader never started listening')
+                reader.terminate()
+                _, stderr = reader.communicate(timeout=5)
+                self.assertEqual(0, reader.returncode, stderr)
+                self.assertFalse(path.exists())
+            finally:
+                if reader.poll() is None:
+                    reader.kill()
 
 
 class RequestIdTests(ObservabilityTests):
@@ -2487,7 +2716,7 @@ class MetricsTests(ObservabilityTests):
     def test_each_route_family_is_counted_under_its_closed_label(self):
         requests = [('/healthz', 'healthz', 200), ('/readyz', 'readyz', 200), ('/api/dashboard', 'dashboard', 200),
                     ('/api/context', 'context', 400), ('/api/factory', 'factory', 200), ('/api/governance', 'governance', 200),
-                    ('/missing', 'not_found', 404)]
+                    ('/api/mailboxes', 'mailboxes', 200), ('/missing', 'not_found', 404)]
         before = {(r, s): self.metric_value('dashboard_requests_total', route=r, status=str(s)) for _, r, s in requests}
         for path, _, _ in requests:
             self.request('GET', path)

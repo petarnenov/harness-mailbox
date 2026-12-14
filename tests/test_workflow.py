@@ -19,7 +19,9 @@ import json, os, pathlib, sys
 args = sys.argv[1:]
 with open(os.environ['DOCKER_LOG'], 'a') as log:
     log.write(json.dumps({'args': args, 'root': os.environ.get('MAILBOX_ROOT'),
-                          'user': os.environ.get('DASHBOARD_USER')}) + '\n')
+                          'user': os.environ.get('DASHBOARD_USER'),
+                          'library_user': os.environ.get('DASHBOARD_LIBRARY_USER'),
+                          'mailbox_library': os.environ.get('DASHBOARD_MAILBOX_LIBRARY')}) + '\n')
 if args == ['--version']:
     sys.exit(int(os.environ.get('FAIL_CLI', '0')))
 if args == ['info']:
@@ -136,6 +138,49 @@ class WorkflowFixture(unittest.TestCase):
 
 
 class WorkflowTests(WorkflowFixture):
+    def test_dashboard_start_uses_only_the_private_managed_mailbox_source(self):
+        xdg_data = self.home / 'Data root $ #'
+        unmanaged = self.home / 'unmanaged'
+        unmanaged.mkdir()
+        for action, data_home, expected_source in (
+            ('up', str(xdg_data), xdg_data / 'harness-mailbox/mailboxes'),
+            ('restart', 'relative-home', self.home / '.local/share/harness-mailbox/mailboxes'),
+        ):
+            with self.subTest(action=action):
+                self.log.unlink(missing_ok=True)
+                result = self.run_workflow(action, MAILBOX_ROOT=str(self.root), XDG_DATA_HOME=data_home,
+                                           DASHBOARD_MAILBOX_LIBRARY=str(unmanaged), DASHBOARD_LIBRARY_USER='1:1')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                start, = (call for call in self.calls()
+                          if call['args'][7:8] == ['up'] and '--help' not in call['args'])
+                self.assertEqual(start['root'], str(self.root))
+                self.assertEqual(start['mailbox_library'], str(expected_source))
+                library = expected_source.stat()
+                self.assertEqual(library.st_mode & 0o777, 0o700)
+                expected_user = f'{library.st_uid}:{library.st_gid}' if library.st_uid and library.st_gid else '65534:65534'
+                self.assertEqual(start['library_user'], expected_user)
+                self.assertEqual(start['user'], '65534:65534')
+                self.assertEqual(list(unmanaged.iterdir()), [])
+
+    def test_dashboard_restart_refuses_symlinked_managed_mailbox_source(self):
+        outside = self.home / 'private'
+        outside.mkdir()
+        xdg_data = self.home / 'data'
+        xdg_data.mkdir()
+        package = xdg_data / 'harness-mailbox'
+        for target in (package, package / 'mailboxes'):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                target.parent.mkdir(exist_ok=True)
+                target.symlink_to(outside, target_is_directory=True)
+                result = self.run_workflow('restart', MAILBOX_ROOT=str(self.root), XDG_DATA_HOME=str(xdg_data))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stderr, 'ERROR: The managed dashboard mailbox directory must not be a symbolic link.\n')
+                self.assertFalse(any(call['args'][7:8] == ['up'] and '--help' not in call['args']
+                                     for call in self.calls()))
+                self.assertEqual(list(outside.iterdir()), [])
+                target.unlink()
+
     def test_setup_mailbox_prepares_only_the_selected_workspace(self):
         additional = self.root.parent / 'second mailbox $ #'
         additional.mkdir()
@@ -217,7 +262,8 @@ class WorkflowTests(WorkflowFixture):
                     self.assertFalse(starts)
                 else:
                     start, = starts
-                    self.assertEqual((start[0], start[-1]), ('up', 'dashboard'))
+                    self.assertEqual(start[0], 'up')
+                    self.assertEqual(start[-2:], ['dashboard', 'managed-reader'])
                     self.assertTrue({'-d', '--no-deps', '--no-recreate'} <= set(start))
                     self.assertNotIn('--build', start)
 
@@ -1101,7 +1147,7 @@ class SetupUpgradeTests(WorkflowFixture):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 [recreate] = self.recreations()
                 self.assertEqual(recreate['args'][7:], ['up', '-d', '--force-recreate', '--no-deps', '--wait',
-                                                        'dashboard'])
+                                                        'dashboard', 'managed-reader'])
                 self.assertEqual(recreate['user'], reader)
                 calls = self.calls()
                 build_index = next(i for i, call in enumerate(calls) if call['args'][7:8] == ['build'])

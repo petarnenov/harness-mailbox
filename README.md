@@ -1,6 +1,6 @@
 # Harness mailbox
 
-The dashboard is the built-in web interface for the `harness-mailbox` coordination workspace. It displays local project, Epic, issue and task snapshots at **http://localhost:17171**. Python standard-library backend, buildless HTML/CSS/JavaScript frontend, one Docker container. No runtime package dependencies and no Jira connection or writes.
+The dashboard is the built-in web interface for the `harness-mailbox` coordination workspace. It displays local project, Epic, issue and task snapshots at **http://localhost:17171**. It uses a Python standard-library backend, a buildless HTML/CSS/JavaScript frontend and an isolated Docker reader for managed mailboxes. It has no runtime package dependencies or Jira connection.
 
 ## Part of the mailbox workspace
 
@@ -87,7 +87,9 @@ An explicitly supplied `MAILBOX_ROOT` overrides `.env` for that invocation. Setu
 
 In a dedicated data directory such as the standard `mailbox-data/`, the dashboard runs with the non-root numeric user and group of the directory owner. Start workers with that same host account. Their private directories (`0700`) and atomically replaced records (`0600`) are immediately readable by the dashboard. Keep credentials outside this data-only mount for its entire lifetime. A standalone installation can link `.env.local` to the external `../.env.local` file. Mailboxes containing the dashboard checkout, a Git checkout at the root, or a local `.env` or `.env.local` file retain the image's unprivileged reader (`65534:65534`), as do roots owned by user or group zero. In those layouts only files readable by that account are visible. These numeric permissions assume Docker maps the bind mount's UID and GID directly.
 
-Open **http://localhost:17171**. The service binds only to `127.0.0.1`, runs as an unprivileged user with a read-only root filesystem, and mounts mailbox data at `/data:ro`.
+Open **http://localhost:17171**. The web service binds only to `127.0.0.1` and mounts the primary mailbox read-only. The managed mailbox reader mounts only the managed data directory read-only and has networking disabled. It communicates with the web service over a local Unix socket. Both containers run as unprivileged users with read-only root filesystems. This lets the primary mailbox retain its existing reader identity while the managed reader runs as the owner of the managed directory.
+
+Run `make restart` after updating an existing dashboard to start the managed mailbox reader. Use **Mailbox** to switch between the primary mailbox configured by `MAILBOX_ROOT` and readable mailboxes in the managed directory used by `team`. The selection applies across dashboard tabs and is recorded in the page URL. **Explore demo** shows its own fixture. **Refresh data** also updates the list of available mailboxes. The dashboard reader needs permission to read each mailbox's registry and records. An existing mailbox outside the managed directory can be shown by setting it as the primary mailbox with `MAILBOX_ROOT`.
 
 | Command | Purpose |
 | --- | --- |
@@ -156,7 +158,7 @@ Keep mailbox data in dedicated private directories on a local filesystem. New ma
 
 The chooser lists the installation's default mailbox and the mailboxes in that data directory. Use **Browse for a mailbox** to open a directory elsewhere that contains its own `projects.json`. The launcher prepares the team runtime there when needed. Existing standalone installations can keep using their `mailbox-data/` directory.
 
-To run teams for several mailboxes at once, open `team` in separate terminals and choose a different mailbox in each. The local dashboard serves one mailbox at a time on port 17171.
+To run teams for several mailboxes at once, open `team` in separate terminals and choose a different mailbox in each. On the dashboard at port 17171, select the mailbox to view from **Mailbox**.
 
 You can also prepare an existing directory from the dashboard checkout and open it directly. On Windows, run these commands inside the installing WSL distribution.
 

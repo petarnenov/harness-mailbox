@@ -227,14 +227,18 @@ function governanceRender(payload) {
 async function governanceLoad() {
   const ticket = ++governanceRequest;
   if (!governanceLoaded) governanceShow([governanceNode('p', governanceTexts.loading, 'muted')]);
+  const mode = governanceMode();
+  const params = new URLSearchParams({ mode });
+  const mailbox = new URLSearchParams(location.search).get('mailbox');
+  if (mode === 'live' && mailbox && mailbox !== 'default') params.set('mailbox', mailbox);
   let payload = null;
   try {
-    const response = await fetch('/api/governance?mode=' + governanceMode());
+    const response = await fetch('/api/governance?' + params);
     if (response.ok) payload = await response.json();
   } catch (_) {
     payload = null;
   }
-  if (ticket !== governanceRequest) return;
+  if (ticket !== governanceRequest || mode !== governanceMode()) return;
   governanceLoaded = payload !== null;
   governanceRender(payload);
 }

@@ -241,7 +241,21 @@ function factory3dRuntimeError(message) {
   return true;
 }
 
+// Route the checked-in Unity player's live API request through this instance's transport.
+function factory3dBindMailbox(module, mailbox) {
+  const livePath = '/api/factory?mode=live';
+  const target = new URL(livePath, location.href);
+  const liveUrl = target.href;
+  target.searchParams.set('mailbox', mailbox);
+  const fetchWithProgress = module.fetchWithProgress.bind(module);
+  module.fetchWithProgress = (url, options) => {
+    const liveFactory = options?.method === 'GET' && (url === livePath || url === liveUrl);
+    return fetchWithProgress(liveFactory ? target.href : url, options);
+  };
+}
+
 function factory3dConfig() {
+  const mailbox = new URLSearchParams(location.search).get('mailbox');
   return {
     dataUrl: factory3dBuild + 'unity.data',
     frameworkUrl: factory3dBuild + 'unity.framework.js',
@@ -250,7 +264,8 @@ function factory3dConfig() {
     companyName: 'harness-mailbox',
     productName: 'Factory',
     productVersion: '1',
-    errorHandler: factory3dRuntimeError
+    errorHandler: factory3dRuntimeError,
+    ...(mailbox && mailbox !== 'default' ? { preRun: [module => factory3dBindMailbox(module, mailbox)] } : {})
   };
 }
 

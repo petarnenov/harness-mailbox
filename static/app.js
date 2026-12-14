@@ -7,6 +7,9 @@ let focusSubtree = false;
 let comparison = null;
 let detailReturnFocus = null;
 let urlStateErrors = [];
+// A mailbox switch navigates to a new document so every view and request starts clean.
+const selectedMailbox = new URLSearchParams(location.search).get('mailbox') || 'default';
+let mailboxCatalogReady = false;
 const processStages={uninvestigated:'Uninvestigated',investigating:'Investigating',ready:'Ready for gated execution',implementation:'Implementation',review:'Review',verification:'Verification',complete:'Verified complete',deferred:'Deferred',unknown:'Stage unknown'};
 const labels = {pending:'Pending',in_progress:'In progress',blocked:'Blocked',awaiting_verification:'Awaiting verification',verified_done:'Verified done',deferred:'Deferred',done:'Done'};
 function el(tag, text, cls) { const n=document.createElement(tag); if(text!==undefined)n.textContent=text; if(cls)n.className=cls; return n; }
@@ -156,6 +159,69 @@ const contextCache=new Map();
 const contextTexts={loading:'Loading recorded context…',unavailable:'Recorded context is unavailable.',none:'None recorded.',notice:'Recorded context only · lists direct and inherited prerequisites, not prerequisites of prerequisites · eligibility is decided by the dependency gate.'};
 const contextOmittedLabels={ancestors:'ancestors',unmet_prerequisites:'prerequisites',decisions:'decisions',open_requests:'open requests',evidence:'evidence',warnings:'warnings'};
 function pageMode() {return $('demo').checked?'demo':'live';}
+function addMailboxParameter(params, mode) {
+ if(mode==='live' && selectedMailbox!=='default')params.set('mailbox',selectedMailbox);
+ return params;
+}
+function syncMailboxControl() {
+ const select=$('mailbox');
+ if(select)select.disabled=!mailboxCatalogReady||pageMode()==='demo';
+}
+async function loadMailboxes() {
+ const select=$('mailbox');
+ if(!select)return;
+ const choices=new Map([['default','Default mailbox']]);
+ try{
+  const response=await fetch('/api/mailboxes');
+  if(response.ok){
+   const payload=await response.json();
+   if(Array.isArray(payload?.mailboxes))for(const item of payload.mailboxes){
+    if(typeof item?.id==='string' && /^managed:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(item.id) && typeof item.name==='string'){
+     choices.set(item.id,item.name);
+    }
+   }
+  }
+ }catch(_){}
+ const options=[...choices].map(([id,name])=>{
+  const option=el('option',name);
+  option.value=id;
+  return option;
+ });
+ if(!choices.has(selectedMailbox)){
+  const unavailable=el('option','Unavailable mailbox');
+  unavailable.value=selectedMailbox;
+  unavailable.disabled=true;
+  options.push(unavailable);
+ }
+ select.replaceChildren(...options);
+ select.value=selectedMailbox;
+ mailboxCatalogReady=options.length>1;
+ syncMailboxControl();
+}
+function chooseMailbox() {
+ const select=$('mailbox');
+ const next=select.value;
+ if(!next||next===selectedMailbox||pageMode()==='demo')return;
+ const url=new URL(location.href);
+ if(next==='default')url.searchParams.delete('mailbox');
+ else url.searchParams.set('mailbox',next);
+ clearMailboxFilters(url);
+ select.value=selectedMailbox;
+ location.assign(url.href);
+}
+function clearMailboxFilters(url) {
+ for(const key of ['project','epic','team','search','focus','subtree'])url.searchParams.delete(key);
+}
+function chooseDemoMode() {
+ if(selectedMailbox!=='default'){
+  const url=new URL(location.href);
+  url.searchParams.set('mode',pageMode());
+  clearMailboxFilters(url);
+  location.assign(url.href);
+  return;
+ }
+ syncMailboxControl();writeUrl();load();
+}
 function contextCacheKey(mode,key) {return mode+':'+key;}
 function unknownText(value) {return value===null||value===undefined||value===''?'unknown':String(value);}
 function recordList(value) {return Array.isArray(value)?value.filter(item=>item&&typeof item==='object'&&!Array.isArray(item)):[];}
@@ -191,7 +257,7 @@ function contextElements(entry) {
 }
 function showContext(key) {const content=$('issue-context-content');if(content)content.replaceChildren(...contextElements(contextCache.get(contextCacheKey(pageMode(),key))));}
 async function fetchContextPack(key,mode) {
- try{const response=await fetch('/api/context?'+new URLSearchParams({node:'issue:'+key,mode}));if(!response.ok)return null;const pack=await response.json();return pack&&typeof pack==='object'&&!Array.isArray(pack)?pack:null;}catch(_){return null;}
+ try{const response=await fetch('/api/context?'+addMailboxParameter(new URLSearchParams({node:'issue:'+key,mode}),mode));if(!response.ok)return null;const pack=await response.json();return pack&&typeof pack==='object'&&!Array.isArray(pack)?pack:null;}catch(_){return null;}
 }
 async function requestContext(key) {
  const mode=pageMode(),pack=await fetchContextPack(key,mode);
@@ -246,7 +312,10 @@ function renderIssueDetail(key) {
 }
 function openIssue(key) {$('issue-detail').dataset.issueKey=key;detailReturnFocus=document.activeElement;renderIssueDetail(key);requestContext(key);if(!$('issue-detail').open)$('issue-detail').showModal();$('close-detail').focus();}
 function closeIssue() {$('issue-detail').close();if(detailReturnFocus?.isConnected)detailReturnFocus.focus();}
-function comparisonKey(s) {return 'mailbox-process-v1:'+JSON.stringify({mode:data.mode,p:s.p,e:s.e,task:s.taskId,team:s.team,q:s.q,...(s.hideCompleted?{}:{completed:'all'})});}
+function comparisonKey(s) {
+ const mailboxScope=data.mode==='live'&&selectedMailbox!=='default'?{mailbox:selectedMailbox}:{};
+ return 'mailbox-process-v1:'+JSON.stringify({mode:data.mode,...mailboxScope,p:s.p,e:s.e,task:s.taskId,team:s.team,q:s.q,...(s.hideCompleted?{}:{completed:'all'})});
+}
 function comparisonMembership(values) {return [...new Set((Array.isArray(values)?values:[]).filter(value=>typeof value==='string'&&value.trim()).map(value=>value.trim()))].sort();}
 function comparisonScopeLabel(scope) {return Object.entries(scope).map(([kind,values])=>kind+': '+(values.join(', ')||'none recorded')).join('; ');}
 function snapshotForComparison(s) {
@@ -627,15 +696,16 @@ async function fetchDashboard(params) {
  return payload;
 }
 function refreshFailureReason(failure) {return failure instanceof RefreshFailure?failure.message:refreshFailureReasons.display;}
-async function load({automatic=false}={}){const ticket=++request;$('error').hidden=true;showRefreshing();const started=Date.now();let succeeded=false;const params=new URLSearchParams({mode:$('demo').checked?'demo':'live'});['low','likely','high','review_multiplier'].forEach(k=>params.set(k,$(k).value));try{const payload=await fetchDashboard(params);if(ticket!==request)return;if(automatic&&$('issue-detail').open){succeeded=null;return;}data=payload;populate('project',data.projects,'id','name','All projects');populateWorkFilter();captureComparison(selection());render();if($('issue-detail').open){const openKey=$('issue-detail').dataset.issueKey;renderIssueDetail(openKey);requestContext(openKey);}succeeded=true;if(typeof factoryRefresh==='function')factoryRefresh();if(typeof governanceRefresh==='function')governanceRefresh();}catch(e){if(ticket!==request)return;$('error').textContent=`Could not refresh: ${refreshFailureReason(e)}. ${data?'Last successful snapshot is still displayed.':'Check the mailbox mount and try again.'}`;$('error').hidden=false;}finally{await pause(Math.max(0,refreshMinimumMs-(Date.now()-started)));if(ticket===request)showRefreshed(succeeded);}}
-function restoreUrl(){const params=new URLSearchParams(location.search);urlStateErrors=[];selectValue('project',params.get('project')||'');selectValue('epic',params.get('epic')||'');selectValue('team',params.get('team')||'');$('search').value=params.get('search')||'';focusId=params.get('focus')||'';focusSubtree=Boolean(focusId)&&params.get('subtree')==='1';const mode=params.get('mode')||'live';$('demo').checked=mode==='demo';if(!['live','demo'].includes(mode))urlStateErrors.push('Mode: '+mode);const graph=params.get('graph')||'execution';if(!['hierarchy','execution'].includes(graph))urlStateErrors.push('Graph mode: '+graph);$('graph-hierarchy').setAttribute('aria-pressed',String(graph==='hierarchy'));$('graph-execution').setAttribute('aria-pressed',String(graph!=='hierarchy'));$('graph-local-work').checked=params.get('local')==='all';$('hide-completed').checked=params.get('completed')!=='all';}
+async function load({automatic=false}={}){const ticket=++request;$('error').hidden=true;showRefreshing();const started=Date.now();let succeeded=false;const mode=pageMode(),params=addMailboxParameter(new URLSearchParams({mode}),mode);['low','likely','high','review_multiplier'].forEach(k=>params.set(k,$(k).value));try{const payload=await fetchDashboard(params);if(ticket!==request)return;if(automatic&&$('issue-detail').open){succeeded=null;return;}data=payload;populate('project',data.projects,'id','name','All projects');populateWorkFilter();captureComparison(selection());render();if($('issue-detail').open){const openKey=$('issue-detail').dataset.issueKey;renderIssueDetail(openKey);requestContext(openKey);}succeeded=true;if(typeof factoryRefresh==='function')factoryRefresh();if(typeof governanceRefresh==='function')governanceRefresh();}catch(e){if(ticket!==request)return;$('error').textContent=`Could not refresh: ${refreshFailureReason(e)}. ${data?'Last successful snapshot is still displayed.':'Check the mailbox mount and try again.'}`;$('error').hidden=false;}finally{await pause(Math.max(0,refreshMinimumMs-(Date.now()-started)));if(ticket===request)showRefreshed(succeeded);}}
+function restoreUrl(){const params=new URLSearchParams(location.search);urlStateErrors=[];selectValue('project',params.get('project')||'');selectValue('epic',params.get('epic')||'');selectValue('team',params.get('team')||'');$('search').value=params.get('search')||'';focusId=params.get('focus')||'';focusSubtree=Boolean(focusId)&&params.get('subtree')==='1';const mode=params.get('mode')||'live';$('demo').checked=mode==='demo';syncMailboxControl();if(!['live','demo'].includes(mode))urlStateErrors.push('Mode: '+mode);const graph=params.get('graph')||'execution';if(!['hierarchy','execution'].includes(graph))urlStateErrors.push('Graph mode: '+graph);$('graph-hierarchy').setAttribute('aria-pressed',String(graph==='hierarchy'));$('graph-execution').setAttribute('aria-pressed',String(graph!=='hierarchy'));$('graph-local-work').checked=params.get('local')==='all';$('hide-completed').checked=params.get('completed')!=='all';}
 function writeUrl(view){const url=new URL(location.href),values={project:$('project').value,epic:$('epic').value,team:$('team').value,search:$('search').value,focus:focusId,subtree:focusId&&focusSubtree?'1':'',mode:$('demo').checked?'demo':'live',graph:$('graph-hierarchy').getAttribute('aria-pressed')==='true'?'hierarchy':'execution',local:$('graph-local-work').checked?'all':'',completed:$('hide-completed').checked?'':'all'};Object.entries(values).forEach(([key,value])=>{if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);});if(view)url.hash=view;urlStateErrors=[];if(url.href!==location.href)history.pushState(null,'',url);}
 function scenario(){const count=Number($('scenario-count').value);const model=data?.estimate_method;if(!model)return;$('scenario-result').textContent=Number.isFinite(count)&&count>=0&&count<=10000?range(Object.fromEntries(['low','likely','high'].map(k=>[k,count*model[k]*model.review_multiplier]))):'Enter a count from 0 to 10,000';}
 $('graph-local-work').addEventListener('change',()=>{writeUrl();if(data)renderMap(selection());});
 ['graph-hierarchy','graph-execution'].forEach(id=>$(id).addEventListener('click',()=>{['graph-hierarchy','graph-execution'].forEach(other=>$(other).setAttribute('aria-pressed',String(id===other)));writeUrl();if(data)renderMap(selection());}));
 $('clear-focus').addEventListener('click',()=>{focusId='';focusSubtree=false;writeUrl();render();});
 $('close-detail').addEventListener('click',closeIssue);$('issue-detail').addEventListener('cancel',event=>{event.preventDefault();closeIssue();});
-$('refresh').addEventListener('click',load);$('demo').addEventListener('change',()=>{writeUrl();load();});['team','project','epic','hide-completed'].forEach(id=>$(id).addEventListener('change',()=>{writeUrl();render();}));$('search').addEventListener('input',()=>{writeUrl();render();});$('model-form').addEventListener('submit',e=>{e.preventDefault();load();});$('scenario-count').addEventListener('input',scenario);restoreUrl();load();setInterval(rerenderWhenCompletionSettles,settledCheckIntervalMs);
+$('mailbox')?.addEventListener('change',chooseMailbox);
+$('refresh').addEventListener('click',()=>{const refresh=load();loadMailboxes();return refresh;});$('demo').addEventListener('change',chooseDemoMode);['team','project','epic','hide-completed'].forEach(id=>$(id).addEventListener('change',()=>{writeUrl();render();}));$('search').addEventListener('input',()=>{writeUrl();render();});$('model-form').addEventListener('submit',e=>{e.preventDefault();load();});$('scenario-count').addEventListener('input',scenario);restoreUrl();load();loadMailboxes();setInterval(rerenderWhenCompletionSettles,settledCheckIntervalMs);
 function refreshWhenIdle() {
  if ($('refresh').disabled || $('issue-detail').open) return;
  return load({automatic:true});

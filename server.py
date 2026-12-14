@@ -4,15 +4,20 @@ import logging
 import math
 import os
 import re
+import signal
+import socket
+import stat
 import sys
 import threading
 import time
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from socketserver import ThreadingUnixStreamServer
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from dependency_graph import build_graph
 from delivery_process import CLOSED_TASK_STATUSES, STAGES, TERMINAL_TASK_STATUSES as TERMINAL_OWNED_STATUSES, project_delivery
@@ -1223,6 +1228,145 @@ def mode_root(mode):
     return ROOT / 'demo' if mode == 'demo' else Path(os.environ.get('MAILBOX_ROOT', '/data'))
 
 
+MAILBOX_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
+DEFAULT_MAILBOX = 'default'
+READER_SOCKET = Path('/reader-ipc/mailboxes.sock')
+READER_TIMEOUT = 15
+READER_MAX_BYTES = 64_000_000
+READER_STATUSES = {200, 400, 404, 500, 503}
+MAILBOX_CATALOG = '/api/mailboxes'
+PROJECTION_ROUTES = {
+    '/api/dashboard': 'reply_dashboard',
+    '/api/context': 'reply_context',
+    '/api/factory': 'reply_factory',
+    '/api/governance': 'reply_governance',
+}
+
+
+def managed_mailbox_name(identifier):
+    namespace, _, name = identifier.partition(':')
+    return name if namespace == 'managed' and MAILBOX_NAME.fullmatch(name) else None
+
+
+def managed_mailbox_roots(selected=None):
+    """Discover the initialized direct children of the configured read-only library."""
+    if selected is not None:
+        name = managed_mailbox_name(selected)
+        if name is None:
+            return {}
+    location = os.environ.get('DASHBOARD_MAILBOX_LIBRARY')
+    if not location:
+        return {}
+    library = Path(location)
+    try:
+        if not library.is_absolute() or library.is_symlink() or not is_ready(library):
+            return {}
+        library = library.resolve(strict=True)
+        children = sorted(library.iterdir()) if selected is None else [library / name]
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    roots = {}
+    for root in children:
+        if not MAILBOX_NAME.fullmatch(root.name):
+            continue
+        try:
+            if root.is_symlink() or not is_ready(root) or root.resolve(strict=True) != root:
+                continue
+            registry = root / 'projects.json'
+            if not registry.is_file():
+                continue
+            projects = load_guarded_json(root, registry)
+            if isinstance(projects, dict):
+                projects = projects.get('projects', projects)
+            if isinstance(projects, (dict, list)):
+                roots['managed:' + root.name] = root
+        except (OSError, RuntimeError, UnreadableRecord, ValueError):
+            continue
+    return roots
+
+
+def projection_query(raw_query):
+    """Retain blank mailbox values so an explicit empty selection cannot use the default."""
+    query = {}
+    for name, value in parse_qsl(raw_query, keep_blank_values=True):
+        if value or name == 'mailbox':
+            query.setdefault(name, []).append(value)
+    return query
+
+
+def projection_root(mode, query):
+    selected = query.get('mailbox', [DEFAULT_MAILBOX])
+    if selected == [DEFAULT_MAILBOX]:
+        return mode_root(mode)
+    if mode == 'live' and len(selected) == 1:
+        if root := managed_mailbox_roots(selected[0]).get(selected[0]):
+            return root
+    raise InvalidRequest('Unknown mailbox')
+
+
+def is_managed_request(query):
+    selected = query.get('mailbox', [])
+    return (len(selected) == 1 and managed_mailbox_name(selected[0]) is not None
+            and query.get('mode', ['live'])[0] == 'live')
+
+
+class UnixHTTPConnection(HTTPConnection):
+    """HTTP framing over the dedicated local socket, without resolving a network host."""
+
+    def __init__(self, path):
+        super().__init__('localhost', timeout=READER_TIMEOUT)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(self.path))
+
+
+def managed_reader_response(path, query):
+    if path != MAILBOX_CATALOG and path not in PROJECTION_ROUTES:
+        return None
+    target = path + '?' + urlencode(query, doseq=True) if query else path
+    connection = UnixHTTPConnection(READER_SOCKET)
+    try:
+        connection.request('GET', target)
+        response = connection.getresponse()
+        if (response.status not in READER_STATUSES
+                or response.headers.get_content_type() != 'application/json'):
+            return None
+        payload = response.read(READER_MAX_BYTES + 1)
+        if not payload or len(payload) > READER_MAX_BYTES or response.length not in (0, None):
+            return None
+        body = json.loads(payload, parse_constant=reject_non_finite, parse_float=finite_float, parse_int=finite_int)
+        if isinstance(body, dict):
+            return response.status, payload
+    except (HTTPException, OSError, RecursionError, UnreadableRecord, ValueError):
+        return None
+    finally:
+        connection.close()
+
+
+def local_managed_catalog():
+    return [{'id': key, 'name': root.name} for key, root in managed_mailbox_roots().items()]
+
+
+def proxied_managed_catalog():
+    response = managed_reader_response(MAILBOX_CATALOG, {})
+    if response is None or response[0] != 200:
+        return []
+    try:
+        body = json.loads(response[1])
+    except (ValueError, RecursionError):
+        return []
+    rows = body.get('mailboxes') if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        return []
+    identifiers = {row['id'] for row in rows
+                   if isinstance(row, dict) and isinstance(row.get('id'), str)}
+    return [{'id': key, 'name': name} for key in sorted(identifiers)
+            if (name := managed_mailbox_name(key)) is not None]
+
+
 def error_body(status):
     if status == 501:
         code, message = 'unsupported_method', 'Unsupported method'
@@ -1234,7 +1378,9 @@ def error_body(status):
 
 
 STATIC_FILES = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/theme.js': ('theme.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8'), '/factory3d.js': ('factory3d.js', 'text/javascript; charset=utf-8'), '/governance.js': ('governance.js', 'text/javascript; charset=utf-8'), **UNITY_BUILD_FILES}
-API_ROUTES = {'/healthz': 'healthz', '/readyz': 'readyz', '/metrics': 'metrics', '/api/dashboard': 'dashboard', '/api/context': 'context', '/api/factory': 'factory', '/api/governance': 'governance'}
+API_ROUTES = {'/healthz': 'healthz', '/readyz': 'readyz', '/metrics': 'metrics',
+              '/api/dashboard': 'dashboard', '/api/context': 'context', '/api/factory': 'factory',
+              '/api/governance': 'governance', MAILBOX_CATALOG: 'mailboxes'}
 METRICS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8'
 
 
@@ -1346,21 +1492,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def dashboard_payload(self, query):
         model, mode = parse_model(query), parse_mode(query)
-        return json.dumps(build_dashboard(mode_root(mode), model, mode), allow_nan=False).encode()
+        return json.dumps(build_dashboard(projection_root(mode, query), model, mode), allow_nan=False).encode()
 
     def context_payload(self, query):
         """The serialized context pack, or None when the node is unknown."""
         mode, node_id = parse_mode(query), parse_node(query)
-        pack = context_for(mode_root(mode), node_id)
+        pack = context_for(projection_root(mode, query), node_id)
         return None if pack is None else json.dumps({**pack, 'mode': mode}, allow_nan=False).encode()
 
     def factory_payload(self, query):
         mode = parse_mode(query)
-        return json.dumps(factory_for(mode_root(mode), mode), allow_nan=False).encode()
+        return json.dumps(factory_for(projection_root(mode, query), mode), allow_nan=False).encode()
 
     def governance_payload(self, query):
         mode = parse_mode(query)
-        return json.dumps(governance_for(mode_root(mode), mode), allow_nan=False).encode()
+        return json.dumps(governance_for(projection_root(mode, query), mode), allow_nan=False).encode()
 
     def reply_dashboard(self, query):
         try:
@@ -1409,6 +1555,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {'status': 'ready'})
         return self.reply(503, {'status': 'not_ready'})
 
+    def reply_projection(self, path, query):
+        return getattr(self, PROJECTION_ROUTES[path])(query)
+
+    def reply_managed_projection(self, path, query):
+        if response := managed_reader_response(path, query):
+            return self.reply(*response)
+        return self.reply(503, {'error': {'code': 'mailbox_unavailable',
+                                          'message': 'Managed mailbox reader is unavailable'}})
+
     def do_GET(self):
         parsed = urlsplit(self.path)
         if parsed.path == '/healthz':
@@ -1417,14 +1572,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_readiness()
         if parsed.path == '/metrics':
             return self.reply(200, METRICS.render(), METRICS_CONTENT_TYPE)
-        if parsed.path == '/api/dashboard':
-            return self.reply_dashboard(parse_qs(parsed.query))
-        if parsed.path == '/api/context':
-            return self.reply_context(parse_qs(parsed.query))
-        if parsed.path == '/api/factory':
-            return self.reply_factory(parse_qs(parsed.query))
-        if parsed.path == '/api/governance':
-            return self.reply_governance(parse_qs(parsed.query))
+        proxy_managed = os.environ.get('DASHBOARD_MANAGED_READER') == '1'
+        if parsed.path == MAILBOX_CATALOG:
+            mailboxes = [{'id': DEFAULT_MAILBOX, 'name': 'Default mailbox'}]
+            mailboxes.extend(proxied_managed_catalog() if proxy_managed else local_managed_catalog())
+            return self.reply(200, {'mailboxes': mailboxes})
+        if parsed.path in PROJECTION_ROUTES:
+            query = projection_query(parsed.query)
+            if proxy_managed and is_managed_request(query):
+                return self.reply_managed_projection(parsed.path, query)
+            return self.reply_projection(parsed.path, query)
         if parsed.path in STATIC_FILES:
             filename, mime = STATIC_FILES[parsed.path]
             return self.reply(200, (ROOT / 'static' / filename).read_bytes(), mime)
@@ -1435,10 +1592,86 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_PUT = do_PATCH = do_DELETE = reject_mutation
 
 
+class ManagedReaderHandler(Handler):
+    timeout = READER_TIMEOUT
+
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        if parsed.path == MAILBOX_CATALOG:
+            return self.reply(200, {'mailboxes': local_managed_catalog()})
+        if parsed.path in PROJECTION_ROUTES:
+            query = projection_query(parsed.query)
+            if not is_managed_request(query):
+                return self.reply(400, {'error': {'code': 'invalid_request', 'message': 'Unknown mailbox'}})
+            return self.reply_projection(parsed.path, query)
+        return self.reply(404, {'error': {'code': 'not_found', 'message': 'Not found'}})
+
+
+def remove_stale_socket(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
+        raise OSError('Unexpected managed reader socket')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(path))
+        except ConnectionRefusedError:
+            current = path.lstat()
+            if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
+                raise OSError('Managed reader socket changed') from None
+            path.unlink()
+            return
+    raise OSError('Managed reader is already listening')
+
+
+class ManagedReaderServer(ThreadingUnixStreamServer):
+    daemon_threads = True
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.socket_identity = None
+        if not stat.S_ISDIR(self.path.parent.lstat().st_mode):
+            raise OSError('Unexpected managed reader socket directory')
+        remove_stale_socket(self.path)
+        super().__init__(str(self.path), ManagedReaderHandler, bind_and_activate=False)
+        try:
+            self.server_bind()
+            info = self.path.lstat()
+            self.socket_identity = (info.st_dev, info.st_ino)
+            self.path.chmod(0o666)
+            self.server_activate()
+        except OSError:
+            self.server_close()
+            raise
+
+    def server_close(self):
+        super().server_close()
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            return
+        if self.socket_identity == (info.st_dev, info.st_ino) and stat.S_ISSOCK(info.st_mode):
+            self.path.unlink()
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format='%(message)s')
+    if os.environ.get('DASHBOARD_READER_ONLY') == '1':
+        try:
+            with ManagedReaderServer(READER_SOCKET) as reader:
+                signal.signal(signal.SIGTERM, signal.default_int_handler)
+                reader.serve_forever()
+        except KeyboardInterrupt:
+            return 0
+        except OSError:
+            log_json(logging.ERROR, level='error', event='managed_reader_unavailable')
+            return 1
+        return 0
     ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PORT', '8080'))), Handler).serve_forever()
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

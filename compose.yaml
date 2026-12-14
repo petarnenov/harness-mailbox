@@ -8,8 +8,10 @@ services:
       - "127.0.0.1:17171:8080"
     environment:
       MAILBOX_ROOT: /data
+      DASHBOARD_MANAGED_READER: "1"
     volumes:
       - ${MAILBOX_ROOT:?Set MAILBOX_ROOT to an existing mailbox data directory}:/data:ro
+      - reader-ipc:/reader-ipc:ro
     read_only: true
     tmpfs:
       - /tmp
@@ -18,6 +20,32 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+
+  managed-reader:
+    build: .
+    user: "${DASHBOARD_LIBRARY_USER:-65534:65534}"
+    network_mode: none
+    environment:
+      DASHBOARD_MAILBOX_LIBRARY: /mailboxes
+      DASHBOARD_READER_ONLY: "1"
+    volumes:
+      - type: bind
+        source: ${DASHBOARD_MAILBOX_LIBRARY:-./demo}
+        target: /mailboxes
+        read_only: true
+        bind:
+          create_host_path: false
+      - reader-ipc:/reader-ipc
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/reader-ipc/mailboxes.sock'); s.close()"]
 
   telemetry:
     profiles: ["telemetry"]
@@ -37,3 +65,6 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+
+volumes:
+  reader-ipc:

@@ -11,7 +11,9 @@ DOCKER=${DOCKER:-docker}
 PROJECT_NAME=${PROJECT_NAME:-mailbox-dashboard}
 # Normal startup selects the reader from the mounted mailbox, never the caller's environment.
 DASHBOARD_USER=65534:65534
-export DASHBOARD_USER
+DASHBOARD_LIBRARY_USER=65534:65534
+DASHBOARD_MAILBOX_LIBRARY=
+export DASHBOARD_USER DASHBOARD_LIBRARY_USER DASHBOARD_MAILBOX_LIBRARY
 NODE_IMAGE=${NODE_IMAGE:-node:22-alpine}
 TOOLS_IMAGE="${PROJECT_NAME}-tools:local"
 SCRIPT_TESTS=workspace/.agents/skills/mailbox-orchestrator/scripts
@@ -98,6 +100,29 @@ select_dashboard_user() {
     owner=$(stat -Lc '%u:%g' "$mailbox_dir" 2>/dev/null || stat -Lf '%u:%g' "$mailbox_dir" 2>/dev/null) || fail 'Cannot identify the dashboard mailbox owner.'
     case "$owner" in 0:*|*:0) return ;; esac
     DASHBOARD_USER=$owner
+}
+
+configure_dashboard_mailboxes() {
+    library_base=${XDG_DATA_HOME:-}
+    case "$library_base" in
+        /*) ;;
+        *) library_base="$HOME/.local/share" ;;
+    esac
+    library_package="$library_base/harness-mailbox"
+    library="$library_package/mailboxes"
+    [ ! -L "$library_package" ] && [ ! -L "$library" ] ||
+        fail 'The managed dashboard mailbox directory must not be a symbolic link.'
+    (umask 077; mkdir -p "$library") 2>/dev/null ||
+        fail 'Cannot prepare the managed dashboard mailbox directory.'
+    DASHBOARD_MAILBOX_LIBRARY=$(CDPATH= cd -- "$library" 2>/dev/null && pwd -P) ||
+        fail 'Cannot locate the managed dashboard mailbox directory.'
+    library_owner=$(stat -Lc '%u:%g' "$DASHBOARD_MAILBOX_LIBRARY" 2>/dev/null ||
+        stat -Lf '%u:%g' "$DASHBOARD_MAILBOX_LIBRARY" 2>/dev/null) ||
+        fail 'Cannot identify the managed dashboard mailbox directory owner.'
+    case "$library_owner" in
+        0:*|*:0) ;;
+        *) DASHBOARD_LIBRARY_USER=$library_owner ;;
+    esac
 }
 
 # A mailbox either lives in this checkout or holds it as a subdirectory.
@@ -205,7 +230,8 @@ recreate_running_dashboard() {
     select_dashboard_user
     state=$(dashboard_state) || fail 'The dashboard could not be recreated. Run make restart.'
     case "$state" in running|replace-reader) ;; *) return 0 ;; esac
-    compose up -d --force-recreate --no-deps --wait dashboard >/dev/null 2>&1 ||
+    configure_dashboard_mailboxes
+    compose up -d --force-recreate --no-deps --wait dashboard managed-reader >/dev/null 2>&1 ||
         fail 'The dashboard could not be recreated. Run make restart.'
 }
 
@@ -290,7 +316,7 @@ PYTHON
         printf 'Mailbox prepared. Open it with team --mailbox PATH.\n'
         ;;
     build) doctor_deps; doctor_config; compose build ;;
-    up) doctor_deps; doctor_config; select_dashboard_user; compose up -d --build --wait ;;
+    up) doctor_deps; doctor_config; select_dashboard_user; configure_dashboard_mailboxes; compose up -d --build --wait ;;
     ensure-dashboard)
         team_root=${2:-}
         if [ -n "$team_root" ]; then
@@ -311,11 +337,12 @@ PYTHON
             replace-reader) recreate=--force-recreate ;;
             *) recreate=--no-recreate ;;
         esac
-        compose up -d "$recreate" --no-deps --wait dashboard
+        configure_dashboard_mailboxes
+        compose up -d "$recreate" --no-deps --wait dashboard managed-reader
         state=$(dashboard_state)
         [ "$state" = running ] || fail 'Dashboard service did not start.'
         ;;
-    restart) doctor_deps; doctor_config; select_dashboard_user; compose up -d --build --force-recreate --wait ;;
+    restart) doctor_deps; doctor_config; select_dashboard_user; configure_dashboard_mailboxes; compose up -d --build --force-recreate --wait ;;
     down) doctor_deps; compose down ;;
     telemetry-up)
         doctor_deps; doctor_config; select_dashboard_user
@@ -342,7 +369,7 @@ PYTHON
         ;;
     demo)
         doctor_deps
-        (export MAILBOX_ROOT="$APP_DIR/demo"; doctor_config; select_dashboard_user; compose up -d --build --wait)
+        (export MAILBOX_ROOT="$APP_DIR/demo"; doctor_config; select_dashboard_user; configure_dashboard_mailboxes; compose up -d --build --wait)
         printf 'Demo fixture mounted; select Explore demo in the dashboard. Run make up to restore live data.\n'
         ;;
     tools) doctor_deps; build_tools ;;

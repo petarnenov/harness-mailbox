@@ -189,7 +189,8 @@ test('a refresh click starts immediately and a timer tick skips the pending requ
   const page = await pageWithSnapshot();
   let requests = 0;
   let completeRequest;
-  page.fetchImplementation = () => {
+  page.fetchImplementation = url => {
+    if (url === '/api/mailboxes') return Promise.resolve(jsonResponse({ mailboxes: [] }));
     requests += 1;
     return new Promise(resolve => { completeRequest = resolve; });
   };

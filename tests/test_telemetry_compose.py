@@ -99,9 +99,10 @@ class ComposeTelemetryServiceTests(unittest.TestCase):
                 self.assertNotIn('docker.sock', mount)
                 self.assertNotEqual(MOUNT_PREFIX, mount.split(':/')[0])
 
-    def test_the_dashboard_service_still_mounts_the_mailbox_read_only_and_is_unchanged(self):
+    def test_the_dashboard_mounts_its_default_mailbox_and_reader_socket_read_only(self):
         dashboard = service_block(self.compose, 'dashboard')
-        self.assertEqual([MOUNT_PREFIX + ':/data:ro'], list_under(dashboard, 'volumes'))
+        self.assertEqual([MOUNT_PREFIX + ':/data:ro', 'reader-ipc:/reader-ipc:ro'],
+                         list_under(dashboard, 'volumes'))
         self.assertEqual(['127.0.0.1:17171:8080'], list_under(dashboard, 'ports'))
         self.assertEqual('true', scalar(dashboard, 'read_only'))
         self.assertEqual(['ALL'], list_under(dashboard, 'cap_drop'))
@@ -109,6 +110,24 @@ class ComposeTelemetryServiceTests(unittest.TestCase):
         self.assertEqual('"${DASHBOARD_USER:-65534:65534}"', scalar(dashboard, 'user'))
         self.assertNotIn(':rw', ' '.join(dashboard))
         self.assertNotIn('telemetry', ' '.join(dashboard))
+
+    def test_the_managed_reader_only_mounts_the_read_only_library_and_its_socket_volume(self):
+        reader = service_block(self.compose, 'managed-reader')
+        self.assertEqual('none', scalar(reader, 'network_mode'))
+        self.assertIsNone(scalar(reader, 'ports'))
+        self.assertEqual('true', scalar(reader, 'read_only'))
+        self.assertEqual('"${DASHBOARD_LIBRARY_USER:-65534:65534}"', scalar(reader, 'user'))
+        self.assertEqual(['ALL'], list_under(reader, 'cap_drop'))
+        self.assertEqual(['no-new-privileges:true'], list_under(reader, 'security_opt'))
+        start = reader.index('    volumes:') + 1
+        end = next(i for i, line in enumerate(reader[start:], start) if re.match(r'^    \S', line))
+        self.assertEqual(['      - type: bind',
+                          '        source: ${DASHBOARD_MAILBOX_LIBRARY:-./demo}',
+                          '        target: /mailboxes',
+                          '        read_only: true',
+                          '        bind:',
+                          '          create_host_path: false',
+                          '      - reader-ipc:/reader-ipc'], reader[start:end])
 
     def test_the_collector_is_started_with_the_mounted_configuration(self):
         self.assertEqual('["--config", "/etc/otelcol-contrib/config.yaml"]', scalar(self.block, 'command'))

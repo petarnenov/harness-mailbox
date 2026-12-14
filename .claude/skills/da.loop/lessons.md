@@ -116,6 +116,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-14 | `20261214T1257Z-multi-mailbox.md` | MEDIUM | da.loop@2026-12-03.1 | 3,maxparallel3inclroot | 1 | 0 | 0 unresolved | 0 | unavailable | 392s | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-14 | `20261214T1352Z-mailbox-picker.md` | MEDIUM | da.loop@2026-12-03.1 | 4,maxparallel4inclroot | 1 | 0 | 0 unresolved | 0 | unavailable | 508s | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-14 | `20261214T1407Z-mailbox-setup-review.md` | MEDIUM | da.loop@2026-12-03.1 | 2,maxparallel3inclroot | 1 | 0 | 0 unresolved | 0 | unavailable | 424s | 0 / 0 / 0 / 0 | 2 |
+| 2026-12-14 | `20261214T1424Z-dashboard-mailbox.md` | HIGH | da.loop@2026-12-03.1 | 4 agent handles,maxparallel4inclroot | 2 (G1 spec and final C2) | 0 | 2 resolved | 1 | unavailable | 920s | 0 / 0 / 0 / 0 | 1 |
 
 ## Lessons
 
