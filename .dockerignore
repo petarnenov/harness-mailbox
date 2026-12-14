@@ -38,6 +38,7 @@ dispatch-gates
 decisions
 deliveries
 jira-sync
+/aio/
 reports
 status-rounds
 next-work
