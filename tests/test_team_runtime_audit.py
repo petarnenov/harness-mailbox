@@ -238,6 +238,54 @@ class RuntimeAuditTests(unittest.TestCase):
         self.fail('The terminal client neither attached nor exited')
 
     @unittest.skipUnless(shutil.which('tmux'), 'requires tmux')
+    def test_selected_mailboxes_run_same_project_id_independently_on_one_server(self):
+        other = self.base / 'second mailbox'
+        other.mkdir()
+        other_project = self.base / 'other application'
+        other_project.mkdir()
+        (other / 'projects.json').write_text(json.dumps([{'id': 'app', 'working_directory': str(other_project)}]))
+        shutil.copytree(self.plugin, other / 'copilot-mailbox')
+        for root in (self.root, other):
+            shutil.copy2(PLUGIN.parent / 'team', root / 'team')
+        (self.base / 'copilot').write_text('#!/bin/sh\nexec sleep 120\n')
+        installed = self.base / 'team'
+        installed.symlink_to(self.root / 'team')
+        alias = self.base / 'other mailbox alias'
+        alias.symlink_to(other, target_is_directory=True)
+        launch = (
+            'import curses, os, runpy, sys; '
+            'launcher, cwd, *args = sys.argv[1:]; os.chdir(cwd); sys.argv = [launcher, *args]; '
+            'role = {"harness": "copilot"}; '
+            'curses.wrapper = lambda *a: ("launch", ["app"], role, role); '
+            'runpy.run_path(launcher, run_name="__main__")'
+        )
+        with self.isolated_tmux() as tmux:
+            os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+            tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'unrelated', 'sleep', '120')
+            socket = tmux('display-message', '-p', '#{socket_path}').stdout.strip()
+            api = runpy.run_path(str(self.plugin / 'team'))
+            control = runpy.run_path(str(self.plugin / 'team_control.py'))
+            sessions = []
+            for root, args in ((self.root, []), (other, ['--mailbox', str(alias)])):
+                expected = api['session_name'](root)
+                argv = [sys.executable, '-c', launch, str(installed), str(self.base), *args]
+                with self.terminal_client(argv) as pid:
+                    self.assertEqual(self.client_session(tmux, socket, pid), expected)
+                    tmux('-S', socket, 'detach-client', '-s', '=' + expected)
+                sessions.append(expected)
+            first = control['managed_team'](self.root)
+            second = control['managed_team'](other)
+            self.assertEqual(set(first['panes']), {'orchestrator', 'app'})
+            self.assertEqual(set(second['panes']), {'orchestrator', 'app'})
+            self.assertTrue(set(first['panes'].values()).isdisjoint(second['panes'].values()))
+            for name, directory in zip(sessions, (self.project, other_project)):
+                path = tmux('display-message', '-p', '-t', '=' + name + ':app', '#{pane_current_path}').stdout.strip()
+                self.assertEqual(path, str(directory))
+            control['stop_managed'](other, second)
+            self.assertIsNone(control['managed_team'](other))
+            self.assertEqual(control['managed_team'](self.root)['panes'], first['panes'])
+
+    @unittest.skipUnless(shutil.which('tmux'), 'requires tmux')
     def test_cli_rejects_a_new_server_reusing_the_observed_socket_session_and_name(self):
         with self.isolated_tmux() as tmux:
             (self.base / 'copilot').write_text('#!/bin/sh\nexec sleep 120\n')

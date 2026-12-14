@@ -136,6 +136,61 @@ class WorkflowFixture(unittest.TestCase):
 
 
 class WorkflowTests(WorkflowFixture):
+    def test_setup_mailbox_prepares_only_the_selected_workspace(self):
+        additional = self.root.parent / 'second mailbox $ #'
+        additional.mkdir()
+        registry = additional / 'projects.json'
+        registry.write_text('{"projects": []}')
+        self.bin.mkdir(parents=True)
+        global_team = self.bin / 'team'
+        global_team.symlink_to(self.root / 'team')
+        saved = self.app / '.env'
+        saved.write_text(f"MAILBOX_ROOT='{self.root}'\n")
+        result = subprocess.run(['make', '-C', str(self.app), 'setup-mailbox'],
+                                env=dict(self.env, MAILBOX_ROOT=str(additional)),
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((additional / 'dashboard').samefile(self.app))
+        for path in ('team', 'copilot-mailbox/team', 'copilot-mailbox/start'):
+            launcher = additional / path
+            self.assertTrue(os.access(launcher, os.X_OK), path)
+            self.assertEqual(launcher.read_bytes(), (self.app / 'workspace' / path).read_bytes())
+        self.assertEqual(registry.read_text(), '{"projects": []}')
+        self.assertEqual(global_team.readlink(), self.root / 'team')
+        self.assertFalse((self.root / 'team').exists())
+        self.assertEqual(saved.read_text(), f"MAILBOX_ROOT='{self.root}'\n")
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.installer_log.exists())
+
+    def test_setup_mailbox_without_an_absolute_initialized_root_has_no_side_effects(self):
+        for root, message in (
+            ('', 'Set MAILBOX_ROOT to the absolute path of the additional mailbox.'),
+            ('relative', 'Set MAILBOX_ROOT to the absolute path of the additional mailbox.'),
+            (str(self.home), 'The selected mailbox directory must contain projects.json.'),
+        ):
+            with self.subTest(root=root):
+                result = self.run_workflow('setup-mailbox', MAILBOX_ROOT=root)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stderr, f'ERROR: {message}\n')
+        self.assertFalse((self.root / 'team').exists())
+        self.assertFalse((self.home / 'team').exists())
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.installer_log.exists())
+
+    def test_setup_mailbox_conflict_reports_the_fixed_preparation_error(self):
+        additional = self.root.parent / 'private conflicting mailbox'
+        additional.mkdir()
+        (additional / 'projects.json').write_text('{"projects": []}')
+        dashboard = additional / 'dashboard'
+        dashboard.mkdir()
+        result = self.run_workflow('setup-mailbox', MAILBOX_ROOT=str(additional))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr,
+                         'ERROR: Could not prepare the selected mailbox. Check its permissions and dashboard path.\n')
+        self.assertTrue(dashboard.is_dir())
+        self.assertFalse((additional / 'team').exists())
+        self.assertEqual(self.calls(), [])
+
     def test_team_dashboard_is_scoped_and_only_starts_when_absent_or_stopped(self):
         state = self.app / 'state'
         for status in ('missing', 'stopped', 'running'):

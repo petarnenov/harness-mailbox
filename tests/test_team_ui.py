@@ -801,7 +801,8 @@ for message in [
 
     def test_main_hands_off_only_after_menu_returns_and_reports_sanitized_failure(self):
         main = self.ui['main']
-        with (patch.object(sys.stdin, 'isatty', return_value=True),
+        with (patch.object(sys, 'argv', ['team']),
+              patch.object(sys.stdin, 'isatty', return_value=True),
               patch.object(sys.stdout, 'isatty', return_value=True),
               patch('curses.wrapper') as menu,
               patch.object(self.data, 'reconnect') as reconnect,
@@ -818,6 +819,75 @@ for message in [
                 self.assertEqual(main(), 1)
             self.assertIn('Could not open team', error.getvalue())
             self.assertNotIn('synthetic-private-detail', error.getvalue())
+
+    def test_explicit_mailbox_reconnect_uses_the_canonical_root(self):
+        mailbox = self.root.resolve()
+        helper = mailbox / 'copilot-mailbox'
+        helper.mkdir()
+        for launcher in (mailbox / 'team', helper / 'team', helper / 'start'):
+            launcher.touch(mode=0o700)
+        alias = self.base / 'alternate mailbox'
+        alias.symlink_to(mailbox, target_is_directory=True)
+        active = snapshot('alpha')
+        with (patch.object(sys, 'argv', ['team', '--mailbox', str(alias)]),
+              patch.object(sys.stdin, 'isatty', return_value=True),
+              patch.object(sys.stdout, 'isatty', return_value=True),
+              patch('curses.wrapper', return_value=('reconnect', active, None)) as menu,
+              patch.object(self.data, 'reconnect') as reconnect):
+            self.assertEqual(self.ui['main'](), 0)
+        menu.assert_called_once_with(self.ui['run_ui'], mailbox)
+        reconnect.assert_called_once_with(mailbox, active)
+
+    def test_explicit_mailbox_rejects_bad_paths_and_installations_before_opening_menu(self):
+        mailbox = self.root.resolve()
+        helper = mailbox / 'copilot-mailbox'
+        helper.mkdir()
+        (mailbox / 'team').touch(mode=0o700)
+        (helper / 'start').touch(mode=0o700)
+        launcher = helper / 'team'
+        launcher.touch(mode=0o600)
+        loop = self.base / 'private loop'
+        loop.symlink_to(loop)
+        with (patch.object(sys.stdin, 'isatty', return_value=True),
+              patch.object(sys.stdout, 'isatty', return_value=True),
+              patch('curses.wrapper') as menu):
+            for path in (self.base / 'private missing mailbox', self.registry, loop, mailbox):
+                with (self.subTest(path=path),
+                      patch.object(sys, 'argv', ['team', '--mailbox', str(path)]),
+                      contextlib.redirect_stderr(io.StringIO()) as error):
+                    self.assertEqual(self.ui['main'](), 1)
+                    self.assertEqual(error.getvalue(),
+                                     'Could not open this mailbox. Check the path and run make setup-mailbox.\n')
+            launcher.chmod(0o700)
+            wrong_launcher = self.base / 'other mailbox launcher'
+            wrong_launcher.touch(mode=0o700)
+            launcher.unlink()
+            launcher.symlink_to(wrong_launcher)
+            with (patch.object(sys, 'argv', ['team', '--mailbox', str(mailbox)]),
+                  contextlib.redirect_stderr(io.StringIO()) as error):
+                self.assertEqual(self.ui['main'](), 1)
+                self.assertEqual(error.getvalue(),
+                                 'Could not open this mailbox. Check the path and run make setup-mailbox.\n')
+            launcher.unlink()
+            launcher.touch(mode=0o700)
+            self.registry.unlink()
+            with (patch.object(sys, 'argv', ['team', '--mailbox', str(mailbox)]),
+                  contextlib.redirect_stderr(io.StringIO()) as error):
+                self.assertEqual(self.ui['main'](), 1)
+                self.assertEqual(error.getvalue(),
+                                 'Could not open this mailbox. Check the path and run make setup-mailbox.\n')
+        menu.assert_not_called()
+
+    def test_bad_mailbox_arguments_do_not_expose_values_or_open_menu(self):
+        with (patch.object(sys.stdin, 'isatty', return_value=True),
+              patch.object(sys.stdout, 'isatty', return_value=True),
+              patch('curses.wrapper') as menu):
+            for args in (['--mailbox'], ['--private-argument'], ['--mailbox', 'a', 'b']):
+                with (self.subTest(args=args), patch.object(sys, 'argv', ['team', *args]),
+                      contextlib.redirect_stderr(io.StringIO()) as error):
+                    self.assertNotEqual(self.ui['main'](), 0)
+                    self.assertEqual(error.getvalue(), 'Usage: team [--mailbox PATH]\n')
+        menu.assert_not_called()
 
     def test_minimum_screen_can_browse_every_selected_project_before_launch(self):
         projects = [f'project-{i:02}' for i in range(12)]

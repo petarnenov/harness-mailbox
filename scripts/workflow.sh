@@ -258,6 +258,17 @@ case "${1:-help}" in
         recreate_running_dashboard
         printf 'Setup complete. Open a new terminal and run team.\n'
         ;;
+    setup-mailbox)
+        case "${MAILBOX_ROOT:-}" in
+            /*) ;;
+            *) fail 'Set MAILBOX_ROOT to the absolute path of the additional mailbox.' ;;
+        esac
+        [ -d "$MAILBOX_ROOT" ] && [ -f "$MAILBOX_ROOT/projects.json" ] ||
+            fail 'The selected mailbox directory must contain projects.json.'
+        sh scripts/prepare-team.sh "$MAILBOX_ROOT" 2>/dev/null ||
+            fail 'Could not prepare the selected mailbox. Check its permissions and dashboard path.'
+        printf 'Mailbox prepared. Open it with team --mailbox PATH.\n'
+        ;;
     build) doctor_deps; doctor_config; compose build ;;
     up) doctor_deps; doctor_config; select_dashboard_user; compose up -d --build --wait ;;
     ensure-dashboard)
