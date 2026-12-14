@@ -833,6 +833,13 @@ for message in [
     def install_default_dashboard_link(self):
         (self.root / 'dashboard').symlink_to(WORKSPACE.parent, target_is_directory=True)
 
+    def test_create_mailbox_from_source_workspace_provisions_its_runtime(self):
+        created = self.data.create_mailbox('research', WORKSPACE)
+        self.assertEqual(created, (self.storage / 'research').resolve())
+        self.assertEqual(self.data.prepared_mailbox(created), created)
+        self.assertEqual(self.data.projects(created), [])
+        self.assertEqual((created / 'dashboard').resolve(), WORKSPACE.parent)
+
     def test_mailbox_picker_offers_the_installed_default_and_discovered_workspaces(self):
         self.install_default_dashboard_link()
         managed = self.data.create_mailbox('research', self.root)

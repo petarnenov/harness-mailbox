@@ -66,9 +66,15 @@ def prepared_mailbox(selection):
 
 def _provision_mailbox(root, default):
     try:
-        workflow = Path(default) / "dashboard" / "scripts" / "workflow.sh"
+        default = Path(default)
+        workflow = default / "dashboard" / "scripts" / "workflow.sh"
         if not workflow.is_file():
-            workflow = Path(default) / "scripts" / "workflow.sh"
+            workflow = default / "scripts" / "workflow.sh"
+        # A launcher linked directly to the checkout runs from its workspace template.
+        if (not workflow.is_file() and default.name == "workspace" and default == TOOLS.parent
+                and (default.parent / "compose.yaml").is_file()
+                and (default.parent / "scripts" / "prepare-team.sh").is_file()):
+            workflow = default.parent / "scripts" / "workflow.sh"
         subprocess.run(["sh", str(workflow), "setup-mailbox"], check=True,
                        env={**os.environ, "MAILBOX_ROOT": str(root)}, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
