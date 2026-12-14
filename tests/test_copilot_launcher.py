@@ -115,6 +115,16 @@ class CopilotLauncherTests(unittest.TestCase):
                         self.assertNotIn('--sandbox', argv)
                         self.assertIn('--no-daemon', argv)
                         self.assertIn('model_reasoning_effort="high"', argv)
+                        stop_settings = [
+                            'shell_environment_policy.set.HARNESS_MAILBOX_ROUTE="orchestrator"',
+                            'shell_environment_policy.set.HARNESS_MAILBOX_ROOT=' + json.dumps(str(self.root)),
+                        ]
+                        for setting in stop_settings:
+                            if role == 'orchestrator':
+                                self.assertIn(setting, argv)
+                                self.assertEqual(argv[argv.index(setting) - 1], '-c')
+                            else:
+                                self.assertNotIn(setting, argv)
                     else:
                         self.assertEqual(argv[argv.index('--add-dir') + 1],
                                          str(self.root if role == 'worker' else self.project))

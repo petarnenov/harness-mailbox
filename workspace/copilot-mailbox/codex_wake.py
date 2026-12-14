@@ -154,9 +154,9 @@ def socket_ready(process, endpoint, received):
     return False
 
 
-def supervise(command, endpoint, received):
+def supervise(command, endpoint, received, server_settings=()):
     address = f"unix://{endpoint}"
-    server = subprocess.Popen([command[0], "app-server", "--listen", address],
+    server = subprocess.Popen([command[0], "app-server", *server_settings, "--listen", address],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, close_fds=True)
     try:
@@ -177,13 +177,13 @@ def supervise(command, endpoint, received):
         stop_child(server)
 
 
-def launch(command, root, route, cwd):
+def launch(command, root, route, cwd, *, server_settings=()):
     """Run the supported private server, or return None for the native legacy launcher."""
     if not hasattr(socket, "AF_UNIX"):
         return None
     try:
         with termination_signals() as received, owned_launch(root, route, cwd) as endpoint:
-            return supervise(command, endpoint, received)
+            return supervise(command, endpoint, received, server_settings)
     except (AppServerError, OSError, ValueError, RuntimeError):
         return None
 

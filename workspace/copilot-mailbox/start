@@ -287,11 +287,18 @@ def hold_exclusive_lock(path):
 
 
 def launch_wakeable_codex(plugin, command, root, route, cwd):
+    server_settings = []
+    if route == "orchestrator":
+        # Codex can filter the inherited environment before running skill commands.
+        for key in ("HARNESS_MAILBOX_ROOT", "HARNESS_MAILBOX_ROUTE"):
+            value = json.dumps(os.environ[key], ensure_ascii=False)
+            server_settings.extend(["-c", f"shell_environment_policy.set.{key}={value}"])
+        command[2:2] = server_settings  # Also apply to the native fallback after --no-daemon.
     try:
         launch = runpy.run_path(str(plugin / "codex_wake.py"))["launch"]
     except (OSError, ValueError, ImportError, KeyError):
         return
-    status = launch(command, root, route, cwd)
+    status = launch(command, root, route, cwd, server_settings=server_settings)
     if status is not None:
         raise SystemExit(status)
 
