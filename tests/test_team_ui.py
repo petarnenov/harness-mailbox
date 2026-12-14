@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,7 +48,9 @@ class TeamUiTests(unittest.TestCase):
         self.root = self.base / 'mailbox'
         self.root.mkdir()
         self.config = self.base / 'display preferences'
-        self.environ = patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.config), 'HOME': str(self.base)})
+        self.storage = self.base / 'user data' / 'harness-mailbox' / 'mailboxes'
+        self.environ = patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.config), 'HOME': str(self.base),
+                                               'XDG_DATA_HOME': str(self.storage.parent.parent)})
         self.environ.start()
         self.addCleanup(self.environ.stop)
         self.registry = self.root / 'projects.json'
@@ -807,18 +810,236 @@ for message in [
               patch('curses.wrapper') as menu,
               patch.object(self.data, 'reconnect') as reconnect,
               patch.object(self.data, 'launch') as launch):
-            menu.return_value = ('reconnect', snapshot('alpha'), None)
+            menu.return_value = (self.root, ('reconnect', snapshot('alpha'), None))
             self.assertEqual(main(), 0)
-            reconnect.assert_called_once_with(WORKSPACE, snapshot('alpha'))
+            menu.assert_called_once_with(self.ui['run_selected_ui'], WORKSPACE)
+            reconnect.assert_called_once_with(self.root, snapshot('alpha'))
             launch.assert_not_called()
-            menu.return_value = ('launch', ['beta'], settings(), settings())
+            menu.return_value = (self.root, ('launch', ['beta'], settings(), settings()))
             self.assertEqual(main(), 0)
-            launch.assert_called_once_with(WORKSPACE, ['beta'], settings(), settings())
+            launch.assert_called_once_with(self.root, ['beta'], settings(), settings())
             launch.side_effect = ValueError('synthetic-private-detail')
             with contextlib.redirect_stderr(io.StringIO()) as error:
                 self.assertEqual(main(), 1)
             self.assertIn('Could not open team', error.getvalue())
             self.assertNotIn('synthetic-private-detail', error.getvalue())
+
+    def mailbox_screen(self, keys, size=(28, 110)):
+        screen = TerminalScreen(keys, size)
+        with patch('curses.has_colors', return_value=False), patch('curses.curs_set'):
+            selected = self.ui['choose_mailbox'](screen, self.root)
+        return selected, screen.frames
+
+    def install_default_dashboard_link(self):
+        (self.root / 'dashboard').symlink_to(WORKSPACE.parent, target_is_directory=True)
+
+    def test_mailbox_picker_offers_the_installed_default_and_discovered_workspaces(self):
+        self.install_default_dashboard_link()
+        managed = self.data.create_mailbox('research', self.root)
+        selected, frames = self.mailbox_screen([10])
+        self.assertEqual(selected, self.root.resolve())
+        self.assertIn('Choose a mailbox', frames[0])
+        self.assertIn('Default', frames[0])
+        self.assertIn('research', frames[0])
+        self.assertIn('Browse', frames[0])
+        self.assertIn('Create mailbox', frames[0])
+        selected, _ = self.mailbox_screen([curses.KEY_DOWN, 10])
+        self.assertEqual(selected, managed)
+
+    def test_plain_team_picker_creates_and_opens_the_named_mailbox(self):
+        self.install_default_dashboard_link()
+        name = 'pilot-1'
+        screen = TerminalScreen([curses.KEY_END, 10, *map(ord, name), 10], (28, 110))
+        main = self.ui['main']
+        def open_team(_, root):
+            self.assertEqual(root, (self.storage / name).resolve())
+            self.assertEqual(self.data.projects(root), [])
+            return ('launch', ['app'], settings(), settings())
+        with (patch.dict(main.__globals__, {'ROOT': self.root, 'run_ui': open_team}),
+              patch.object(sys, 'argv', ['team']),
+              patch.object(sys.stdin, 'isatty', return_value=True),
+              patch.object(sys.stdout, 'isatty', return_value=True),
+              patch('curses.wrapper', side_effect=lambda callback, *args: callback(screen, *args)),
+              patch('curses.has_colors', return_value=False), patch('curses.curs_set'),
+              patch.object(self.data, 'launch') as launch):
+            self.assertEqual(main(), 0)
+        launch.assert_called_once_with((self.storage / name).resolve(), ['app'], settings(), settings())
+        self.assertEqual(stat.S_IMODE((self.storage / name).stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((self.storage / name / 'projects.json').stat().st_mode), 0o600)
+        self.assertEqual(self.data.projects(self.root), ['alpha', 'beta'])
+
+    def test_mailbox_picker_browses_existing_folder_and_preserves_registry(self):
+        self.install_default_dashboard_link()
+        existing = self.base / 'external mailbox'
+        existing.mkdir()
+        existing_registry = existing / 'projects.json'
+        initial = self.registry.read_bytes()
+        existing_registry.write_bytes(initial)
+        with patch.object(Path, 'home', return_value=existing):
+            selected, frames = self.mailbox_screen([curses.KEY_DOWN, 10, curses.KEY_HOME, 10])
+        self.assertEqual(selected, existing.resolve())
+        self.assertTrue(any('external mailbox' in frame for frame in frames))
+        self.assertEqual(existing_registry.read_bytes(), initial)
+        self.assertTrue(os.access(existing / 'team', os.X_OK))
+
+    def test_existing_mailbox_history_keeps_project_ids_reserved_only_in_that_mailbox(self):
+        self.install_default_dashboard_link()
+        existing = self.base / 'historical mailbox'
+        existing.mkdir()
+        registry = existing / 'projects.json'
+        registry.write_text('{"projects":[]}')
+        history = {
+            'projects/direct.json': ('direct', {}),
+            'projects/export.json': ('exported', {'id': 'exported'}),
+            'projects/totals.json': ('grouped', {'project_metrics': {'grouped': {}}}),
+            'projects/archive.json': ('archived', {'projects': [{'project': 'archived'}]}),
+            'sessions/twin--sandbox--old.json': ('twin', {'project': 'twin'}),
+            'sessions/worker--old.json': ('worker', {}),
+            'tasks/backlog/item.json': ('backlogged', {'project': 'backlogged'}),
+            'outbox/queued/item.json': ('queued', {}),
+            'epics/EPIC-A/issues.json': ('issue-linked', {'issues': [{'affected_projects': ['issue-linked']}]}),
+            'epics/EPIC-B/progress.json': ('in-progress', {'per_project': {'in-progress': {}}}),
+        }
+        for path, (_, record) in history.items():
+            saved = existing / path
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_text(json.dumps(record))
+        chosen = self.data.open_mailbox(existing, self.root)
+        fresh = self.data.create_mailbox('fresh', self.root)
+        for project_id, _ in history.values():
+            with self.subTest(project_id=project_id):
+                worktree = self.base / project_id
+                worktree.mkdir()
+                with self.assertRaisesRegex(ValueError, 'existing mailbox records'):
+                    self.data.add_project(chosen, worktree, project_id)
+                self.assertEqual(self.data.add_project(fresh, worktree, project_id), project_id)
+        self.assertEqual(registry.read_text(), '{"projects":[]}')
+        self.assertEqual(set(self.data.projects(fresh)), {name for name, _ in history.values()})
+
+    def test_mailbox_picker_returns_to_list_and_quits_without_creating_data(self):
+        selected, frames = self.mailbox_screen([curses.KEY_END, 10, ord('u'), 27, ord('q')])
+        self.assertIsNone(selected)
+        self.assertIn('Choose a mailbox', frames[-1])
+        self.assertFalse(self.storage.exists())
+
+    def test_mailbox_picker_rejects_an_invalid_name_and_keeps_the_editor_open(self):
+        self.install_default_dashboard_link()
+        selected, frames = self.mailbox_screen([curses.KEY_END, 10, *map(ord, '../escape'), 10, 27, ord('q')])
+        self.assertIsNone(selected)
+        self.assertTrue(any('Enter a mailbox name' in frame for frame in frames))
+        self.assertFalse(self.storage.exists())
+
+    def test_mailbox_picker_cancel_exits_without_opening_team_menu(self):
+        screen = TerminalScreen([ord('q')], (28, 110))
+        with (patch.object(sys, 'argv', ['team']),
+              patch.object(sys.stdin, 'isatty', return_value=True),
+              patch.object(sys.stdout, 'isatty', return_value=True),
+              patch('curses.wrapper', side_effect=lambda callback, *args: callback(screen, *args)),
+              patch('curses.has_colors', return_value=False), patch('curses.curs_set'),
+              patch.object(self.data, 'managed_team') as managed,
+              patch.object(self.data, 'ensure_dashboard') as dashboard):
+            self.assertEqual(self.ui['main'](), 0)
+        managed.assert_not_called()
+        dashboard.assert_not_called()
+
+    def test_managed_mailbox_storage_uses_xdg_or_home_data_directory(self):
+        self.assertEqual(self.data.mailbox_storage(), self.storage)
+        for value in ('', 'relative-data'):
+            with self.subTest(value=value), patch.dict(os.environ, {'XDG_DATA_HOME': value}):
+                self.assertEqual(self.data.mailbox_storage(), self.base / '.local/share/harness-mailbox/mailboxes')
+
+    def test_mailbox_discovery_ignores_non_mailboxes_and_the_default_folder(self):
+        self.storage.mkdir(parents=True)
+        default = self.storage / 'default'
+        default.mkdir()
+        (default / 'projects.json').write_text('[]')
+        (self.storage / 'unrelated').mkdir()
+        (self.storage / 'not-a-dir').touch()
+        expected = []
+        for name in ('zeta', 'alpha'):
+            root = self.storage / name
+            root.mkdir()
+            (root / 'projects.json').write_text('[]')
+            expected.append(root.resolve())
+        self.assertEqual(list(self.data.mailbox_choices(default)), sorted(expected))
+
+    def test_create_mailbox_rejects_invalid_names_and_existing_directories(self):
+        for name in ('', '..', '../out', '/outside', '-name', 'with space', 'a' * 65):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Enter a mailbox name'):
+                self.data.create_mailbox(name, self.root)
+        self.assertFalse(self.storage.exists())
+        destination = self.storage / 'reserved'
+        destination.mkdir(parents=True)
+        registry = destination / 'projects.json'
+        registry.write_text('{"projects": [], "private": "keep"}')
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            self.data.create_mailbox('reserved', self.root)
+        self.assertEqual(registry.read_text(), '{"projects": [], "private": "keep"}')
+        self.assertEqual(list(destination.iterdir()), [registry])
+
+    def test_create_mailbox_rejects_a_symlink_storage_leaf_and_name_collision(self):
+        outside = self.base / 'outside'
+        outside.mkdir()
+        self.storage.parent.mkdir(parents=True)
+        self.storage.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.data.create_mailbox('not-outside', self.root)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.storage.unlink()
+        self.storage.mkdir()
+        (self.storage / 'alias').symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            self.data.create_mailbox('alias', self.root)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_failed_registry_publication_releases_the_new_mailbox_name_for_retry(self):
+        self.install_default_dashboard_link()
+        destination = self.storage / 'retry'
+        with patch.object(os, 'link', side_effect=OSError('synthetic-private-diagnostic')):
+            with self.assertRaisesRegex(ValueError, 'Could not initialize the mailbox project registry') as error:
+                self.data.create_mailbox('retry', self.root)
+        self.assertNotIn('synthetic-private', str(error.exception))
+        self.assertFalse(destination.exists())
+        self.assertEqual(self.data.create_mailbox('retry', self.root), destination.resolve())
+        self.assertEqual(self.data.projects(destination), [])
+
+    def test_bad_existing_registry_is_rejected_before_provisioning(self):
+        existing = self.base / 'external mailbox'
+        existing.mkdir()
+        for content in ('absent', 'synthetic-private-not-json'):
+            with self.subTest(content=content), patch('subprocess.run') as run:
+                if content != 'absent':
+                    (existing / 'projects.json').write_text(content)
+                with self.assertRaisesRegex(ValueError, 'readable projects.json') as error:
+                    self.data.open_mailbox(existing, self.root)
+                self.assertNotIn('synthetic-private', str(error.exception))
+                run.assert_not_called()
+
+    def test_failed_setup_keeps_new_mailbox_available_for_retry_without_raw_output(self):
+        dashboard = self.root / 'dashboard'
+        workflow = dashboard / 'scripts/workflow.sh'
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text('printf "synthetic-private-output\\n"\nprintf "synthetic-private-error\\n" >&2\nexit 1\n')
+        with self.assertRaisesRegex(ValueError, 'Could not prepare the selected mailbox') as error:
+            self.data.create_mailbox('retry', self.root)
+        self.assertNotIn('synthetic-private', str(error.exception))
+        destination = self.storage / 'retry'
+        self.assertEqual(json.loads((destination / 'projects.json').read_text()), {'projects': []})
+        self.assertIn(destination.resolve(), self.data.mailbox_choices(self.root))
+        workflow.unlink()
+        workflow.parent.rmdir()
+        dashboard.rmdir()
+        self.install_default_dashboard_link()
+        self.assertEqual(self.data.open_mailbox(destination, self.root), destination.resolve())
+
+    def test_mailbox_picker_refreshes_after_canceling_failed_setup(self):
+        workflow = self.root / 'dashboard/scripts/workflow.sh'
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text('exit 1\n')
+        selected, frames = self.mailbox_screen([curses.KEY_END, 10, *map(ord, 'pending'), 10, 27, ord('q')])
+        self.assertIsNone(selected)
+        self.assertTrue(any('Could not prepare the selected mailbox' in frame for frame in frames))
+        self.assertIn('pending', frames[-1])
 
     def test_explicit_mailbox_reconnect_uses_the_canonical_root(self):
         mailbox = self.root.resolve()

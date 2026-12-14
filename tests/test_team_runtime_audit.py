@@ -239,26 +239,39 @@ class RuntimeAuditTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('tmux'), 'requires tmux')
     def test_selected_mailboxes_run_same_project_id_independently_on_one_server(self):
-        other = self.base / 'second mailbox'
-        other.mkdir()
+        other = self.base / '.local/share/harness-mailbox/mailboxes/second mailbox'
+        other.mkdir(parents=True)
         other_project = self.base / 'other application'
         other_project.mkdir()
         (other / 'projects.json').write_text(json.dumps([{'id': 'app', 'working_directory': str(other_project)}]))
-        shutil.copytree(self.plugin, other / 'copilot-mailbox')
-        for root in (self.root, other):
-            shutil.copy2(PLUGIN.parent / 'team', root / 'team')
+        workflow = PLUGIN.parents[1] / 'scripts/workflow.sh'
+        subprocess.run(['sh', str(workflow), 'setup-mailbox'], check=True, capture_output=True,
+                       env={**self.env, 'MAILBOX_ROOT': str(other)}, timeout=10)
+        shutil.copy2(PLUGIN.parent / 'team', self.root / 'team')
         (self.base / 'copilot').write_text('#!/bin/sh\nexec sleep 120\n')
         installed = self.base / 'team'
         installed.symlink_to(self.root / 'team')
-        alias = self.base / 'other mailbox alias'
-        alias.symlink_to(other, target_is_directory=True)
-        launch = (
-            'import curses, os, runpy, sys; '
-            'launcher, cwd, *args = sys.argv[1:]; os.chdir(cwd); sys.argv = [launcher, *args]; '
-            'role = {"harness": "copilot"}; '
-            'curses.wrapper = lambda *a: ("launch", ["app"], role, role); '
-            'runpy.run_path(launcher, run_name="__main__")'
-        )
+        launch = """import curses
+import os
+import runpy
+import sys
+from unittest.mock import patch
+
+launcher, cwd, position, screen_fixture = sys.argv[1:]
+os.chdir(cwd)
+sys.argv = [launcher]
+role = {"harness": "copilot"}
+terminal = runpy.run_path(screen_fixture)["TerminalScreen"]
+
+def select(callback, default):
+    callback.__globals__["run_ui"] = lambda *_: ("launch", ["app"], role, role)
+    keys = [curses.KEY_DOWN, 10] if position == "second" else [10]
+    with patch("curses.has_colors", return_value=False), patch("curses.curs_set"):
+        return callback(terminal(keys, (32, 120)), default)
+
+curses.wrapper = select
+runpy.run_path(launcher, run_name="__main__")
+"""
         with self.isolated_tmux() as tmux:
             os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
             tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'unrelated', 'sleep', '120')
@@ -266,9 +279,10 @@ class RuntimeAuditTests(unittest.TestCase):
             api = runpy.run_path(str(self.plugin / 'team'))
             control = runpy.run_path(str(self.plugin / 'team_control.py'))
             sessions = []
-            for root, args in ((self.root, []), (other, ['--mailbox', str(alias)])):
+            for root, position in ((self.root, 'first'), (other, 'second')):
                 expected = api['session_name'](root)
-                argv = [sys.executable, '-c', launch, str(installed), str(self.base), *args]
+                argv = [sys.executable, '-c', launch, str(installed), str(self.base), position,
+                        str(Path(__file__).with_name('test_team_ui.py'))]
                 with self.terminal_client(argv) as pid:
                     self.assertEqual(self.client_session(tmux, socket, pid), expected)
                     tmux('-S', socket, 'detach-client', '-s', '=' + expected)

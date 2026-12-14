@@ -21,10 +21,123 @@ from team_control import attach, coordinator_locked, managed_team, stop_managed,
 
 TOOLS = Path(__file__).resolve().parent
 SAFE_PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+MAILBOX_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 THEME_FILE = "team-theme"
 THEMES = {"dark", "light"}
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 DASHBOARD_START_TIMEOUT = 120
+
+
+def mailbox_storage():
+    location = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not location.is_absolute():
+        location = Path.home() / ".local" / "share"
+    return location / "harness-mailbox" / "mailboxes"
+
+
+def mailbox_choices(default):
+    """Discover managed mailboxes by directory, independently of their active teams."""
+    roots = set()
+    try:
+        primary = Path(default).resolve()
+        for folder in mailbox_storage().iterdir():
+            try:
+                root = folder.resolve(strict=True)
+                if root != primary and (root / "projects.json").is_file():
+                    roots.add(root)
+            except (OSError, RuntimeError, ValueError):
+                continue
+    except (OSError, RuntimeError, ValueError):
+        return []
+    return sorted(roots, key=lambda root: (root.name.casefold(), str(root)))
+
+
+def prepared_mailbox(selection):
+    root = Path(selection).expanduser().resolve(strict=True)
+    if not (root / "projects.json").is_file():
+        raise ValueError
+    for program in ("team", "copilot-mailbox/team", "copilot-mailbox/start"):
+        launcher = root / program
+        # A participant launcher derives its mailbox from its own resolved path.
+        if launcher.resolve(strict=True) != launcher or not launcher.is_file() or not os.access(launcher, os.X_OK):
+            raise ValueError
+    return root
+
+
+def _provision_mailbox(root, default):
+    try:
+        workflow = Path(default) / "dashboard" / "scripts" / "workflow.sh"
+        if not workflow.is_file():
+            workflow = Path(default) / "scripts" / "workflow.sh"
+        subprocess.run(["sh", str(workflow), "setup-mailbox"], check=True,
+                       env={**os.environ, "MAILBOX_ROOT": str(root)}, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return prepared_mailbox(root)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        raise ValueError("Could not prepare the selected mailbox. Check its permissions and dashboard path.") from None
+
+
+def open_mailbox(selection, default):
+    """Open a selected workspace, preparing its runtime if needed."""
+    try:
+        root = Path(selection).expanduser().resolve(strict=True)
+        directory = os.open(root, READ_FLAGS | os.O_DIRECTORY)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("Choose a mailbox folder with a readable projects.json.") from None
+    try:
+        # File deployment must finish before another picker can open this root.
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        # A partial deployment can have all three executable launchers before the
+        # control module and installed skills are available to those launchers.
+        runtime = ("copilot-mailbox/team_ui_data.py", "copilot-mailbox/team_control.py",
+                   ".agents/skills/mailbox-orchestrator/SKILL.md",
+                   ".github/skills/mailbox-team-stop/SKILL.md")
+        if all((root / path).is_file() for path in runtime):
+            try:
+                return prepared_mailbox(root)
+            except (OSError, RuntimeError, ValueError):
+                pass
+        projects(root)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("Choose a mailbox folder with a readable projects.json.") from None
+    else:
+        return _provision_mailbox(root, default)
+    finally:
+        os.close(directory)
+
+
+def create_mailbox(name, default):
+    """Make a private workspace without replacing any pre-existing directory."""
+    if not isinstance(name, str) or not MAILBOX_NAME.fullmatch(name):
+        raise ValueError("Enter a mailbox name using 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit.")
+    try:
+        storage = mailbox_storage()
+        if storage.is_symlink() or storage.parent.is_symlink():
+            raise OSError
+        storage.mkdir(mode=0o700, parents=True, exist_ok=True)
+        root = storage.resolve(strict=True) / name
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("Could not create the mailbox. Check the mailbox storage permissions.") from None
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ValueError("A mailbox with this name already exists.") from None
+    except OSError:
+        raise ValueError("Could not create the mailbox. Check the mailbox storage permissions.") from None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".team-registry-") as registry:
+            registry.write(b'{"projects":[]}\n')
+            registry.flush()
+            os.fsync(registry.fileno())
+            os.link(registry.name, root / "projects.json")
+    except (OSError, RuntimeError, ValueError):
+        # Release this name when initialization left an empty directory.
+        try:
+            root.rmdir()
+        except OSError:
+            pass
+        raise ValueError("Could not initialize the mailbox project registry.") from None
+    return open_mailbox(root, default)
 
 
 def ensure_dashboard(root):

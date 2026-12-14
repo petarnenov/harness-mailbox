@@ -19,12 +19,16 @@ ADD = object()
 ADD_ROW = (ADD, "+ Add project…")
 REMOVE = object()
 BACK = object()
+BROWSE_MAILBOX = object()
+CREATE_MAILBOX = object()
+TEXT_FIELDS = {"manual": "model_input", "project_id": "project_input", "mailbox_name": "mailbox_input"}
 ENTER_KEYS = (10, 13, curses.KEY_ENTER)
 TITLES = {"active": "Active team", "harness": "Choose a harness", "projects": "Select projects",
           "model": "Choose a model", "manual": "Enter model ID", "effort": "Reasoning effort",
           "review": "Review team", "folder": "Choose a folder",
           "project_id": "Project ID", "stop": "Confirm stop",
-          "remove_list": "Choose a project to remove", "remove_confirm": "Remove from registry"}
+          "remove_list": "Choose a project to remove", "remove_confirm": "Remove from registry",
+          "mailboxes": "Choose a mailbox", "mailbox_name": "Create mailbox"}
 ROLES = {"orchestrator": "Orchestrator", "worker": "Workers"}
 
 
@@ -66,6 +70,8 @@ class Wizard:
         self.project_folder = None
         self.children = []
         self.project_input = ""
+        self.mailboxes = []
+        self.mailbox_input = ""
         self.removal = None
         self.stop_role = None
         self.message = ""
@@ -89,6 +95,12 @@ class Wizard:
         return project
 
     def options(self):
+        if self.stage == "mailboxes":
+            return [(self.root, "Default · " + display_path(self.root)),
+                    *((path, display_path(path.name)) for path in self.mailboxes),
+                    (BROWSE_MAILBOX, "Browse for a mailbox…"), (CREATE_MAILBOX, "Create mailbox…")]
+        if self.stage == "mailbox_name":
+            return [(None, self.mailbox_input + "▏")]
         if self.stage == "active":
             live = self.active["panes"]
             rows = []
@@ -187,9 +199,11 @@ class Wizard:
             self.go("review")
 
     def back(self):
-        if self.stage in ("active", "projects"):
+        if self.stage in ("active", "projects", "mailboxes"):
             return "quit"
-        if self.stage == "stop":
+        if self.stage == "mailbox_name":
+            self.show_mailboxes(CREATE_MAILBOX)
+        elif self.stage == "stop":
             self.go("active")
         elif self.stage == "remove_list":
             self.go("active", REMOVE)
@@ -198,7 +212,10 @@ class Wizard:
             self.removal = None
             self.go("remove_list" if self.active else "projects", name)
         elif self.stage == "folder":
-            self.go(self.folder_origin, ADD)
+            if self.folder_origin == "mailboxes":
+                self.show_mailboxes(BROWSE_MAILBOX)
+            else:
+                self.go(self.folder_origin, ADD)
         elif self.stage == "project_id":
             self.go("folder", self.project_folder if self.project_folder != self.folder else None)
         elif self.stage == "harness":
@@ -253,6 +270,8 @@ class Wizard:
             if self.folder != self.folder.parent:
                 self.open_folder(self.folder.parent, self.folder)
         elif key == ord(" ") or (key in ENTER_KEYS and path is None):
+            if self.folder_origin == "mailboxes":
+                return self.select_mailbox(path or self.folder)
             self.project_folder = path or self.folder
             self.project_input = data.suggested_project_id(self.project_folder)
             self.go("project_id")
@@ -262,6 +281,29 @@ class Wizard:
     def start_adding(self):
         self.folder_origin = self.stage
         self.open_folder(Path.home(), focus_first=True)
+
+    def select_mailbox(self, selection, *, create=False):
+        select = data.create_mailbox if create else data.open_mailbox
+        try:
+            return select(selection, self.root)
+        except ValueError as error:
+            self.message = str(error)
+
+    def show_mailboxes(self, focus=None):
+        self.mailboxes = data.mailbox_choices(self.root)
+        self.go("mailboxes", focus)
+
+    def mailbox_action(self, choice):
+        if choice == BROWSE_MAILBOX:
+            self.folder_origin = "mailboxes"
+            self.open_folder(Path.home(), focus_first=True)
+        elif choice == CREATE_MAILBOX:
+            self.mailbox_input = ""
+            self.go("mailbox_name")
+        elif choice == self.root:
+            return self.root
+        else:
+            return self.select_mailbox(choice)
 
     def save_project(self):
         try:
@@ -319,13 +361,15 @@ class Wizard:
         self.message = "Project removed from the registry."
 
     def edit_text(self, key):
-        project = self.stage == "project_id"
-        text = self.project_input if project else self.model_input
+        field = TEXT_FIELDS[self.stage]
+        text = getattr(self, field)
         if key == 27:
             self.back()
             return
         if key in ENTER_KEYS:
-            if project:
+            if self.stage == "mailbox_name":
+                return self.select_mailbox(text, create=True)
+            if self.stage == "project_id":
                 self.save_project()
             elif data.valid_model_id(text):
                 self.choose_model(text, manual=True)
@@ -338,18 +382,14 @@ class Wizard:
             text = ""
         elif 32 <= key < 127 and len(text) < 256:
             text += chr(key)
-        if project:
-            self.project_input = text
-        else:
-            self.model_input = text
+        setattr(self, field, text)
 
     def handle(self, key, model_loader):
         self.message = ""
-        if self.stage in ("manual", "project_id"):
+        if self.stage in TEXT_FIELDS:
             if key == 20:  # Ctrl-T while typing an ID.
                 return "theme"
-            self.edit_text(key)
-            return
+            return self.edit_text(key)
         if self.stage in ("projects", "active") and key in (ord("a"), ord("A")):
             self.start_adding()
             return
@@ -366,9 +406,8 @@ class Wizard:
         if key in (ord("q"), ord("Q")):
             return "quit"
         if self.stage == "folder" and key in (*ENTER_KEYS, curses.KEY_LEFT, curses.KEY_RIGHT, ord(" ")):
-            self.browse_folder(key)
-            return
-        if key == 27 or (key == curses.KEY_LEFT and self.stage not in ("projects", "active")):
+            return self.browse_folder(key)
+        if key == 27 or (key == curses.KEY_LEFT and self.stage not in ("projects", "active", "mailboxes")):
             return self.back()
         if self.stage == "model" and key in (ord("r"), ord("R")):
             self.refresh_models(model_loader)
@@ -404,6 +443,8 @@ class Wizard:
         if key not in ENTER_KEYS:
             return
         choice = options[self.cursor][0]
+        if self.stage == "mailboxes":
+            return self.mailbox_action(choice)
         if choice is ADD:
             self.start_adding()
         elif choice is REMOVE:
@@ -536,6 +577,13 @@ def summary(c, wizard, y, x, h, w):
         row += 3
 
 
+def draw_path(c, row, pad, width, path):
+    label = display_path(path)
+    if len(label) > width:
+        label = "…" + label[-(width - 1):]
+    c.text(row, pad, label, "text", width)
+
+
 def draw(screen, wizard, theme, colors):
     c = Canvas(screen, colors)
     screen.bkgd(" ", colors["canvas"])
@@ -552,7 +600,7 @@ def draw(screen, wizard, theme, colors):
     inner = w - 2 * pad
     c.fill(0, 0, 1, w, "surface")
     c.text(0, pad, "▰  HARNESS MAILBOX", "tag", bold=True)
-    if wizard.stage in ("manual", "project_id"):
+    if wizard.stage in TEXT_FIELDS:
         theme_button = theme_button.replace("[T]", "[Ctrl-T]")
     c.text(0, w - pad - len(theme_button), theme_button, "surface", bold=True)
     nav_y = 2
@@ -563,16 +611,18 @@ def draw(screen, wizard, theme, colors):
         title = f"{ROLES[current_step]} · {title}"
     separator = "›" if w < 52 else "  ›  "
     pos = pad
-    if wizard.stage in ("folder", "project_id"):
-        path = display_path(wizard.folder if wizard.stage == "folder" else wizard.project_folder)
-        visible_path = path if len(path) <= inner else "…" + path[-(inner - 1):]
-        c.text(nav_y, pad, visible_path, "text", inner)
+    if wizard.stage == "folder":
+        draw_path(c, nav_y, pad, inner, wizard.folder)
+    elif wizard.stage == "project_id":
+        draw_path(c, nav_y, pad, inner, wizard.project_folder)
+    elif wizard.stage == "mailbox_name":
+        draw_path(c, nav_y, pad, inner, data.mailbox_storage())
     elif wizard.stage == "stop":
         target = wizard.worker_label(wizard.stop_role) if wizard.stop_role else "Entire team"
         c.text(nav_y, pad, target, "text", inner, bold=True)
     elif wizard.stage == "remove_confirm":
         c.text(nav_y, pad, wizard.removal[0], "text", inner, bold=True)
-    elif wizard.stage not in ("active", "remove_list"):
+    elif wizard.stage not in ("active", "remove_list", "mailboxes"):
         for index, (step, label) in enumerate(nav.items()):
             if index:
                 c.text(nav_y, pos, separator, "line")
@@ -580,6 +630,8 @@ def draw(screen, wizard, theme, colors):
             c.text(nav_y, pos, label, "accent" if step == current_step else "muted",
                    bold=step == current_step)
             pos += len(label)
+    if wizard.folder_origin != "mailboxes" and wizard.stage not in ("mailboxes", "mailbox_name"):
+        draw_path(c, 3, pad, inner, wizard.root)
     c.text(4, pad, title, "text", bold=True)
     c.text(5, pad, "━" * min(5, inner) + "─" * max(0, inner - 5), "line")
     y, bottom = 7, h - 3
@@ -618,6 +670,10 @@ def draw(screen, wizard, theme, colors):
         instruction = "Space Select highlighted folder · Esc Cancel"
     elif wizard.stage == "project_id":
         instruction = "Enter Save · Ctrl-U Clear"
+    elif wizard.stage == "mailbox_name":
+        instruction = "Enter Create · Ctrl-U Clear"
+    elif wizard.stage == "mailboxes":
+        instruction = "Enter Open · Q Quit"
     else:
         count = sum(wizard.worker_counts.values())
         instruction = f"1 orchestrator · {count} " + ("worker" if count == 1 else "workers")
@@ -639,7 +695,7 @@ def draw(screen, wizard, theme, colors):
             prefix += ("[●] " if item in wizard.worker_counts else "[ ] ")
         available = list_width - 2 - len(prefix)
         label = title[wizard.offset:] if focus and len(title) > available else title
-        if wizard.stage in ("manual", "project_id"):
+        if wizard.stage in TEXT_FIELDS:
             label = title[-max(1, available):]
         if len(label) > available:
             suffix = "…" if wizard.stage == "folder" else " →"
@@ -653,10 +709,53 @@ def draw(screen, wizard, theme, colors):
         controls = "↑↓ Move  Enter OK  Esc Back  Q Quit"
     if wizard.stage == "folder":
         controls = "↑↓ Move  →/Enter Open  ← Up"
-    elif wizard.stage in ("manual", "project_id"):
+    elif wizard.stage in TEXT_FIELDS:
         controls = "Enter Confirm  Esc Cancel  ⌫ Delete"
     c.text(h - 1, pad, controls, "muted", inner)
     screen.refresh()
+
+
+def configure_screen(screen):
+    screen.keypad(True)
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+
+
+def read_action(screen, wizard, load_catalog=None):
+    key = screen.getch()
+    h, w = screen.getmaxyx()
+    if h >= 12 and w >= 42:
+        return wizard.handle(key, load_catalog)
+    if key in (ord("q"), ord("Q"), 27):
+        return "quit"
+    if key in (ord("t"), ord("T")):
+        return "theme"
+
+
+def change_theme(wizard, theme):
+    theme = "light" if theme == "dark" else "dark"
+    if not data.write_theme(theme):
+        wizard.message = "Theme applied for this session only."
+    return theme, palette(theme)
+
+
+def choose_mailbox(screen, default):
+    wizard = Wizard([], root=default)
+    wizard.show_mailboxes()
+    configure_screen(screen)
+    theme = data.read_theme()
+    colors = palette(theme)
+    while True:
+        draw(screen, wizard, theme, colors)
+        action = read_action(screen, wizard)
+        if action == "quit":
+            return None
+        if action == "theme":
+            theme, colors = change_theme(wizard, theme)
+        elif isinstance(action, Path):
+            return action
 
 
 def run_ui(screen, root):
@@ -674,11 +773,7 @@ def run_ui(screen, root):
         return ""
 
     registry_message = load_registry()
-    screen.keypad(True)
-    try:
-        curses.curs_set(0)
-    except curses.error:
-        pass
+    configure_screen(screen)
     colors = palette(theme)
     wizard.message = "Checking dashboard container…"
     draw(screen, wizard, theme, colors)
@@ -696,21 +791,9 @@ def run_ui(screen, root):
 
     while True:
         draw(screen, wizard, theme, colors)
-        key = screen.getch()
-        h, w = screen.getmaxyx()
-        if h < 12 or w < 42:
-            if key in (ord("q"), ord("Q"), 27):
-                return None
-            if key not in (ord("t"), ord("T")):
-                continue
-            action = "theme"
-        else:
-            action = wizard.handle(key, load_catalog)
+        action = read_action(screen, wizard, load_catalog)
         if action == "theme":
-            theme = "light" if theme == "dark" else "dark"
-            colors = palette(theme)
-            if not data.write_theme(theme):
-                wizard.message = "Theme applied for this session only."
+            theme, colors = change_theme(wizard, theme)
         elif action == "reconnect":
             return action, wizard.active, None
         elif action in ("refresh", "stop"):
@@ -739,16 +822,9 @@ def enter_login_shell():
     os.execv(shell, [shell, "-ilc", "exec ~/.local/bin/team"])
 
 
-def prepared_mailbox(selection):
-    root = Path(selection).expanduser().resolve(strict=True)
-    if not (root / "projects.json").is_file():
-        raise ValueError
-    for program in ("team", "copilot-mailbox/team", "copilot-mailbox/start"):
-        launcher = root / program
-        # A participant launcher derives its mailbox from its own resolved path.
-        if launcher.resolve(strict=True) != launcher or not launcher.is_file() or not os.access(launcher, os.X_OK):
-            raise ValueError
-    return root
+def run_selected_ui(screen, default):
+    root = choose_mailbox(screen, default)
+    return root, None if root is None else run_ui(screen, root)
 
 
 def main():
@@ -770,11 +846,13 @@ def main():
                 print("Usage: team [--mailbox PATH]", file=sys.stderr)
                 return 1
             try:
-                root = prepared_mailbox(args[1])
+                root = data.prepared_mailbox(args[1])
             except (OSError, RuntimeError, ValueError):
                 print("Could not open this mailbox. Check the path and run make setup-mailbox.", file=sys.stderr)
                 return 1
-        result = curses.wrapper(run_ui, root)
+            result = curses.wrapper(run_ui, root)
+        else:
+            root, result = curses.wrapper(run_selected_ui, root)
         if result:
             if result[0] == "reconnect":
                 data.reconnect(root, result[1])
