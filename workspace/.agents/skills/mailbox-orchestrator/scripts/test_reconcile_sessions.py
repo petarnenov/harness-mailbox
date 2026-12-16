@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -13,6 +14,13 @@ from unittest import mock
 from reconcile_sessions import archived_worker, is_plain_name, main, publish_decision, publish_new
 
 OLD, NEW, OTHER = 'old-session', 'new-session', 'other-session'
+FIXTURE_MESSAGE = 'inbox/proj/87654321-4321-4321-8321-000000000003.json'
+
+
+def run_unit_takeover(root, *args):
+    with mock.patch('reconcile_sessions.validate_takeover_message'):
+        return main(['--root', str(root), *args, '--message', FIXTURE_MESSAGE])
+
 
 
 class ReconcileSessionsTest(unittest.TestCase):
@@ -40,6 +48,8 @@ class ReconcileSessionsTest(unittest.TestCase):
         return self.write(f'tasks/proj/{task_id}.lock/owner.json', {'owner_session_id': owner}).parent
 
     def run_command(self, *args):
+        if args[0] == 'takeover' and '--message' not in args:
+            return run_unit_takeover(self.root, *args)
         return main(['--root', str(self.root), *args])
 
     def test_inventory_lists_locks_and_unread_messages_and_requires_a_probe(self):
@@ -329,21 +339,43 @@ class CommandLineRefusalTest(unittest.TestCase):
         self.assert_refused(self.run_cli('retire', '--session', OLD, '--evidence', 'unreachable'))
         self.assertTrue((self.root / 'sessions/proj--old-session.json').exists())
 
+    def test_takeover_without_message_refuses_before_changing_owner(self):
+        completed = self.run_cli('retire', '--session', OLD, '--evidence', 'unreachable')
+        self.assertEqual(completed.returncode, 0)
+        self.write('sessions/proj--new-session.json', {'role': 'worker', 'project': 'proj', 'session_id': NEW})
+        owner = self.root / 'tasks/proj/t1.lock/owner.json'
+        before = owner.read_bytes()
+        self.assert_refused(self.run_cli('takeover', '--task', 't1', '--to', NEW, '--evidence', 'x'))
+        self.assertEqual(owner.read_bytes(), before)
+        self.assertTrue((self.root / 'orphans/t1.json').exists())
+
+    def test_malformed_takeover_arguments_omit_secret_input(self):
+        result = self.run_cli('takeover', '--token=private-fixture')
+        self.assert_refused(result)
+        self.assertEqual(result.stderr, 'reconcile_sessions: invalid arguments; see --help\n')
+
+    def test_unregistered_takeover_destination_is_not_echoed(self):
+        self.run_cli('retire', '--session', OLD, '--evidence', 'unreachable')
+        result = self.run_cli('takeover', '--task', 't1', '--to', 'token=private-fixture',
+                              '--evidence', 'x', '--message', FIXTURE_MESSAGE)
+        self.assert_refused(result)
+        self.assertEqual(result.stderr, 'reconcile_sessions: Takeover requires exactly one readable worker registration\n')
+
     def test_unknown_task_refuses_the_takeover(self):
         self.write('sessions/proj--new-session.json', {'role': 'worker', 'project': 'proj', 'session_id': NEW})
-        self.assert_refused(self.run_cli('takeover', '--task', 'ghost', '--to', NEW, '--evidence', 'x'))
+        self.assert_refused(self.run_cli('takeover', '--task', 'ghost', '--to', NEW, '--evidence', 'x', '--message', FIXTURE_MESSAGE))
 
     def test_malformed_orphan_record_refuses_the_takeover(self):
         self.write('sessions/proj--new-session.json', {'role': 'worker', 'project': 'proj', 'session_id': NEW})
         for name, content in {'invalid json': '{bad', 'missing fields': {'task_id': 't1'}, 'not an object': []}.items():
             with self.subTest(name):
                 self.write('orphans/t1.json', content)
-                self.assert_refused(self.run_cli('takeover', '--task', 't1', '--to', NEW, '--evidence', 'x'))
+                self.assert_refused(self.run_cli('takeover', '--task', 't1', '--to', NEW, '--evidence', 'x', '--message', FIXTURE_MESSAGE))
 
     def test_unknown_new_session_refuses_the_takeover(self):
         completed = self.run_cli('retire', '--session', OLD, '--evidence', 'unreachable')
         self.assertEqual(completed.returncode, 0)
-        self.assert_refused(self.run_cli('takeover', '--task', 't1', '--to', 'ghost', '--evidence', 'x'))
+        self.assert_refused(self.run_cli('takeover', '--task', 't1', '--to', 'ghost', '--evidence', 'x', '--message', FIXTURE_MESSAGE))
 
     def test_missing_git_refuses_the_retirement_of_a_session_with_a_worktree(self):
         worktree = self.root / 'wt'
@@ -404,6 +436,8 @@ class MailboxCase(unittest.TestCase):
         return self.write(f'tasks/{project}/{task_id}.lock/owner.json', {'owner_session_id': owner}).parent
 
     def run_command(self, *args):
+        if args[0] == 'takeover' and '--message' not in args:
+            return run_unit_takeover(self.root, *args)
         return main(['--root', str(self.root), *args])
 
     def json_at(self, relative):
@@ -421,6 +455,179 @@ class MailboxCase(unittest.TestCase):
                 raise PermissionError('refused')
             return real_link(source, target, *args, **kwargs)
         return mock.patch('reconcile_sessions.os.link', side_effect=refusing)
+
+
+class GatedTakeoverTest(MailboxCase):
+    TASK = '87654321-4321-4321-8321-000000000001'
+    MESSAGE = '87654321-4321-4321-8321-000000000002'
+
+    def prepare(self, source='claude', destination='codex'):
+        from dispatch_task import load_gate_main
+
+        self.root = self.root.resolve()
+
+        self.project_path = self.root / 'project'
+        self.project_path.mkdir()
+        loop = self.write('project/loop/SKILL.md', 'Test project loop')
+        directory = str(self.project_path)
+        self.write('projects.json', {'projects': [{'id': 'proj', 'name': 'Project',
+                    'working_directory': directory, 'repository_path': directory}]})
+        self.register(OLD, host=source, working_directory=directory)
+        self.register(NEW, host=destination, working_directory=directory)
+        self.register(OTHER, host=destination, working_directory=directory)
+        self.task_file = self.write(f'tasks/proj/{self.TASK}.json', {
+            'id': self.TASK, 'project': 'proj', 'title': 'Transfer fixture',
+            'status': 'in_progress', 'depends_on': [], 'blockers': [], 'owner_session_id': OLD,
+            'required_loop_skill': 'fixture.loop', 'required_loop_path': str(loop),
+            'worktree_path': directory, 'evidence': ['Checkpoint at acceptance criterion 2'],
+        })
+        self.owner_file = self.write(f'tasks/proj/{self.TASK}.lock/owner.json', {'owner_session_id': OLD})
+        self.orphan = self.root / 'orphans' / f'{self.TASK}.json'
+        self.run_command('retire', '--session', OLD, '--evidence', 'Observed process exit')
+        self.assertIsNotNone(load_gate_main())
+        from dispatch_gate import dispatch
+
+        receipt = dispatch(self.root, self.task_file, NEW, self.MESSAGE)
+        self.assertTrue(receipt['allowed'], receipt)
+        self.message = self.root / receipt['message_path']
+
+    def take(self, endpoint=NEW, message=None):
+        return self.run_command('takeover', '--task', self.TASK, '--to', endpoint,
+                                '--evidence', 'Inspected existing worktree',
+                                '--message', str(message or self.message))
+
+    def test_exact_dispatch_allows_each_cross_harness_pair_without_changing_task_record(self):
+        for source in ('claude', 'codex', 'copilot'):
+            for destination in ('claude', 'codex', 'copilot'):
+                if source == destination:
+                    continue
+                with self.subTest(source=source, destination=destination), tempfile.TemporaryDirectory() as root:
+                    self.root = Path(root).resolve()
+                    self.prepare(source, destination)
+                    before = self.task_file.read_bytes()
+                    result = self.take()
+                    self.assertTrue(result['execution_authorized'])
+                    self.assertEqual(self.task_file.read_bytes(), before)
+                    self.assertEqual(json.loads(self.owner_file.read_text())['owner_session_id'], NEW)
+
+    def test_another_claim_holding_the_guard_cannot_be_interleaved(self):
+        self.prepare()
+        guard = self.root / 'orphans' / f'.{self.TASK}.takeover.lock'
+        with guard.open('wb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(ValueError):
+                self.take()
+            self.assertEqual(json.loads(self.owner_file.read_text())['owner_session_id'], OLD)
+        self.assertTrue(self.take()['execution_authorized'])
+
+    def test_wrong_recipient_is_denied_before_ownership_changes(self):
+        self.prepare()
+        with self.assertRaises(ValueError):
+            self.take(OTHER)
+        self.assertEqual(json.loads(self.owner_file.read_text())['owner_session_id'], OLD)
+        self.assertTrue(self.orphan.exists())
+
+    def test_stale_dispatch_is_denied_before_ownership_changes(self):
+        self.prepare()
+        task = json.loads(self.task_file.read_text())
+        self.task_file.write_text(json.dumps({**task, 'evidence': ['New checkpoint']}))
+        with self.assertRaises(ValueError):
+            self.take()
+        self.assertEqual(json.loads(self.owner_file.read_text())['owner_session_id'], OLD)
+        self.assertTrue(self.orphan.exists())
+
+    def test_archived_dispatch_cannot_authorize_initial_claim(self):
+        self.prepare()
+        archive = self.root / 'archive' / 'proj' / self.message.name
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        self.message.rename(archive)
+        with self.assertRaises(ValueError):
+            self.take(message=archive)
+        self.assertEqual(json.loads(self.owner_file.read_text())['owner_session_id'], OLD)
+        self.assertTrue(self.orphan.exists())
+
+    def test_retry_after_archive_publication_failure_preserves_one_successor(self):
+        self.prepare()
+        with self.link_refused_into('orphans-resolved'), self.assertRaises((ValueError, OSError)):
+            self.take()
+        owner = self.owner_file.read_bytes()
+        self.assertEqual(json.loads(owner)['owner_session_id'], NEW)
+        self.assertTrue(self.orphan.exists())
+        self.assertTrue(self.take()['execution_authorized'])
+        self.assertEqual(self.owner_file.read_bytes(), owner)
+        self.assertFalse(self.orphan.exists())
+
+    def test_raw_validation_failure_has_a_fixed_message(self):
+        self.prepare()
+        with mock.patch('dispatch_gate.validate', side_effect=RuntimeError('token=private-fixture')):
+            with self.assertRaises(ValueError) as caught:
+                self.take()
+        self.assertEqual(str(caught.exception), 'Takeover could not validate the dispatch message')
+        self.assertEqual(json.loads(self.owner_file.read_text())['owner_session_id'], OLD)
+        self.assertTrue(self.orphan.exists())
+
+    def test_retry_finishes_archive_linked_before_source_unlink_failed(self):
+        self.prepare()
+        unlink = Path.unlink
+
+        def fail_for_orphan(path, *args, **kwargs):
+            if path == self.orphan:
+                raise PermissionError('synthetic unlink failure')
+            return unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'unlink', fail_for_orphan), self.assertRaises((ValueError, OSError)):
+            self.take()
+        archived = self.root / 'archive' / 'orphans-resolved' / self.orphan.name
+        self.assertTrue(archived.samefile(self.orphan))
+        before = archived.read_bytes()
+        self.assertTrue(self.take()['execution_authorized'])
+        self.assertFalse(self.orphan.exists())
+        self.assertEqual(archived.read_bytes(), before)
+
+    def test_fresh_dispatch_recovers_only_the_same_pending_successor(self):
+        self.prepare()
+        from dispatch_gate import dispatch
+
+        with self.link_refused_into('orphans-resolved'), self.assertRaises((ValueError, OSError)):
+            self.take()
+        task = json.loads(self.task_file.read_text())
+        self.task_file.write_text(json.dumps({**task, 'evidence': ['Refreshed checkpoint']}))
+        with self.assertRaises(ValueError):
+            self.take()
+        other_receipt = dispatch(self.root, self.task_file, OTHER)
+        self.assertTrue(other_receipt['allowed'], other_receipt)
+        other_message = self.root / other_receipt['message_path']
+        with self.assertRaises(ValueError):
+            self.take(OTHER, other_message)
+        other_archive = self.root / 'archive' / 'proj' / other_message.name
+        other_archive.parent.mkdir(parents=True, exist_ok=True)
+        other_message.rename(other_archive)
+
+        fresh = dispatch(self.root, self.task_file, NEW)
+        self.assertTrue(fresh['allowed'], fresh)
+        result = self.take(message=self.root / fresh['message_path'])
+        self.assertTrue(result['execution_authorized'])
+        record = json.loads(self.owner_file.read_text())
+        self.assertEqual(record['owner_session_id'], NEW)
+        (entry,) = record['succession']
+        self.assertEqual(entry['message_path'], fresh['message_path'])
+        self.assertEqual(entry['superseded_messages'], [str(self.message.relative_to(self.root))])
+        with self.assertRaises(ValueError):
+            self.take()
+
+    def test_retry_after_task_update_is_reconciliation_only(self):
+        self.prepare()
+        self.assertTrue(self.take()['execution_authorized'])
+        self.assertTrue(self.take()['execution_authorized'])
+        task = json.loads(self.task_file.read_text())
+        self.task_file.write_text(json.dumps({**task, 'owner_session_id': NEW}))
+        owner = self.owner_file.read_bytes()
+        archive = self.root / 'archive' / 'proj' / self.message.name
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        self.message.rename(archive)
+        result = self.take()
+        self.assertFalse(result['execution_authorized'])
+        self.assertEqual(self.owner_file.read_bytes(), owner)
 
 
 class PublicationTest(MailboxCase):
@@ -866,6 +1073,15 @@ class LocklessTakeoverTest(MailboxCase):
         self.assertTrue((self.root / 'archive/orphans-resolved/t1.json').exists())
         self.assertEqual(self.json_at('tasks/proj/t1.json')['owner_session_id'], OLD)
 
+    def test_lockless_takeover_refuses_changed_owner_or_closed_task(self):
+        for owner, status in ((OTHER, 'in_progress'), (OLD, 'done')):
+            with self.subTest(owner=owner, status=status):
+                self.lockless('t1', owner, status)
+                with self.assertRaisesRegex(ValueError, 'no longer names the recorded previous owner or is closed'):
+                    self.takeover()
+                self.assertFalse((self.root / 'tasks/proj/t1.lock').exists())
+                self.assertTrue((self.root / 'orphans/t1.json').exists())
+
     def test_an_existing_lock_refuses_the_takeover_and_keeps_the_orphan_record(self):
         (self.root / 'tasks/proj/t1.lock').mkdir()
         with self.assertRaisesRegex(ValueError, 'already holds a lock; the orphan record is kept'):
@@ -874,8 +1090,84 @@ class LocklessTakeoverTest(MailboxCase):
         self.assertEqual(self.names_in('tasks/proj/t1.lock'), [])
         self.assertEqual(self.names_in('archive/orphans-resolved'), [])
 
+    def test_lockless_takeover_recovers_after_owner_link_interruption(self):
+        lock = self.root / 'tasks/proj/t1.lock'
+        real_link = os.link
+
+        def stop_at_owner_link(source, target, *args, **kwargs):
+            if Path(target) == lock.resolve() / 'owner.json':
+                self.assertNotEqual(Path(source).parent, lock.resolve())
+                self.assertEqual(self.names_in(lock.relative_to(self.root)), [])
+                raise SystemExit('synthetic process exit before owner link')
+            return real_link(source, target, *args, **kwargs)
+
+        with mock.patch('reconcile_sessions.os.link', stop_at_owner_link):
+            with self.assertRaises(SystemExit):
+                self.takeover()
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(self.names_in(lock.relative_to(self.root)), [])
+        self.assertTrue((self.root / 'orphans/t1.json').exists())
+        self.assertTrue(self.takeover()['execution_authorized'])
+        self.assertEqual(self.json_at('tasks/proj/t1.lock/owner.json')['owner_session_id'], NEW)
+
+    def test_lockless_takeover_recovers_after_owner_link_before_orphan_archive(self):
+        lock = self.root / 'tasks/proj/t1.lock'
+        real_link = os.link
+
+        def stop_after_owner_link(source, target, *args, **kwargs):
+            result = real_link(source, target, *args, **kwargs)
+            if Path(target) == lock.resolve() / 'owner.json':
+                raise SystemExit('synthetic process exit after owner link')
+            return result
+
+        with mock.patch('reconcile_sessions.os.link', stop_after_owner_link):
+            with self.assertRaises(SystemExit):
+                self.takeover()
+        owner_file = lock / 'owner.json'
+        before = owner_file.read_bytes()
+        self.assertEqual(self.names_in(lock.relative_to(self.root)), ['owner.json'])
+        self.assertTrue((self.root / 'orphans/t1.json').exists())
+        self.assertTrue(self.takeover()['execution_authorized'])
+        self.assertEqual(owner_file.read_bytes(), before)
+        self.assertFalse((self.root / 'orphans/t1.json').exists())
+
+    def test_lockless_takeover_keeps_unknown_file_during_retry(self):
+        lock = self.root / 'tasks/proj/t1.lock'
+
+        def interrupted_publish(lock_dir, owner):
+            lock_dir.mkdir()
+            raise OSError('synthetic process interruption')
+
+        with mock.patch('reconcile_sessions.claim_new_lock', interrupted_publish):
+            with self.assertRaises((ValueError, OSError)):
+                self.takeover()
+        unexpected = lock / 'unknown'
+        unexpected.write_bytes(b'leave in place')
+        with self.assertRaises(ValueError):
+            self.takeover()
+        self.assertEqual(unexpected.read_bytes(), b'leave in place')
+        self.assertEqual(self.names_in(lock.relative_to(self.root)), ['unknown'])
+        self.assertTrue((self.root / 'orphans/t1.json').exists())
+
+    def test_recovers_lockless_owner_publication_interrupted_after_mkdir(self):
+        lock = self.root / 'tasks/proj/t1.lock'
+
+        def interrupted_publish(lock_dir, owner):
+            lock_dir.mkdir()
+            raise OSError('synthetic process interruption')
+
+        with mock.patch('reconcile_sessions.claim_new_lock', interrupted_publish):
+            with self.assertRaises((ValueError, OSError)):
+                self.takeover()
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(self.names_in(lock.relative_to(self.root)), [])
+        self.assertTrue((self.root / 'orphans/t1.json').exists())
+        self.assertTrue(self.takeover()['execution_authorized'])
+        self.assertEqual(self.json_at('tasks/proj/t1.lock/owner.json')['owner_session_id'], NEW)
+        self.assertFalse((self.root / 'orphans/t1.json').exists())
+
     def test_a_failed_owner_record_removes_the_empty_lock_directory_and_keeps_the_orphan(self):
-        with mock.patch('reconcile_sessions.publish', side_effect=OSError('/secret/path denied')):
+        with self.link_refused_into('t1.lock/owner.json'):
             with self.assertRaises(ValueError) as caught:
                 self.takeover()
         self.assertEqual(str(caught.exception), 'The lock owner record could not be published; the orphan record is kept')
@@ -884,7 +1176,7 @@ class LocklessTakeoverTest(MailboxCase):
         self.assertEqual(self.names_in('archive/orphans-resolved'), [])
 
     def test_a_failed_cleanup_of_the_lock_directory_still_ends_with_the_fixed_line(self):
-        with mock.patch('reconcile_sessions.publish', side_effect=OSError('denied')), \
+        with self.link_refused_into('t1.lock/owner.json'), \
                 mock.patch.object(Path, 'rmdir', side_effect=OSError('busy')):
             with self.assertRaisesRegex(ValueError, 'could not be published; the orphan record is kept'):
                 self.takeover()
@@ -952,7 +1244,7 @@ class OrphanValidationTest(MailboxCase):
     def setUp(self):
         super().setUp()
         self.register(NEW)
-        self.task_file = self.write('tasks/proj/t.json', {'status': 'in_progress'})
+        self.task_file = self.write('tasks/proj/t.json', {'status': 'in_progress', 'owner_session_id': OLD})
 
     def orphan_with(self, **changes):
         record = {k: v for k, v in {**self.BASE, **changes}.items() if v is not self.GONE}

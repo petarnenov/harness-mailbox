@@ -4,7 +4,7 @@
 Usage:
   reconcile_sessions.py inventory
   reconcile_sessions.py retire --session <ID> --evidence <text> [--by <who>]
-  reconcile_sessions.py takeover --task <TASK-ID> --to <NEW-SESSION-ID> --evidence <text>
+  reconcile_sessions.py takeover --task <TASK-ID> --to <NEW-SESSION-ID> --message <INBOX-PATH> --evidence <text>
   reconcile_sessions.py sweep [--by <who>]
 
 `inventory` (orchestrator, at activation and resume) lists every worker registration together with the
@@ -29,7 +29,7 @@ publishes nothing. When it records an orphan it publishes decisions/sessions/<uu
 orphan_sweep, and it prints the result as JSON.
 
 `takeover` (run by the new owner, never by the orchestrator) is the only way to continue an orphaned task.
-It requires the old session to be retired and the new one to be registered for the same project. It
+It requires a fresh gated dispatch, a retired old session, and a new registration for the same project. It
 rewrites the lock's owner with a succession entry and clears the orphan record. The new owner then updates
 its own task record.
 
@@ -37,12 +37,16 @@ The user decided on 2026-11-21 that orphaned tasks always need an explicit takeo
 auto-released.
 """
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -372,59 +376,277 @@ def require_wellformed_orphan(root, orphan_path, orphan):
         raise ValueError(f'Malformed or unreadable record: {orphan_path.relative_to(root)}')
 
 
-def claim_new_lock(lock_dir, owner):
-    """Create the lock directory without replacing anything, then publish its owner record."""
-    try:
-        lock_dir.mkdir()
-    except FileExistsError:
-        raise ValueError('The task already holds a lock; the orphan record is kept') from None
-    try:
-        publish(lock_dir / 'owner.json', owner)
-    except OSError:
+def claim_new_lock(lock_dir, staged_owner, *, recover_empty=False):
+    """Install a complete owner record without writing a temporary file inside the lock."""
+    if not recover_empty:
         try:
-            lock_dir.rmdir()
-        except OSError:
-            pass
+            lock_dir.mkdir()
+        except FileExistsError:
+            raise ValueError('The task already holds a lock; the orphan record is kept') from None
+    try:
+        os.link(staged_owner, lock_dir / 'owner.json')
+    except OSError:
+        if not recover_empty:
+            try:
+                lock_dir.rmdir()
+            except OSError:
+                pass
         raise ValueError('The lock owner record could not be published; the orphan record is kept') from None
 
 
-def takeover(root, task_id, new_session, evidence):
-    if not is_plain_name(task_id):
-        raise ValueError('The task id must be a plain record name')
-    orphan_path = root / 'orphans' / f'{task_id}.json'
-    if not orphan_path.exists():
-        raise ValueError(f'Task {task_id} is not orphaned; ask its owner, or retire an unreachable owner first')
-    if not evidence.strip():
-        raise ValueError('Takeover needs evidence: the inspected worktree state and what continues')
-    orphan = read(root, orphan_path)
+def takeover_path(root, relative):
+    path = root / relative
+    if path.resolve() != path:
+        raise ValueError('Takeover record path is outside the expected mailbox layout')
+    return path
+
+
+def takeover_message_path(root, message, project):
+    refusal = 'Takeover needs an exact UUID inbox message for this project'
+    path = Path(message)
+    if path.is_absolute():
+        try:
+            path = path.relative_to(root)
+        except ValueError:
+            raise ValueError(refusal) from None
+    if path.parts != ('inbox', project, path.name) or path.suffix != '.json':
+        raise ValueError(refusal)
+    try:
+        if str(uuid.UUID(path.stem)) != path.stem:
+            raise ValueError(refusal)
+    except ValueError:
+        raise ValueError(refusal) from None
+    return path
+
+
+def validate_takeover_message(root, message_path, task_id, project, endpoint):
+    try:
+        import sys
+
+        from mailbox_layout import gate_directory
+
+        directory = str(gate_directory(__file__))
+        if directory not in sys.path:
+            sys.path.insert(0, directory)
+        from dispatch_gate import validate
+
+        decision = validate(root, message_path, endpoint)
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        raise ValueError('Takeover could not validate the dispatch message') from None
+    if (decision.get('allowed') is not True or decision.get('task_id') != task_id
+            or decision.get('project') != project or decision.get('endpoint') != endpoint
+            or decision.get('message_path') != str(message_path)):
+        raise ValueError('Takeover requires a valid dispatch addressed to this worker and task')
+
+
+@contextmanager
+def takeover_guard(root, task_id):
+    path = takeover_path(root, Path('orphans') / f'.{task_id}.takeover.lock')
+    path.parent.mkdir(exist_ok=True)
+    descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        guard = os.fstat(descriptor)
+        if not stat.S_ISREG(guard.st_mode) or guard.st_nlink != 1 or guard.st_size:
+            raise ValueError('The takeover lock is occupied by an unexpected entry')
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('Another worker is taking over this task') from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def matching_takeover(owner, endpoint, orphan):
+    history = owner.get('succession')
+    if not isinstance(history, list) or not history or not isinstance(history[-1], dict):
+        return None
+    entry = history[-1]
+    if owner.get('owner_session_id') != endpoint or entry.get('to') != endpoint:
+        return None
+    if not isinstance(entry.get('message_path'), str):
+        return None
+    if orphan is not None and (entry.get('retired_session') != orphan['retired_session']
+                               or entry.get('orphaned_at') != orphan.get('orphaned_at')):
+        return None
+    return entry
+
+
+def lockless_claim_intent(root, orphan, endpoint, message_path, lock_dir):
+    digest = hashlib.sha256(json.dumps(orphan, sort_keys=True).encode('utf-8')).hexdigest()
+    path = takeover_path(root, Path('orphans/.takeover-intents') / f'{orphan["task_id"]}.{digest}.json')
+    if path.exists():
+        if read(root, path).get('endpoint') != endpoint:
+            raise ValueError('Another worker holds the pending takeover')
+        if lock_dir.exists() and (not lock_dir.is_dir() or any(lock_dir.iterdir())):
+            raise ValueError('The task already holds a lock; the orphan record is kept')
+        return digest
+    if lock_dir.exists():
+        raise ValueError('The task already holds a lock; the orphan record is kept')
+    if not publish_new(path, {'endpoint': endpoint, 'message_path': str(message_path)}):
+        raise ValueError('Another worker holds the pending takeover')
+    return digest
+
+
+def stage_lock_owner(root, project, task_id, digest, message_path, owner):
+    directory = takeover_path(root, Path('tasks') / project / '.takeover-owners')
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = takeover_path(root, directory / f'{task_id}.{digest}.{message_path.stem}.json')
+    if publish_new(path, owner):
+        return path, owner
+    staged = read(root, path)
+    history = staged.get('succession')
+    if (staged.get('owner_session_id') != owner['owner_session_id'] or not isinstance(history, list)
+            or not history or not isinstance(history[-1], dict)
+            or history[:-1] != owner['succession'][:-1]):
+        raise ValueError('The staged takeover owner is malformed or mismatched')
+    entry = owner['succession'][-1]
+    binding = ('from', 'to', 'orphan_record', 'retired_session', 'orphaned_at', 'message_path')
+    if any(history[-1].get(key) != entry[key] for key in binding):
+        raise ValueError('The staged takeover owner is malformed or mismatched')
+    return path, staged
+
+
+def require_lockless_task_owner(root, task_path, orphan):
+    task = read(root, task_path)
+    owner = task.get('owner_session_id')
+    if not isinstance(owner, str) or not owner:
+        owner = task.get('owner')
+    if owner != orphan['previous_owner']['owner_session_id'] or task.get('status') in TERMINAL:
+        raise ValueError('The lockless task no longer names the recorded previous owner or is closed')
+
+
+def takeover_archive_path(root, task_id, relative):
+    if not isinstance(relative, str):
+        raise ValueError('The takeover archive binding is malformed')
+    path = Path(relative)
+    if (path.parent != Path('archive/orphans-resolved') or path.suffix != '.json'
+            or path.stem != task_id and not path.stem.startswith(task_id + '.')):
+        raise ValueError('The takeover archive binding is malformed')
+    return takeover_path(root, path)
+
+
+def resume_takeover(root, task_id, project, endpoint, message_path, orphan_path, owner_path, owner, entry):
+    archived = takeover_archive_path(root, task_id, entry.get('orphan_archive'))
+    source = orphan_path if orphan_path.exists() else archived
+    orphan = read(root, source)
     require_wellformed_orphan(root, orphan_path, orphan)
-    _, record = find_registration(root, new_session)
-    if record.get('project') != orphan['project']:
-        raise ValueError(f'{new_session} is registered for {record.get("project")}, not {orphan["project"]}')
+    if (orphan['project'] != project or entry.get('retired_session') != orphan['retired_session']
+            or entry.get('orphaned_at') != orphan.get('orphaned_at')):
+        raise ValueError('The takeover no longer matches this orphan')
     if any(orphan['retired_session'] in session_ids(r) for _, r in worker_registrations(root)):
         raise ValueError('The previous owner is registered again; coordinate with it instead of taking over')
+    task_path = takeover_path(root, Path('tasks') / project / f'{task_id}.json')
+    if source == archived and read(root, task_path).get('owner_session_id') == endpoint:
+        if entry['message_path'] != str(message_path):
+            raise ValueError('This takeover has already been reconciled')
+        return False
+
+    prior_messages = entry.get('superseded_messages', [])
+    if not isinstance(prior_messages, list) or str(message_path) in prior_messages:
+        raise ValueError('This takeover message was superseded')
+    validate_takeover_message(root, message_path, task_id, project, endpoint)
+    if orphan['lock'] is None:
+        require_lockless_task_owner(root, task_path, orphan)
+    if entry['message_path'] != str(message_path):
+        updated_entry = {**entry, 'message_path': str(message_path),
+                         'superseded_messages': [*prior_messages, entry['message_path']]}
+        owner['succession'] = [*owner['succession'][:-1], updated_entry]
+        publish(owner_path, owner)
+    if source == orphan_path:
+        if archived.exists() and archived.samefile(orphan_path):
+            # The first attempt linked the archive before it could unlink the active orphan.
+            orphan_path.unlink()
+        else:
+            archive_without_overwriting(orphan_path, archived)
+    return True
+
+
+def takeover(root, task_id, new_session, evidence, message):
+    if not is_plain_name(task_id):
+        raise ValueError('The task id must be a plain record name')
+    if not evidence.strip():
+        raise ValueError('Takeover needs evidence: the inspected worktree state and what continues')
+    root = root.resolve()
+    with takeover_guard(root, task_id):
+        return take_ownership(root, task_id, new_session, evidence, message)
+
+
+def take_ownership(root, task_id, new_session, evidence, message):
+    orphan_path = takeover_path(root, Path('orphans') / f'{task_id}.json')
+    orphan = read(root, orphan_path) if orphan_path.exists() else None
+    if orphan is not None:
+        require_wellformed_orphan(root, orphan_path, orphan)
+    try:
+        _, record = find_registration(root, new_session)
+    except ValueError:
+        raise ValueError('Takeover requires exactly one readable worker registration') from None
+    project = record.get('project')
+    if not isinstance(project, str) or not PROJECT_PATTERN.fullmatch(project):
+        raise ValueError('The takeover worker has no valid project')
+    if orphan is not None and project != orphan['project']:
+        raise ValueError(f'The takeover worker is registered for another project, not {orphan["project"]}')
+    message_path = takeover_message_path(root, message, project)
+    lock_dir = takeover_path(root, Path('tasks') / project / f'{task_id}.lock')
+    owner_path = takeover_path(root, lock_dir / 'owner.json')
+    owner = read(root, owner_path) if owner_path.exists() else {}
+    entry = matching_takeover(owner, new_session, orphan)
+    if orphan is not None and entry is None and any(orphan['retired_session'] in session_ids(r)
+                                  for _, r in worker_registrations(root)):
+        raise ValueError('The previous owner is registered again; coordinate with it instead of taking over')
+    if entry is not None:
+        allowed = resume_takeover(root, task_id, project, new_session, message_path, orphan_path, owner_path, owner, entry)
+        return {'task_id': task_id, 'new_owner': new_session, 'succession': owner['succession'],
+                'execution_authorized': allowed}
+    if orphan is None:
+        raise ValueError('The task is not orphaned; ask its owner or retire an unreachable owner first')
+
     lockless = orphan['lock'] is None
-    lock_dir = root / 'tasks' / orphan['project'] / f'{task_id}.lock' if lockless else root / orphan['lock']
-    previous_file = orphan_path if lockless else lock_dir / 'owner.json'
-    previous = orphan['previous_owner'] if lockless else read(root, previous_file)
+    previous = orphan['previous_owner'] if lockless else owner
+    previous_file = orphan_path if lockless else owner_path
     if not isinstance(previous.get('succession', []), list):
         raise ValueError(f'Malformed or unreadable record: {previous_file.relative_to(root)}')
-    resolved = free_archive_path(root / 'archive' / 'orphans-resolved', orphan_path.name)
+    recorded_previous = orphan.get('previous_owner', {'owner_session_id': orphan['retired_session']})
+    if (not isinstance(recorded_previous, dict)
+            or not isinstance(recorded_previous.get('owner_session_id'), str)
+            or previous.get('owner_session_id') != recorded_previous['owner_session_id']):
+        raise ValueError('The recorded previous owner no longer holds the task lock')
+    validate_takeover_message(root, message_path, task_id, project, new_session)
+    if lockless:
+        task_path = takeover_path(root, Path('tasks') / project / f'{task_id}.json')
+        require_lockless_task_owner(root, task_path, orphan)
+    archive_dir = takeover_path(root, Path('archive/orphans-resolved'))
+    resolved = free_archive_path(archive_dir, orphan_path.name)
     history = previous.get('succession', []) + [{
         'from': previous.get('owner_session_id'), 'to': new_session, 'at': now(), 'evidence': evidence,
-        'orphan_record': str(orphan_path.relative_to(root)), 'orphan_archive': str(resolved.relative_to(root))}]
+        'orphan_record': str(orphan_path.relative_to(root)), 'orphan_archive': str(resolved.relative_to(root)),
+        'retired_session': orphan['retired_session'], 'orphaned_at': orphan.get('orphaned_at'),
+        'message_path': str(message_path)}]
     owner = {'owner_session_id': new_session, 'session_name': record.get('session_name'),
              'host': record.get('host'), 'claimed_at': history[-1]['at'], 'succession': history}
     if lockless:
-        claim_new_lock(lock_dir, owner)
+        digest = lockless_claim_intent(root, orphan, new_session, message_path, lock_dir)
+        staged_path, owner = stage_lock_owner(root, project, task_id, digest, message_path, owner)
+        # Reuse the archive destination staged by the first attempt.
+        resolved = takeover_archive_path(root, task_id, owner['succession'][-1].get('orphan_archive'))
+        if lock_dir.exists():
+            claim_new_lock(lock_dir, staged_path, recover_empty=True)
+        else:
+            claim_new_lock(lock_dir, staged_path)
     else:
-        publish(lock_dir / 'owner.json', owner)
+        publish(owner_path, owner)
     archive_without_overwriting(orphan_path, resolved)
-    return {'task_id': task_id, 'new_owner': new_session, 'succession': history}
+    return {'task_id': task_id, 'new_owner': new_session, 'succession': owner['succession'],
+            'execution_authorized': True}
+
+
+class CommandParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, 'reconcile_sessions: invalid arguments; see --help\n')
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = CommandParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--root', type=Path, default=MAILBOX)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('inventory')
@@ -436,6 +658,7 @@ def main(argv=None):
     takeover_command.add_argument('--task', required=True)
     takeover_command.add_argument('--to', required=True)
     takeover_command.add_argument('--evidence', required=True)
+    takeover_command.add_argument('--message')
     sweep_command = commands.add_parser('sweep')
     sweep_command.add_argument('--by', default='orchestrator')
     args = parser.parse_args(argv)
@@ -446,7 +669,9 @@ def main(argv=None):
     elif args.command == 'sweep':
         result = sweep(args.root, args.by)
     else:
-        result = takeover(args.root, args.task, args.to, args.evidence)
+        if args.message is None:
+            raise ValueError('Takeover requires the original dispatch message via --message')
+        result = takeover(args.root, args.task, args.to, args.evidence, args.message)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return result
 
@@ -456,5 +681,5 @@ if __name__ == '__main__':
         main()
     except ValueError as error:
         raise SystemExit(f'reconcile_sessions: {error}')
-    except OSError:
+    except (OSError, RuntimeError):
         raise SystemExit('reconcile_sessions: a mailbox record could not be read or written')

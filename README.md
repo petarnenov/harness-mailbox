@@ -152,6 +152,12 @@ During an active objective, a status question gets a progress update and the orc
 
 The menu opens in dark mode on first use and remembers your theme. Press `T` to switch themes or Ctrl-T while editing an ID. New participants inherit the launching shell’s provider configuration directories. Each CLI handles its own trust prompts and permissions.
 
+### Transfer an active task
+
+Tell the orchestrator, “Transfer task <task UUID> to <claude|codex|copilot> with model <model ID> and reasoning effort <level>.” Any of the three harnesses can hand off to either of the other two. The new worker continues the same project task and worktree through a fresh gated dispatch.
+
+If the current worker responds, the orchestrator requests a checkpoint and verifies that work has stopped. If the worker does not respond, the orchestrator must still verify that its execution processes stopped before starting the handoff. The transfer waits when the source cannot be verified stopped or when dependencies, holds or unrelated assignments prevent it. Refresh the installed mailbox scripts and skills before using the command. [Task transfer procedure](workspace/.agents/skills/mailbox-orchestrator/references/task-transfer.md)
+
 ### Manage projects and sessions
 
 Keep mailbox data in dedicated private directories on a local filesystem. New mailboxes created by `team` live under `~/.local/share/harness-mailbox/mailboxes/`, or under `$XDG_DATA_HOME/harness-mailbox/mailboxes/` when `XDG_DATA_HOME` is an absolute path. Keep these directories outside project checkouts and keep credentials outside the mailbox data directory. On Windows, use the installing WSL distribution’s filesystem.

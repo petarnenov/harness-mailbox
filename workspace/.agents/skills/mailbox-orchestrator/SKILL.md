@@ -26,7 +26,7 @@ Never expand a task's scope. Never implement improvements the user has not reque
    1. Run `inventory`. It lists every worker registration with its locks and unread messages.
    2. Probe each listed endpoint with the host's session tools: is it visible, and does it answer a bounded PING (60 seconds at most)? A session on another host cannot be seen here; retire it only after its mailbox PING also goes unanswered.
    3. For each unreachable session, run `retire --session <ID> --evidence <what you observed>`. It archives the registration and the unread messages addressed to it, so the gate no longer dispatches to it. Every task it still locks, and every unfinished task of its project without a lock whose task record names it as `owner_session_id` or `owner`, is recorded under `orphans/`, with its worktrees and their uncommitted-change counts. `make setup` runs `sweep` once to record the same orphans for sessions retired before this rule existed; run it yourself only when setup reported that the sweep did not complete. It never overwrites an orphan record.
-   4. Never remove or release a lock (user decision 2026-11-21: always an explicit takeover). A registered worker of the same project continues an orphaned task only by running `takeover --task <ID> --to <its session> --evidence <inspected worktree state>` itself. For an orphan without a lock, `takeover` creates the lock. Report orphans to the user and offer them for reassignment.
+   4. Never remove or release a lock (user decision 2026-11-21: always an explicit takeover). A registered worker of the same project continues an orphaned task only by running `takeover --task <ID> --to <its session> --message <exact inbox path> --evidence <inspected worktree state>` itself after the orchestrator publishes a fresh gated dispatch. For an orphan without a lock, `takeover` creates the lock. Report orphans to the user and offer them for reassignment.
    5. `status_round.py collect` lists under `unresponsive` each worker that missed at least 4 consecutive status rounds while it owns unfinished tasks; probe it as in step 2 and retire it only when it is unreachable.
 5. Report which projects have a reachable worker, which are unverified, current work and blockers. If invoked without a goal, complete this inventory and request the work objective; do not invent implementation tasks.
 
@@ -51,6 +51,10 @@ Compute coverage, worker availability and per-project statistics from the curren
 - The orchestrator maintains aggregate `projects/<project>.json` records as their designated writer. Workers own task records; do not race their updates. Request corrections through messages instead of overwriting a claimed task.
 
 Before every execution assignment or resume, read [dependency-gate.md](references/dependency-gate.md) and use `scripts/dispatch_task.py dispatch`. It evaluates the same graph as the dashboard, writes an immutable receipt, and publishes an execution message only when eligible. Do not hand-write execution inbox messages or send direct execution prompts. A `check` receipt does not permit execution. The receiving worker validates the message before claiming it, as described for the [worker](references/dependency-gate.md#worker). Registration/status/consultation messages remain non-executable. Existing loop gates, authorization, quota stops, ownership and integration synchronization still apply.
+
+## Transfer a task to another harness
+
+For an explicit user command to transfer a task to Claude Code, Codex or GitHub Copilot with a selected model and reasoning effort, follow [task transfer](references/task-transfer.md). Use the same task and worktree. Verify that the source has stopped and bind the fresh dispatch to the exact self-registered destination session.
 
 ## Prepare upcoming tasks with available project agents
 

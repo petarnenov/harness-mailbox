@@ -31,6 +31,8 @@ Current dispatchers take an operating-system lock on a persistent regular `dispa
 
 Run `validate` with your actual endpoint ID **before claiming or changing the task**. Confirm its result is allowed and matches your message/task. Missing or legacy receipts, check-only receipts, wrong recipients, tampered or absent messages, archived requests and changed input fingerprints deny work. Publish the blocker through the mailbox and request a fresh dispatch; do not clear it yourself.
 
+For an orphaned task, pass the exact inbox message to `reconcile_sessions.py takeover --task <ID> --to <own endpoint> --message <exact inbox path> --evidence <inspected state>`. Takeover performs validation inside the ownership change. See [task transfer](task-transfer.md) for cross-harness handoff and reconciliation after an interruption.
+
 Unrelated task progress, other issue rows, dashboard aggregates and other workers' registrations do not invalidate a queued receipt. Relevant task, dependency, scope, recipient identity, loop or gate-code changes do. Session check-in timestamps do not change identity. A concurrent unrelated write during evaluation triggers one consistency rebuild; changed authorization or continued unstable input fails closed. Schema-v1 global receipts require fresh schema-v2 dispatch; never rewrite old receipts. Independent tasks may be delivered in parallel without waiting for another worker's claim. Validation happens before the worker's own task mutation; it is not a background lease or a permanent permission for future resumes. Continue the existing project loop, integration synchronization, task lock, G1/G2, quota and user-authorization requirements after a successful validation.
 
 ## Limits
