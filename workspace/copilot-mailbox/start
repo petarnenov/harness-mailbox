@@ -336,7 +336,10 @@ def role_launch_lock(root, managed, transition):
 def launch_wakeable_codex(plugin, command, root, route, cwd):
     server_settings = []
     # Codex can filter inherited variables for either role before running skill commands.
-    for key in ("HARNESS_MAILBOX_ROOT", "HARNESS_MAILBOX_ROUTE"):
+    keys = ["HARNESS_MAILBOX_ROOT", "HARNESS_MAILBOX_ROUTE"]
+    if os.environ.get("HARNESS_MAILBOX_TRANSITION_PROOF") and os.environ.get("TMUX_PANE"):
+        keys.append("TMUX_PANE")
+    for key in keys:
         value = json.dumps(os.environ[key], ensure_ascii=False)
         server_settings.extend(["-c", f"shell_environment_policy.set.{key}={value}"])
     command[2:2] = server_settings  # Also apply to the native fallback after --no-daemon.

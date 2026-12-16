@@ -25,8 +25,10 @@ def read_private(path, *, allow_readable=False):
         return data
 
 
-def codex_identity(root, pane_pid, *, source=False):
+def codex_identity(root, pane_pid, *, source=False, expected=None):
     directory = codex_wake.runtime_directory(root)
+    if expected is not None and not codex_wake.is_uuid(expected):
+        return None
     if not codex_wake.private_entry(directory, stat.S_ISDIR):
         return None
     deadline = time.monotonic() + codex_wake.TIMEOUT
@@ -45,6 +47,7 @@ def codex_identity(root, pane_pid, *, source=False):
                     return None
                 candidates.extend(
                     thread for thread in loaded if codex_wake.is_uuid(thread)
+                    and (expected is None or thread == expected)
                     and codex_wake.main_status(client, thread, cwd) in ("idle", "active")
                 )
         except FileNotFoundError:
@@ -121,12 +124,12 @@ def source_id(root, harness, pane_pid, pane=None):
     return None
 
 
-def native_id(root, harness, pane_pid, expected_claude_id=None, proof_path=None):
+def native_id(root, harness, pane_pid, expected_claude_id=None, proof_path=None, *, expected_codex_id=None):
     try:
         root = Path(root).resolve(strict=True)
         os.kill(int(pane_pid), 0)
         if harness == "codex":
-            return codex_identity(root, pane_pid)
+            return codex_identity(root, pane_pid, expected=expected_codex_id)
         if harness not in ("claude", "copilot") or proof_path is None:
             return None
         proof = json.loads(read_private(proof_path))

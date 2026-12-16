@@ -290,6 +290,28 @@ class WatcherTransitionTests(unittest.TestCase):
             self.assertIsNone(identity.native_id(self.root, "codex", pane_pid))
             connect.assert_not_called()
 
+    def test_codex_proof_matches_the_calling_thread_with_other_main_threads_loaded(self):
+        from contextlib import nullcontext
+        directory = self.root / "launch-runtime"
+        directory.mkdir(mode=0o700)
+        launch = directory / "launch-aaaabbbb"
+        launch.mkdir(mode=0o700)
+        pid = os.getpid()
+        marker = launch / "pane.pid"
+        marker.write_text(str(pid))
+        marker.chmod(0o600)
+        other = "3b8c2f64-c2dc-4467-9316-a7122a741ef7"
+        absent = "3b8c2f64-c2dc-4467-9316-a7122a741ef8"
+        client = Mock()
+        client.call.return_value = {"data": [other, NATIVE]}
+        with patch.object(identity.codex_wake, "runtime_directory", return_value=directory), \
+                patch.object(identity.codex_wake, "bound_socket", return_value=launch / "app.sock"), \
+                patch.object(identity.codex_wake, "connect", return_value=nullcontext(client)), \
+                patch.object(identity.codex_wake, "main_status", return_value="active") as status:
+            self.assertEqual(identity.native_id(self.root, "codex", pid, expected_codex_id=NATIVE), NATIVE)
+            self.assertIsNone(identity.native_id(self.root, "codex", pid, expected_codex_id=absent))
+            status.assert_called_once_with(client, NATIVE, str(self.root))
+
     def test_legacy_codex_socket_must_be_opened_by_a_child_of_the_pane(self):
         from contextlib import nullcontext
         launch = self.root / "launch-aaaabbbb"

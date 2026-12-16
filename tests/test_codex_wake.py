@@ -499,6 +499,17 @@ class CodexLaunchTests(unittest.TestCase):
         self.assertEqual(server[-2], '--listen')
         self.assertEqual(self.read('tui')['argv'][2:], [*server[1:-2], *self.command[2:]])
 
+    def test_transition_codex_shell_receives_the_reserved_tmux_pane(self):
+        start = runpy.run_path(str(SOURCE.with_name('start')))['launch_wakeable_codex']
+        with patch.object(runpy, 'run_path', return_value={'launch': codex.launch}), patch.dict(
+                os.environ, HARNESS_MAILBOX_ROUTE='orchestrator', HARNESS_MAILBOX_ROOT=str(self.root),
+                HARNESS_MAILBOX_TRANSITION_PROOF=str(self.root / 'proof.json'), TMUX_PANE='%42'):
+            with self.assertRaises(SystemExit) as stopped:
+                start(SOURCE.parent, self.command.copy(), self.root, 'orchestrator', self.root)
+        self.assertEqual(stopped.exception.code, 9)
+        self.assertIn('shell_environment_policy.set.TMUX_PANE="%42"', self.read('server')['argv'])
+        self.assertIn('shell_environment_policy.set.TMUX_PANE="%42"', self.read('tui')['argv'])
+
     def test_worker_shell_settings_reach_the_private_server_and_tui(self):
         start = runpy.run_path(str(SOURCE.with_name('start')))['launch_wakeable_codex']
         settings = [

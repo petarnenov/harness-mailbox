@@ -463,18 +463,26 @@ def transition_identity(root):
         sys.path.remove(str(plugin))
 
 
-def native_id(root, operation, pane_pid):
+def native_id(root, operation, pane_pid, *, expected_codex_id=None):
     api = transition_identity(root)
     role = operation["replacements"]["orchestrator"]
     return api["native_id"](root, role["settings"]["harness"], int(pane_pid),
-                            expected_claude_id=role["claude_id"], proof_path=proof_path(root, operation))
+                            expected_claude_id=role["claude_id"], proof_path=proof_path(root, operation),
+                            expected_codex_id=expected_codex_id or operation.get("coordinator_native_id"))
 
 
 def ready_from_provider(root, operation, challenge):
     row = window_pane(operation, "orchestrator")
     if row is None:
         raise TransitionError(IDENTITY_ERROR)
-    native = native_id(root, operation, row[2])
+    harness = operation["replacements"]["orchestrator"]["settings"]["harness"]
+    if harness == "codex":
+        thread = os.environ.get("CODEX_THREAD_ID")
+        if not thread:
+            raise TransitionError(IDENTITY_ERROR)
+        native = native_id(root, operation, row[2], expected_codex_id=thread)
+    else:
+        native = native_id(root, operation, row[2])
     if not native:
         raise TransitionError(IDENTITY_ERROR)
     acknowledge(root, operation, "orchestrator", row, challenge, native)
@@ -774,6 +782,7 @@ def probe_coordinator(root, settings, environment):
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 raise TransitionError("The interactive provider check did not finish. Retry the transition and open its check pane.") from error
             verify_attestation(fixture, operation, ready)
+            operation["coordinator_native_id"] = ready["native_id"]
             if native_id(fixture, operation, ready["pid"]) != ready["native_id"]:
                 raise TransitionError(IDENTITY_ERROR)
         finally:

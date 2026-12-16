@@ -299,6 +299,9 @@ time.sleep(10)
         scripts = Path(".agents/skills/mailbox-orchestrator/scripts")
         shutil.copytree(PLUGIN.parent / scripts, self.root / scripts, ignore=shutil.ignore_patterns(
             "__pycache__", "test_*.py"))
+        self.enterContext(patch.dict(sys.modules))
+        for module in (self.root / scripts).glob("*.py"):
+            sys.modules.pop(module.stem, None)
         arguments = [sys.executable, "-c", """import fcntl, json, os, sys, time
 with open(sys.argv[1], 'w') as stream:
     fcntl.flock(stream, fcntl.LOCK_EX)
@@ -628,7 +631,7 @@ with open(sys.argv[1], 'w') as stream:
 
     def test_readiness_command_requires_proven_native_session_before_ack(self):
         ready = TRANSITION["ready_from_provider"]
-        state = {"id": OPERATION}
+        state = {"id": OPERATION, "replacements": {"orchestrator": {"settings": {"harness": "claude"}}}}
         pane = ["name", "%1", "91", "0", "bootstrap"]
         native = Mock(side_effect=[None, OPERATION])
         ack = Mock()
@@ -638,6 +641,24 @@ with open(sys.argv[1], 'w') as stream:
                 ready(self.root, state, "challenge")
             ack.assert_not_called()
             ready(self.root, state, "challenge")
+        ack.assert_called_once_with(self.root, state, "orchestrator", pane, "challenge", OPERATION)
+
+    def test_codex_readiness_uses_the_calling_native_thread(self):
+        ready = TRANSITION["ready_from_provider"]
+        state = {"id": OPERATION, "replacements": {"orchestrator": {"settings": {"harness": "codex"}}}}
+        pane = ["name", "%1", "91", "0", "bootstrap"]
+        native = Mock(return_value=OPERATION)
+        ack = Mock()
+        with patch.dict(ready.__globals__, {"window_pane": Mock(return_value=pane),
+                                            "native_id": native, "acknowledge": ack}), \
+                patch.dict(os.environ, {"CODEX_THREAD_ID": ""}):
+            with self.assertRaises(TRANSITION["TransitionError"]):
+                ready(self.root, state, "challenge")
+            native.assert_not_called()
+            ack.assert_not_called()
+            os.environ["CODEX_THREAD_ID"] = OPERATION
+            ready(self.root, state, "challenge")
+        native.assert_called_once_with(self.root, state, "91", expected_codex_id=OPERATION)
         ack.assert_called_once_with(self.root, state, "orchestrator", pane, "challenge", OPERATION)
 
     def test_retire_unacknowledged_standby_kills_only_verified_reserved_pane(self):
