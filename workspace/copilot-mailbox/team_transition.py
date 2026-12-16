@@ -94,8 +94,7 @@ def tmux(operation, *arguments, check=True):
 
 def identify(root, previous):
     team = CONTROL["managed_team"](root)
-    if (not team or not team["socket"] or not team["can_stop"] or team["owned"] != team["panes"]
-            or set(team["panes"]) != {"orchestrator", *team["projects"]}):
+    if not team or not team["socket"] or not team["can_stop"] or team["owned"] != team["panes"]:
         raise TransitionError(IDENTITY_ERROR)
     orchestrator = team["panes"].get("orchestrator")
     watcher_name = previous["replacements"]["watcher"]["window"] if previous else "watcher"
@@ -117,7 +116,10 @@ def identify(root, previous):
     return {
         "socket": team["socket"], "session": team["session"], "session_identity": team["session_identity"],
         "token": team["token"], "worker_identities": {
-            team["panes"][project]: team["identities"][team["panes"][project]] for project in team["projects"]
+            pane: team["identities"][pane] for role, pane in team["panes"].items() if role != "orchestrator"
+        },
+        "agent_worker_identities": {
+            pane: identity for pane, identity in team["agents"].items() if pane != watcher
         },
         "projects": sorted({project.partition("+")[0] for project in team["projects"]}),
         "sources": sources,
@@ -130,20 +132,25 @@ def in_pane(pane, pane_pid):
             and pid in CONTROL["ancestors"](CONTROL["read_process_table"](), os.getpid()))
 
 
-def verify_team(operation, *, verify_workers=True):
+def verify_team(root, operation, *, verify_workers=True):
     CONTROL["verify_socket"](operation["socket"])
     if tmux(operation, "display-message", "-p", "-t", operation["session"],
             CONTROL["SESSION_IDENTITY"]) != operation["session_identity"]:
         raise TransitionError(IDENTITY_ERROR)
-    workers = operation["worker_identities"] if verify_workers else {}
-    for pane, identity in workers.items():
+    if not verify_workers:
+        return
+    for pane, identity in operation["worker_identities"].items():
         if tmux(operation, "display-message", "-p", "-t", pane,
                 CONTROL["IDENTITY"] + "|#{pane_dead}") != identity + "|0":
+            raise TransitionError(IDENTITY_ERROR)
+    for pane, identity in operation.get("agent_worker_identities", {}).items():
+        condition = CONTROL["agent_condition"](root, identity)
+        if tmux(operation, "display-message", "-p", "-t", pane, condition + "|#{pane_dead}") != "1|0":
             raise TransitionError(IDENTITY_ERROR)
 
 
 def verify_committed_team(root, operation):
-    verify_team(operation, verify_workers=False)
+    verify_team(root, operation, verify_workers=False)
     for role in ROLES:
         ready = read_record(private_dir(root, operation) / (role + ".json"))
         if ready is None:
@@ -544,7 +551,7 @@ def pin_coordinator(operation, ready):
 
 
 def cutover(root, operation):
-    verify_team(operation)
+    verify_team(root, operation)
     api = coordinator(root)
     if operation["phase"] == "held":
         if not operation.get("source_runner_stopped"):
@@ -577,7 +584,7 @@ def cutover(root, operation):
         with action(root):
             write_record(root / JOURNAL, operation)
         api["prepare_runner"](root, operation)
-        verify_team(operation)
+        verify_team(root, operation)
         for role in ROLES:
             if launch_standby(root, operation, role) != incoming[role]:
                 raise TransitionError(IDENTITY_ERROR)
@@ -799,7 +806,7 @@ def begin(root, args):
         operation["coordinator_host"] = operation["replacements"]["orchestrator"]["settings"]["harness"]
         private_dir(root, operation).mkdir(mode=0o700)
         with action(root):
-            verify_team(operation)
+            verify_team(root, operation)
             operation.update(coordinator(root)["checkpoint"](root))
             verify_source(root, operation, previous)
             if previous:

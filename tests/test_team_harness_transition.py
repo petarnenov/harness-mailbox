@@ -328,11 +328,17 @@ with open(sys.argv[1], 'w') as stream:
         worker_pid = tmux(operation, "display-message", "-p", "-t", worker, "#{pane_pid}")
         token = "a" * 32
         tmux(operation, "set-option", "-t", session, "@mailbox_team_token", token, ";",
-             "set-option", "-t", session, "@copilot_projects", "project", ";",
+             "set-option", "-t", session, "@copilot_projects", "project,project+2", ";",
              "set-option", "-p", "-t", worker, "@copilot_route", "project", ";",
              "set-option", "-p", "-t", worker, "@mailbox_initial_pid", worker_pid, ";",
              "set-option", "-p", "-t", worker, "@mailbox_pane_token", token)
         worker_identity = tmux(operation, "display-message", "-p", "-t", worker, control["IDENTITY"])
+        added_worker = tmux(operation, "new-window", "-d", "-P", "-F", "#{pane_id}", "-n", "project+3",
+                            "-t", session + ":", "sleep", "60")
+        added_pid = tmux(operation, "display-message", "-p", "-t", added_worker, "#{pane_pid}")
+        tmux(operation, "set-option", "-p", "-t", added_worker, "@mailbox_root", str(self.root), ";",
+             "set-option", "-p", "-t", added_worker, "@mailbox_agent_pid", added_pid)
+        added_identity = tmux(operation, "display-message", "-p", "-t", added_worker, control["AGENT_IDENTITY"])
         for role in ("orchestrator", "watcher"):
             pane = tmux(operation, "new-window", "-d", "-P", "-F", "#{pane_id}", "-n", role,
                         "-t", session + ":", "sleep", "60")
@@ -348,7 +354,12 @@ with open(sys.argv[1], 'w') as stream:
         with patch.dict(identify.__globals__, {"in_pane": Mock(return_value=True)}):
             identified = identify(self.root, None)
         self.assertEqual(identified["worker_identities"], {worker: worker_identity})
+        self.assertEqual(identified["agent_worker_identities"], {added_worker: added_identity})
         operation.update(identified)
+        tmux(operation, "set-option", "-p", "-t", added_worker, "@mailbox_root", str(self.root / "other"))
+        with self.assertRaises(TRANSITION["TransitionError"]):
+            TRANSITION["verify_team"](self.root, operation)
+        tmux(operation, "set-option", "-p", "-t", added_worker, "@mailbox_root", str(self.root))
         stable, native = "3b8c2f64-c2dc-4467-9316-a7122a741ef4", "3b8c2f64-c2dc-4467-9316-a7122a741ef5"
         registration = {"role": "orchestrator", "session_id": stable, "working_directory": str(self.root),
                         "host": "Claude Code"}
@@ -386,6 +397,8 @@ with open(sys.argv[1], 'w') as stream:
         after = tmux(operation, "display-message", "-p", "-t", worker, control["IDENTITY"])
         self.assertTrue(after)
         self.assertEqual(after, worker_identity)
+        self.assertEqual(tmux(operation, "display-message", "-p", "-t", added_worker, control["AGENT_IDENTITY"]),
+                         added_identity)
         self.assertIsNone(detector.poll())
         current = json.loads(source.read_text())
         self.assertEqual((current["session_id"], current["agent_id"]), (native, stable))
@@ -407,12 +420,16 @@ with open(sys.argv[1], 'w') as stream:
         control["stop_managed"](self.root, active, role="project")
         active = control["managed_team"](self.root)
         self.assertNotIn("project", active["panes"])
+        with patch.dict(identify.__globals__, {"in_pane": Mock(return_value=True)}):
+            next_transition = identify(self.root, committed)
+        self.assertEqual(next_transition["worker_identities"], {})
+        self.assertEqual(next_transition["agent_worker_identities"], {added_worker: added_identity})
         TRANSITION["verify_committed_team"](self.root, committed)
         (self.root / "projects.json").write_text(json.dumps({"projects": [
             {"id": "project", "working_directory": str(self.root)},
         ]}))
         role_settings = team_api["RoleSettings"]("claude", "fixture-model", "high")
-        reconnect = team_api["setup_team"](self.root, ["project"], role_settings, role_settings,
+        reconnect = team_api["setup_team"](self.root, ["project", "project"], role_settings, role_settings,
                                            attach_target=True)
         self.assertEqual(reconnect[:2], (str(socket), committed["coordinator_pane"]))
         control["stop_managed"](self.root, active)
