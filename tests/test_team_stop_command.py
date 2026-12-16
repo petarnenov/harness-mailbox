@@ -238,11 +238,12 @@ class StopperDecisionTests(CommandFixture):
 
     def test_defaults_resolve_team_control_functions_at_call_time(self):
         with patch.object(control, 'managed_team', return_value=self.team) as managed, \
-                patch.object(control, 'stop_managed') as stop, \
+                patch.object(control, 'stop_managed',
+                             side_effect=lambda *args, before_stop: before_stop()) as stop, \
                 patch.object(stop_command, 'run_background_stops', return_value=True) as background:
             self.assertEqual(stop_command.run_stopper(self.root, self.announced), stop_command.RESULT_OK)
         managed.assert_called_once_with(self.root)
-        stop.assert_called_once_with(self.root, self.team)
+        self.assertEqual(stop.call_args.args, (self.root, self.team))
         background.assert_called_once_with(self.root)
 
 
@@ -577,7 +578,9 @@ class DetachedStopTests(CommandFixture):
         marker = self.root / 'order.txt'
 
         def record(name):
-            def write(*args, **kwargs):
+            def write(*args, before_stop=None, **kwargs):
+                if before_stop is not None:
+                    before_stop()
                 with open(marker, 'a') as stream:
                     stream.write(name + '\n')
                 return True

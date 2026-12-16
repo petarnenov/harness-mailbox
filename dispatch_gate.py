@@ -518,6 +518,30 @@ def _paths_with_message(root, message_id):
     return list(root.glob('inbox/*/' + message_id + '.json')) + list(root.glob('archive/*/' + message_id + '.json'))
 
 
+def _transfer_takeover(root, result):
+    task_id = result['task_id']
+    try:
+        orphan = _read(root, Path('orphans') / (task_id + '.json'))
+        delivery = _read(root, Path('deliveries') / (task_id + '.json'))
+    except (ValueError, OSError, RuntimeError):
+        return False
+    if not isinstance(orphan, dict) or not isinstance(delivery, dict):
+        return False
+    source = orphan.get('retired_session')
+    transfers = delivery.get('harness_transfers')
+    if (orphan.get('task_id') != task_id or orphan.get('project') != result['project']
+            or not _uuid(source) or source == result['endpoint'] or not isinstance(transfers, dict)):
+        return False
+    return sum(
+        _uuid(transfer_id) and isinstance(transfer, dict) and transfer.get('task_id') == task_id
+        and transfer.get('source_endpoint') == source
+        and transfer.get('destination_endpoint') == result['endpoint']
+        and transfer.get('message_id') == result['message_id']
+        and transfer.get('phase') != 'complete'
+        for transfer_id, transfer in transfers.items()
+    ) == 1
+
+
 def _validate(root, message_path, endpoint):
     result = _base('validate', root)
     path = _safe(root, message_path)
@@ -558,6 +582,8 @@ def _validate(root, message_path, endpoint):
     if _paths_with_message(root, path.stem) != [path]:
         result['reasons'].append('Message UUID location changed during validation or is archived/duplicated')
     result['allowed'] = not result['reasons']
+    if result['allowed'] and _transfer_takeover(root, result):
+        result['takeover_required'] = True
     return result
 
 
@@ -577,6 +603,28 @@ def validate(root, message_path, endpoint):
 
 
 def dispatch(root, task_path, endpoint, message_id=None):
+    """Fence direct dispatch as well as dispatch nested under coordinator allocation."""
+    try:
+        root = _root(root)
+        helper_path = Path(__file__).resolve().parent / 'workspace'
+        for base in (helper_path, root):
+            scripts = base / '.agents' / 'skills' / 'mailbox-orchestrator' / 'scripts'
+            if (scripts / 'coordinator_action.py').is_file():
+                if str(scripts) not in sys.path:
+                    sys.path.insert(0, str(scripts))
+                break
+        from coordinator_action import action
+        with action(root, inherit=True):
+            return _dispatch(root, task_path, endpoint, message_id)
+    except (ValueError, RuntimeError, OSError, TypeError, ImportError) as error:
+        result = _base('dispatch')
+        result.update(allowed=False, input_error=True, endpoint=endpoint, message_id=message_id,
+                      reasons=[_reason(error) if isinstance(error, GateRefusal)
+                               else 'Coordinator actions are unavailable during harness transition'])
+        return result
+
+
+def _dispatch(root, task_path, endpoint, message_id=None):
     """Publish a receipt and fixed execution envelope only after fresh eligibility."""
     result = evaluate(root, task_path)
     result.update(operation='dispatch', endpoint=endpoint, message_id=message_id or str(uuid.uuid4()))

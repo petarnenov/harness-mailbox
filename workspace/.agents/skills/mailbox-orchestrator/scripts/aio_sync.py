@@ -579,6 +579,14 @@ def main(argv=None, client=None):
         if name == 'cycle':
             command.add_argument('--sprint', default=None)
     args = parser.parse_args(argv)
+    if args.apply:
+        from coordinator_action import action
+        with action(args.root):
+            return execute(args, client)
+    return execute(args, client)
+
+
+def execute(args, client):
     manifest = load_manifest(args.manifest)
     if args.command == 'cycle':
         if args.sprint is not None:

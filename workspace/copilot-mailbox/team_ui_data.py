@@ -16,7 +16,8 @@ import tempfile
 import unicodedata
 import uuid
 
-from team_control import attach, coordinator_locked, managed_team, stop_managed, team_socket, tmux_client
+from team_control import (attach, coordinator_locked, managed_team, require_no_transition, stop_managed,
+                          team_socket, tmux_client)
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -672,6 +673,7 @@ def active_team(root):
 
 def reconnect(root, expected):
     """Revalidate the team and its coordinator before attaching to the observed session."""
+    require_no_transition(root, verify_committed=True)
     if isinstance(expected, dict):
         active = managed_team(root)
         if not active or active != expected or "orchestrator" not in active["panes"]:

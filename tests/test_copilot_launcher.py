@@ -115,16 +115,14 @@ class CopilotLauncherTests(unittest.TestCase):
                         self.assertNotIn('--sandbox', argv)
                         self.assertIn('--no-daemon', argv)
                         self.assertIn('model_reasoning_effort="high"', argv)
-                        stop_settings = [
-                            'shell_environment_policy.set.HARNESS_MAILBOX_ROUTE="orchestrator"',
+                        route = 'sample' if role == 'worker' else 'orchestrator'
+                        mailbox_settings = [
+                            'shell_environment_policy.set.HARNESS_MAILBOX_ROUTE=' + json.dumps(route),
                             'shell_environment_policy.set.HARNESS_MAILBOX_ROOT=' + json.dumps(str(self.root)),
                         ]
-                        for setting in stop_settings:
-                            if role == 'orchestrator':
-                                self.assertIn(setting, argv)
-                                self.assertEqual(argv[argv.index(setting) - 1], '-c')
-                            else:
-                                self.assertNotIn(setting, argv)
+                        for setting in mailbox_settings:
+                            self.assertIn(setting, argv)
+                            self.assertEqual(argv[argv.index(setting) - 1], '-c')
                     else:
                         self.assertEqual(argv[argv.index('--add-dir') + 1],
                                          str(self.root if role == 'worker' else self.project))
@@ -132,6 +130,22 @@ class CopilotLauncherTests(unittest.TestCase):
                     self.assertNotIn('--dangerously-skip-permissions', argv)
                     self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', argv)
                     self.assertNotIn('--allow-all', argv)
+
+    def test_codex_worker_bootstrap_waits_for_dispatch_or_reply_until_stopped(self):
+        binary = self.root.parent / 'codex'
+        binary.write_text(FAKE_COPILOT, encoding='utf-8')
+        binary.chmod(0o700)
+        result = self.launch('worker', 'sample', '--harness', 'codex')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = json.loads(result.stdout)['options'][-1]
+        self.assertIn('Run python3 "$HARNESS_MAILBOX_ROOT/.agents/skills/mailbox-orchestrator/scripts/'
+                      'receive_worker.py" --project "$HARNESS_MAILBOX_ROUTE" --session YOUR_ENDPOINT --wait 60',
+                      prompt)
+        self.assertIn("Repeat after an empty result until the awaited event arrives or the "
+                      "user stops the wait.", prompt)
+        self.assertIn("use --seen with each already inspected message UUID", prompt)
+        self.assertIn("If dispatch validation returns takeover_required, follow the explicit worker takeover "
+                      "procedure for that exact message before starting execution.", prompt)
 
     def test_native_defaults_and_objective_preserve_role_bootstrap_at_handoff(self):
         main = runpy.run_path(str(LAUNCHER))['main']

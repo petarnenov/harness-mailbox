@@ -127,6 +127,16 @@ def belongs_to_other_session(root, reply, endpoint):
 
 
 def pending(root, endpoint):
+    with no_bytecode_written():
+        from coordinator_action import Held, active_identity
+    try:
+        binding = active_identity(root)
+    except Held:
+        return []
+    if binding and endpoint == binding[1]:
+        endpoint = binding[0]
+    elif binding and endpoint != binding[0]:
+        return []
     inbox = root / 'inbox' / 'orchestrator'
     if inbox.resolve() != inbox:
         raise ValueError('Unexpected orchestrator inbox path')

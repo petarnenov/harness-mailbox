@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises';
+import { publishTransitionIdentity } from './transition-identity.mjs';
 import { joinSession } from '@github/copilot-sdk/extension';
 import { createOfferPublisher, createRelay } from './transport.mjs';
 
@@ -7,6 +8,7 @@ try {
   const { HARNESS_MAILBOX_ROOT: root, HARNESS_MAILBOX_ROUTE: route,
     HARNESS_MAILBOX_CWD: cwd } = process.env;
   if (await realpath(process.cwd()) !== await realpath(cwd)) throw new Error();
+  await publishTransitionIdentity(session.sessionId);
   const participant = { root, route, cwd, sessionId: session.sessionId };
   let idle = false;
   session.on?.('session.idle', () => { idle = true; });

@@ -499,6 +499,33 @@ class CodexLaunchTests(unittest.TestCase):
         self.assertEqual(server[-2], '--listen')
         self.assertEqual(self.read('tui')['argv'][2:], [*server[1:-2], *self.command[2:]])
 
+    def test_worker_shell_settings_reach_the_private_server_and_tui(self):
+        start = runpy.run_path(str(SOURCE.with_name('start')))['launch_wakeable_codex']
+        settings = [
+            '-c', 'shell_environment_policy.set.HARNESS_MAILBOX_ROOT=' + json.dumps(str(self.root)),
+            '-c', 'shell_environment_policy.set.HARNESS_MAILBOX_ROUTE="sample"',
+        ]
+        with patch.object(runpy, 'run_path', return_value={'launch': codex.launch}), patch.dict(
+                os.environ, HARNESS_MAILBOX_ROUTE='sample', HARNESS_MAILBOX_ROOT=str(self.root)):
+            with self.assertRaises(SystemExit) as stopped:
+                start(SOURCE.parent, self.command.copy(), self.root, 'sample', self.cwd)
+        self.assertEqual(stopped.exception.code, 9)
+        self.assertEqual(self.read('server')['argv'][1:-2], settings)
+        self.assertEqual(self.read('tui')['argv'][2:], [*settings, *self.command[2:]])
+
+    def test_worker_shell_settings_survive_private_server_fallback(self):
+        start = runpy.run_path(str(SOURCE.with_name('start')))['launch_wakeable_codex']
+        self.fake.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
+        command = self.command.copy()
+        with patch.object(runpy, 'run_path', return_value={'launch': codex.launch}), patch.dict(
+                os.environ, HARNESS_MAILBOX_ROUTE='sample', HARNESS_MAILBOX_ROOT=str(self.root)):
+            self.assertIsNone(start(SOURCE.parent, command, self.root, 'sample', self.cwd))
+        self.assertEqual(command[2:6], [
+            '-c', 'shell_environment_policy.set.HARNESS_MAILBOX_ROOT=' + json.dumps(str(self.root)),
+            '-c', 'shell_environment_policy.set.HARNESS_MAILBOX_ROUTE="sample"',
+        ])
+        self.assertEqual(command[6:], self.command[2:])
+
     def test_unsupported_app_server_returns_legacy_fallback_without_terminal_side_effects(self):
         self.fake.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
         self.assertIsNone(codex.launch(self.command, self.root, 'sample', self.cwd))

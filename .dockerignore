@@ -29,6 +29,9 @@ outbox
 archive
 .copilot-mailbox-tmux-socket
 .copilot-mailbox-team.lock
+.copilot-mailbox-transition.json
+.copilot-mailbox-transition
+copilot-mailbox/.transition-*
 .copilot-mailbox-orchestrator.lock
 .team-registry.lock
 .team-registry-*

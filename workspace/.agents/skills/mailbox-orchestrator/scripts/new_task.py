@@ -148,7 +148,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     text = sys.stdin.read() if args.text == '-' else args.text
     try:
-        task, path = create_task(Path(args.root).resolve(), args.project, text, args.title)
+        from coordinator_action import action
+        root = Path(args.root).resolve()
+        with action(root):
+            task, path = create_task(root, args.project, text, args.title)
     except ValueError as error:
         return refuse(str(error))
     except TaskIdentityCollision:

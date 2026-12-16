@@ -452,7 +452,8 @@ def run_loop(root, endpoint, status_round, services, stop):
     while not stop.is_set() and services.orchestrator_alive(root):
         now = services.clock()
         try:
-            run_tick(root, endpoint, now, status_round)
+            with coordinator_module().action(root, endpoint):
+                run_tick(root, endpoint, now, status_round)
         except (RunnerError,) + mailbox_failures(status_round):
             pass  # nothing else is written; status shows current_slot_recorded false
         wait_for_next_slot(status_round.floor_to_slot(now), services, stop)
@@ -489,13 +490,32 @@ def command_run(root, args, status_round, services):
     claim_runner_lock(root, args.lock_fd)
     state = {'pid': os.getpid(), 'endpoint': args.endpoint,
              'started_at': format_timestamp(services.clock()), 'token': args.token}
+    transition_id = getattr(args, 'transition_id', None)
+    if transition_id:
+        state['transition_id'] = transition_id
     with stop_on_signals() as stop:
         try:
             write_state(args.lock_fd, state)
-            run_loop(root, args.endpoint, status_round, services, stop)
+            if not transition_id or await_activation(root, args.endpoint, transition_id, services, stop):
+                run_loop(root, args.endpoint, status_round, services, stop)
         finally:
             os.ftruncate(args.lock_fd, 0)
     return None
+
+
+def await_activation(root, endpoint, transition_id, services, stop):
+    coordinator = coordinator_module()
+    while not stop.is_set() and services.orchestrator_alive(root):
+        try:
+            operation = coordinator.read_operation(root)
+        except coordinator.Held:
+            return False
+        if not operation or operation.get('id') != transition_id or operation.get('coordinator_endpoint') != endpoint:
+            return False
+        if operation.get('phase') == 'committed':
+            return True
+        services.wait(stop, POLL_SECONDS)
+    return False
 
 
 # start, stop, status
@@ -513,12 +533,15 @@ def await_started_state(root, token, services):
     raise RunnerError(START_LINE)
 
 
-def start_runner(root, endpoint, descriptor, services):
+def start_runner(root, endpoint, descriptor, services, transition_id=None):
     if not services.orchestrator_alive(root):
         raise RunnerError(NO_ORCHESTRATOR_LINE)
     token = secrets.token_hex(16)
     try:
-        services.spawn_runner(runner_arguments(root, endpoint, descriptor, token), descriptor)
+        arguments = runner_arguments(root, endpoint, descriptor, token)
+        if transition_id:
+            arguments.extend(('--transition-id', transition_id))
+        services.spawn_runner(arguments, descriptor)
     except OSError:
         raise RunnerError(START_LINE) from None
     return state_summary('started', await_started_state(root, token, services))
@@ -554,8 +577,13 @@ def command_start(root, args, status_round, services):
         for _ in range(START_ATTEMPTS):
             if take_runner_lock(descriptor, services):
                 os.ftruncate(descriptor, 0)
-                return start_runner(root, args.endpoint, descriptor, services)
+                return start_runner(root, args.endpoint, descriptor, services, getattr(args, 'transition_id', None))
             try:
+                if getattr(args, 'transition_id', None):
+                    state = read_busy_state(root, services)
+                    if state.get('endpoint') != args.endpoint or state.get('transition_id') != args.transition_id:
+                        raise RunnerError(OTHER_ENDPOINT_LINE)
+                    return state_summary('already_running', state)
                 return report_running(root, args.endpoint, services)
             except RunnerGone:
                 continue
@@ -564,19 +592,26 @@ def command_start(root, args, status_round, services):
         os.close(descriptor)
 
 
-def command_stop(root, args, status_round, services):
-    if not runner_lock_busy(root):
-        return {'state': 'not_running'}
-    try:
-        state = read_busy_state(root, services)
-    except RunnerGone:
-        return {'state': 'not_running'}
-    try:
-        services.send_signal(state['pid'], signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except OSError:
-        raise RunnerError(STOP_LINE) from None
+def command_stop(root, args, status_round, services, *, coordinator=None):
+    guard = coordinator.lock(root) if coordinator is not None else contextlib.nullcontext()
+    with guard:
+        busy = runner_lock_busy(root)
+        if coordinator is not None:
+            operation = coordinator.read_operation(root)
+            if busy or not operation or operation.get('phase') != 'stopping':
+                coordinator.check(root)
+        if not busy:
+            return {'state': 'not_running'}
+        try:
+            state = read_busy_state(root, services)
+        except RunnerGone:
+            return {'state': 'not_running'}
+        try:
+            services.send_signal(state['pid'], signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            raise RunnerError(STOP_LINE) from None
     for _ in range(STOP_ATTEMPTS):
         if not runner_lock_busy(root):
             return {'state': 'stopped'}
@@ -709,6 +744,7 @@ def build_parser():
         if name == 'run':
             command.add_argument('--lock-fd', type=positive_integer, required=True)
             command.add_argument('--token', required=True)
+            command.add_argument('--transition-id')
         if name == 'wake-control':
             command.add_argument('--state', required=True, choices=('active', 'paused', 'stopped', 'status-only'))
         if name in ('wake-ack', 'wake-check'):
@@ -753,10 +789,34 @@ def selected_siblings(args):
     return load_status_round()
 
 
+def is_registered_worker(root, endpoint, status_round):
+    pending = load_wake_module('pending_wake_work')
+    if pending is None:
+        raise RunnerError(SIBLING_LINE)
+    view = pending.PendingWork(root, endpoint, status_round)
+    return any(route != 'orchestrator' and registered == endpoint and record
+               for (route, registered), record in view.registrations.items())
+
+
+def coordinator_module():
+    module = load_wake_module('coordinator_action')
+    if module is None:
+        raise RunnerError(SIBLING_LINE)
+    return module
+
+
 def execute(args, services):
     status_round = selected_siblings(args)
     with fixed_errors(status_round):
         root = resolve_root(args, status_round) if status_round else existing_directory(args.root)
+        if args.command == 'wake-control' and is_registered_worker(root, args.endpoint, status_round):
+            return command_wake_control(root, args, status_round, services)
+        if args.command in ('start', 'wake-control') or (
+                args.command == 'wake-ack' and args.route == 'orchestrator'):
+            with coordinator_module().action(root, args.endpoint):
+                return COMMANDS[args.command](root, args, status_round, services)
+        if args.command == 'stop':
+            return command_stop(root, args, status_round, services, coordinator=coordinator_module())
         return COMMANDS[args.command](root, args, status_round, services)
 
 

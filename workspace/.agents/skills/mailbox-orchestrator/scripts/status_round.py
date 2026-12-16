@@ -260,6 +260,13 @@ def publish_new(root, project, message):
 
 
 def request_round(root, orchestrator_endpoint, moment):
+    with receive.no_bytecode_written():
+        from coordinator_action import action
+    with action(root, orchestrator_endpoint):
+        return _request_round(root, orchestrator_endpoint, moment)
+
+
+def _request_round(root, orchestrator_endpoint, moment):
     slot = floor_to_slot(moment).strftime(SLOT_FORMAT)
     created_at = moment.strftime(TIMESTAMP_FORMAT)
     workers, rejected = discover_workers(root)

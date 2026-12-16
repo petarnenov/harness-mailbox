@@ -24,6 +24,10 @@ class StartupError(Exception):
     """A fixed diagnostic that may be shown to the operator."""
 
 
+def transition_api():
+    return runpy.run_path(str(Path(__file__).resolve().with_name("team_transition.py")))
+
+
 def tmux(*args, check=True, socket=None):
     return subprocess.run([*control["tmux_client"](socket), *args], check=check, capture_output=True, text=True)
 
@@ -95,7 +99,7 @@ def launch_pane(launcher):
         tmux("set-option", "-p", "-t", pane, "@copilot_route", slot)
 
     # The watcher is an agent pane, not a roster role: it carries no route or team token.
-    runpy.run_path(str(launcher))["main"](on_ready=None if sys.argv[1] == "watcher" else ready)
+    runpy.run_path(str(launcher))["main"](on_ready=None if sys.argv[1] == "watcher" else ready, managed=True)
 
 
 def pane_roles(name, socket=None):
@@ -224,6 +228,18 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
     name = session_name(root)
     with open_lock(root / ".copilot-mailbox-team.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        transition_record = root / ".copilot-mailbox-transition.json"
+        committed = None
+        if os.path.lexists(transition_record):
+            transition = transition_api()
+            committed = transition["read_operation"](root)
+            if committed and committed["phase"] != "committed":
+                raise StartupError("A harness transition is held. Check team transition-status.")
+            if committed:
+                try:
+                    transition["verify_committed_team"](root, committed)
+                except (OSError, ValueError, RuntimeError, LookupError, TypeError, subprocess.SubprocessError):
+                    raise StartupError("The committed harness team could not be verified. Check team transition-status.") from None
         registry = api["read_registry"](root)
         for project in unique_projects:
             api["working_directory"](registry, project)
@@ -240,6 +256,8 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
                 control["release_surviving_session"](previous)
                 exists = False
         if not exists:
+            if committed:
+                raise StartupError("The committed harness team is no longer available.")
             socket = create_team(root, launcher, name, unique_projects, slots, orchestrator, workers)
         else:
             if new_team:
@@ -250,10 +268,12 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
             if not coordinator_running(root):
                 raise StartupError("The orchestrator for this team is no longer running.")
         roles = pane_roles(name, socket)
-        if sorted(role for role in roles.values() if role) != sorted(["orchestrator", *slots]):
+        live_roles = sorted(role for role in roles.values() if role)
+        if not committed and live_roles != sorted(["orchestrator", *slots]):
             raise StartupError("A team member is missing. The other tmux panes are still open.")
         coordinator = next(pane for pane, role in roles.items() if role == "orchestrator")
-        ensure_watcher(root, launcher, name, socket)
+        if not os.path.lexists(transition_record):
+            ensure_watcher(root, launcher, name, socket)
         observed = tmux("display-message", "-p", "-t", coordinator, control["IDENTITY"] + " #{socket_path}",
                         socket=socket).stdout.rstrip("\n")
         identity, _, observed_socket = observed.partition(" ")
@@ -284,6 +304,19 @@ def main():
     parser.add_argument("--new-team", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--reasoning-effort", help="default reasoning effort for the new team")
     try:
+        if sys.argv[1:2] and sys.argv[1] in {
+            "transition", "transition-status", "transition-resume", "transition-ready",
+            "--transition-controller", "--transition-bootstrap",
+        }:
+            transition = transition_api()
+            try:
+                transition["cli"](Path(__file__).resolve().parent.parent, sys.argv[1:])
+            except transition["TransitionError"] as error:
+                raise StartupError(str(error)) from None
+            except (OSError, ValueError, RuntimeError, ImportError, LookupError, TypeError, AttributeError,
+                    subprocess.SubprocessError):
+                raise StartupError(transition["FAILURE"]) from None
+            return
         if sys.argv[1:2] == ["--launch-pane"]:
             launch_pane(Path(__file__).resolve().with_name("start"))
             return

@@ -63,6 +63,10 @@ def owned_launch(root, route, cwd):
             fcntl.flock(owner, fcntl.LOCK_EX)
             owner.write(json.dumps({"route": route, "cwd": str(cwd)}).encode("utf-8"))
             owner.flush()
+            if os.environ.get("HARNESS_MAILBOX_TRANSITION_PROOF"):
+                descriptor = os.open(folder / "pane.pid", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(descriptor, "w", encoding="ascii") as identity:
+                    identity.write(str(os.getpid()))
             yield folder / "app.sock"
 
 

@@ -828,10 +828,22 @@ def run_selected_ui(screen, default):
 
 
 def main():
+    args = sys.argv[1:]
+    transition_commands = {"transition", "transition-status", "transition-resume"}
+    if args and (args[0] in transition_commands
+                 or (len(args) >= 3 and args[0] == "--mailbox" and args[2] in transition_commands)):
+        try:
+            explicit_mailbox = args[0] == "--mailbox"
+            mailbox = args[1] if explicit_mailbox else os.environ.get("HARNESS_MAILBOX_ROOT")
+            root = data.prepared_mailbox(mailbox) if mailbox else ROOT
+            launcher = root / "copilot-mailbox" / "team"
+            os.execv(launcher, [str(launcher), *(args[2:] if explicit_mailbox else args)])
+        except (OSError, RuntimeError, ValueError):
+            print("Could not open this mailbox. Check the path and run make setup-mailbox.", file=sys.stderr)
+            return 1
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("Run team in an interactive terminal.", file=sys.stderr)
         return 1
-    args = sys.argv[1:]
     root = ROOT
     try:
         if args == ["--from-windows"]:

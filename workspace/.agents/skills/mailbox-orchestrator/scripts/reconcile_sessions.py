@@ -664,16 +664,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == 'inventory':
         result = inventory(args.root)
-    elif args.command == 'retire':
-        result = retire(args.root, args.session, args.evidence, args.by)
-    elif args.command == 'sweep':
-        result = sweep(args.root, args.by)
     else:
-        if args.message is None:
-            raise ValueError('Takeover requires the original dispatch message via --message')
-        result = takeover(args.root, args.task, args.to, args.evidence, args.message)
+        from coordinator_action import action
+        with action(args.root):
+            result = reconcile(args)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return result
+
+
+def reconcile(args):
+    if args.command == 'retire':
+        return retire(args.root, args.session, args.evidence, args.by)
+    if args.command == 'sweep':
+        return sweep(args.root, args.by)
+    if args.message is None:
+        raise ValueError('Takeover requires the original dispatch message via --message')
+    return takeover(args.root, args.task, args.to, args.evidence, args.message)
 
 
 if __name__ == '__main__':

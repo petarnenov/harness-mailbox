@@ -268,7 +268,7 @@ class WatcherLauncherTests(unittest.TestCase):
         for directory in ('inbox', 'outbox', 'archive'):
             self.assertFalse((self.root / directory / 'watcher').exists(), directory)
         self.assertEqual(sorted(path.name for path in self.root.iterdir()),
-                         ['.mailbox-watcher.lock', 'copilot-mailbox'])
+                         ['.copilot-mailbox-team.lock', '.mailbox-watcher.lock', 'copilot-mailbox'])
 
     def test_claude_process_holds_the_watcher_lock_through_exec(self):
         self.assertTrue(self.report('--harness', 'claude')['lock_held'])

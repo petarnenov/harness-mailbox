@@ -58,6 +58,10 @@ Use `check` to inspect eligibility and `dispatch` to publish a task request with
 
 Before claiming or changing a task, the receiving worker must run `validate` on the exact message with its own registered endpoint ID. Missing, stale, tampered, wrongly addressed or check-only receipts do not permit work. Validate before changing task files or registration identity. A changed source snapshot requires a fresh dispatch; never reuse or republish an archived request. See the orchestrator skill's [dependency delivery reference](.agents/skills/mailbox-orchestrator/references/dependency-gate.md).
 
+If validation returns `takeover_required: true`, inspect the existing worktree and follow the receiving worker's takeover step in [task transfer](.agents/skills/mailbox-orchestrator/references/task-transfer.md) before claiming or changing the task.
+
+A registered worker awaiting a mailbox assignment or reply without a verified notification channel runs `python3 receive_worker.py --project <project> --session <own registered endpoint> --wait 60` from the mailbox scripts. Inspect any returned inbox paths and repeat after an empty result while the event is pending. Use `--seen <message UUID>` for each already inspected message that remains in the inbox. Each returned path requires the usual message and authority checks.
+
 This gate establishes dependency eligibility only. The user's scope, project loop, G1/G2, integration synchronization, ownership, quota stops and explicit holds remain binding. There is no bypass flag; separately authorized independent planning needs its own scoped task and gate. Do not rewrite another worker's task to clear a blocker.
 
 ## After accepting a completed task

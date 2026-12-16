@@ -130,6 +130,13 @@ def run(argv=None):
     verified.add_argument('--evidence', nargs='+', required=True)
     verified.add_argument('--verifier', default='orchestrator')
     args = parser.parse_args(argv)
+    from coordinator_action import action
+    with action(args.root):
+        apply(args)
+    print(json.dumps({'epic': args.epic, 'issue': args.issue, 'recorded': args.command}))
+
+
+def apply(args):
     now = datetime.now(timezone.utc).isoformat()
     if args.command == 'depends-on':
         record(args.root, args.epic, args.issue, lambda issue: set_prerequisites(issue, args.issue, args.prerequisites, now))
@@ -138,7 +145,7 @@ def run(argv=None):
             require_finished_tasks(args.root, args.issue, issue)
             set_verified(issue, args.evidence, args.verifier, now)
         record(args.root, args.epic, args.issue, verify)
-    print(json.dumps({'epic': args.epic, 'issue': args.issue, 'recorded': args.command}))
+
 
 
 def main(argv=None):

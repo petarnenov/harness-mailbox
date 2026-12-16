@@ -1,6 +1,5 @@
 """Publish and track non-executable reminders for existing mailbox work."""
 
-import fcntl
 import json
 import os
 import re
@@ -98,13 +97,9 @@ def store_control(root, endpoint, state, timestamp):
             json.dump(record, stream)
             stream.flush()
             os.fsync(stream.fileno())
-        # The coordinator holds this same mailbox-directory lock from selection through dispatch.
-        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        from coordinator_action import lock
+        with lock(root):
             os.replace(temporary, folder / (endpoint + '.json'))
-        finally:
-            os.close(descriptor)
     finally:
         temporary.unlink(missing_ok=True)
     return record

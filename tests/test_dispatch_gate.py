@@ -597,6 +597,43 @@ dispatch_gate.dispatch(Path(sys.argv[1]), sys.argv[2], sys.argv[3], message_id=s
         self.assertEqual('Other dispatcher', (lock / 'owner').read_text())
         self.assertEqual([], self.inbox())
 
+    def test_transfer_dispatch_validation_requires_takeover_for_the_bound_request(self):
+        message_id, source, handoff = (str(uuid.uuid4()) for _ in range(3))
+        self.put(f'orphans/{self.target}.json', {
+            'task_id': self.target, 'project': 'p', 'retired_session': source,
+        })
+        transfer = {
+            'task_id': self.target, 'source_endpoint': source, 'destination_endpoint': self.endpoint,
+            'message_id': message_id, 'phase': 'dispatched',
+        }
+        delivery = f'deliveries/{self.target}.json'
+        self.put(delivery, {'harness_transfers': {handoff: transfer}})
+        sent = self.send(message_id=message_id)
+        self.assertTrue(sent['allowed'], sent)
+        validated = self.validate(sent)
+        self.assertTrue(validated['allowed'], validated)
+        self.assertIs(validated.get('takeover_required'), True)
+
+        self.put(delivery, {'harness_transfers': {handoff: {**transfer, 'message_id': str(uuid.uuid4())}}})
+        other = self.validate(sent)
+        self.assertTrue(other['allowed'], other)
+        self.assertNotIn('takeover_required', other)
+
+    def test_optional_takeover_metadata_resolution_failure_preserves_dispatch(self):
+        sent = self.send()
+        read = dispatch_gate._read
+
+        def read_with_symlink_loop(root, path):
+            if Path(path) == Path('orphans') / (self.target + '.json'):
+                raise RuntimeError('Symlink loop')
+            return read(root, path)
+
+        with patch.object(dispatch_gate, '_read', side_effect=read_with_symlink_loop):
+            validated = self.validate(sent)
+
+        self.assertTrue(validated['allowed'], validated)
+        self.assertNotIn('takeover_required', validated)
+
     def test_receipt_with_non_uuid_identity_denies(self):
         result = self.send()
         value = self.read(result['audit_path'])

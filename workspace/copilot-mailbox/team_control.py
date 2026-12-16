@@ -314,13 +314,43 @@ def managed_team(root, *, include_retired=False, socket=_RECORDED_SOCKET):
         return None
 
 
-def stop_managed(root, expected, role=None):
+TRANSITION_HELD = "A harness transition is held. Check team transition-status."
+TRANSITION_UNVERIFIED = "The committed harness team could not be verified. Check team transition-status."
+
+
+def require_no_transition(root, *, verify_committed=False):
+    root = Path(root)
+    if os.path.lexists(root / ".copilot-mailbox-transition.json"):
+        try:
+            transition = runpy.run_path(str(Path(__file__).with_name("team_transition.py")))
+            operation = transition["read_operation"](root)
+            if operation is None:
+                return
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            raise ValueError(TRANSITION_HELD) from None
+        if operation["phase"] != "committed":
+            raise ValueError(TRANSITION_HELD)
+        if verify_committed:
+            try:
+                transition["verify_committed_team"](root, operation)
+            except (OSError, ValueError, RuntimeError, LookupError, TypeError, subprocess.SubprocessError):
+                raise ValueError(TRANSITION_UNVERIFIED) from None
+
+
+def stop_managed(root, expected, role=None, *, before_stop=None):
     """Stop the confirmed team or a single live project worker, serializing with startup."""
     root = Path(root).resolve()
     ignored = DISPLAY_ONLY if role is None else DISPLAY_ONLY | {"agents"}
     try:
         with runpy.run_path(str(TEAM))["open_lock"](root / ".copilot-mailbox-team.lock") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            transition = operation = None
+            if os.path.lexists(root / ".copilot-mailbox-transition.json"):
+                transition = runpy.run_path(str(Path(__file__).with_name("team_transition.py")))
+                operation = transition["read_operation"](root)
+            if operation and (operation["phase"] == "held"
+                              or operation["phase"] == "stopping" and role is not None):
+                raise ValueError(TRANSITION_HELD)
             current = managed_team(root)
             if (not current or not expected
                     or verified_snapshot(current, ignored) != verified_snapshot(expected, ignored)):
@@ -328,7 +358,13 @@ def stop_managed(root, expected, role=None):
             if not current["can_stop"]:
                 raise ValueError("This team only supports reconnecting. Use a participant's terminal to stop it.")
             if role is None:
+                if operation:
+                    transition["record_stop_intent"](root, operation, current)
+                if before_stop is not None:
+                    before_stop()
                 stop_team(root, current, sorted(current["owned"], key=lambda item: item == "orchestrator"))
+                if operation:
+                    transition["retire_stopped_team"](root, operation)
             elif role in current["projects"] and role in current["panes"]:
                 stop_worker(root, current, role)
             else:

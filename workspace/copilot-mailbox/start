@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Start an interactive mailbox participant in its registered working directory."""
 import argparse
+import contextlib
 import fcntl
 import json
 import os
 import re
 import runpy
+import shlex
 import stat
 import subprocess
 import sys
@@ -129,6 +131,12 @@ def native_command(args, worker, directories):
     # Codex treats --add-dir as an upfront writable grant and can refuse to start in
     # a fresh or read-only checkout. Keep its effective permissions and approval flow.
     if args.harness == "claude":
+        if args.transition_claude_id:
+            hook = Path(__file__).resolve().with_name("transition_identity.py")
+            settings = {"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [
+                {"type": "command", "command": shlex.join([sys.executable, str(hook)])}
+            ]}]}}
+            command.extend(["--session-id", args.transition_claude_id, "--settings", json.dumps(settings)])
         for directory in directories:
             command.extend(["--add-dir", str(directory)])
     if args.role == "watcher":
@@ -149,6 +157,17 @@ def native_command(args, worker, directories):
             "Inspect your route's inbox and wait for a dependency-gated assignment. Validate its exact message "
             "with dispatch_task.py and your registered endpoint before performing project work."
         )
+        if args.harness == "codex":
+            prompt += (
+                " After registration, keep polling your own inbox while awaiting an assignment, decision, "
+                'or reply. Run python3 "$HARNESS_MAILBOX_ROOT/.agents/skills/mailbox-orchestrator/scripts/'
+                'receive_worker.py" --project "$HARNESS_MAILBOX_ROUTE" --session YOUR_ENDPOINT --wait 60, '
+                "substituting your registered endpoint. Repeat after an empty result until the awaited event arrives or the "
+                "user stops the wait. Handle other addressed messages as they arrive and use --seen with "
+                "each already inspected message UUID that remains in the inbox. "
+                "If dispatch validation returns takeover_required, follow the explicit worker takeover "
+                "procedure for that exact message before starting execution."
+            )
     else:
         prompt += (
             "You are the mailbox orchestrator. Use the mailbox-orchestrator skill for this workspace. "
@@ -166,7 +185,7 @@ def native_command(args, worker, directories):
             prompt += "\nUser objective: " + args.objective
     if args.harness == "codex":
         prompt += " For required mailbox access, use the current permission profile and its approval flow."
-    command.extend(["--", prompt])
+    command.extend(["--", args.transition_prompt or prompt])
     return command
 
 
@@ -277,23 +296,50 @@ class ParticipantParser(argparse.ArgumentParser):
 
 ORCHESTRATOR_LOCK = ".copilot-mailbox-orchestrator.lock"
 WATCHER_LOCK = ".mailbox-watcher.lock"
+TRANSITION_HELD = "A harness transition is held. Check team transition-status."
+
+
+class TransitionHeld(ValueError):
+    pass
 
 
 def hold_exclusive_lock(path):
     """Hold an exclusive lock in this process through exec."""
     lock = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    os.set_inheritable(lock, True)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.set_inheritable(lock, True)
+        return lock
+    except OSError:
+        os.close(lock)
+        raise
+
+
+@contextlib.contextmanager
+def role_launch_lock(root, managed, transition):
+    """Serialize direct role launch with transition reservation."""
+    descriptor = None
+    try:
+        if not managed:
+            descriptor = hold_exclusive_lock(root / ".copilot-mailbox-team.lock")
+        journal = root / ".copilot-mailbox-transition.json"
+        if not transition and os.path.lexists(journal):
+            pending = runpy.run_path(str(Path(__file__).with_name("team_transition.py")))["transition_pending"]
+            if pending(root):
+                raise TransitionHeld
+        yield
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 def launch_wakeable_codex(plugin, command, root, route, cwd):
     server_settings = []
-    if route == "orchestrator":
-        # Codex can filter the inherited environment before running skill commands.
-        for key in ("HARNESS_MAILBOX_ROOT", "HARNESS_MAILBOX_ROUTE"):
-            value = json.dumps(os.environ[key], ensure_ascii=False)
-            server_settings.extend(["-c", f"shell_environment_policy.set.{key}={value}"])
-        command[2:2] = server_settings  # Also apply to the native fallback after --no-daemon.
+    # Codex can filter inherited variables for either role before running skill commands.
+    for key in ("HARNESS_MAILBOX_ROOT", "HARNESS_MAILBOX_ROUTE"):
+        value = json.dumps(os.environ[key], ensure_ascii=False)
+        server_settings.extend(["-c", f"shell_environment_policy.set.{key}={value}"])
+    command[2:2] = server_settings  # Also apply to the native fallback after --no-daemon.
     try:
         launch = runpy.run_path(str(plugin / "codex_wake.py"))["launch"]
     except (OSError, ValueError, ImportError, KeyError):
@@ -303,7 +349,8 @@ def launch_wakeable_codex(plugin, command, root, route, cwd):
         raise SystemExit(status)
 
 
-def main(on_ready=None):
+def main(on_ready=None, *, managed=False, transition_prompt=None, transition_claude_id=None,
+         transition_proof=None, on_launch=None):
     parser = ParticipantParser(description="Start an orchestrator or worker with the selected harness.",
                                allow_abbrev=False)
     parser.add_argument("role", choices=("orchestrator", "worker", "watcher"))
@@ -322,6 +369,10 @@ def main(on_ready=None):
     parser.add_argument("--disable-builtin-mcps", action="store_true")
     parser.add_argument("--sync-session", choices=("on", "off"))
     args = parser.parse_intermixed_args()
+    args.transition_prompt = transition_prompt
+    args.transition_claude_id = transition_claude_id
+    if transition_prompt and args.harness == "copilot":
+        args.objective = transition_prompt
     worker = args.role == "worker"
     watcher = args.role == "watcher"
     if worker and (not args.project or args.objective is not None or args.access_projects):
@@ -357,13 +408,21 @@ def main(on_ready=None):
         if not worker:
             # Keep the lock in the foreground CLI process through exec; the kernel
             # releases it on exit. Never delete the inode while a listener owns it.
-            hold_exclusive_lock(root / (WATCHER_LOCK if watcher else ORCHESTRATOR_LOCK))
+            with role_launch_lock(root, managed, transition_prompt is not None):
+                hold_exclusive_lock(root / (WATCHER_LOCK if watcher else ORCHESTRATOR_LOCK))
+    except TransitionHeld:
+        parser.exit(1, TRANSITION_HELD + "\n")
     except BlockingIOError:
         parser.exit(1, ("A factory watcher" if watcher else "An orchestrator") + " is already running in this mailbox.\n")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         parser.exit(1, "Could not open the mailbox or the registered project directory.\n")
     os.environ.update(HARNESS_MAILBOX_ROOT=str(root), HARNESS_MAILBOX_ROUTE=route,
                       HARNESS_MAILBOX_CWD=str(cwd))
+    for key in ("HARNESS_MAILBOX_TRANSITION_PROOF", "HARNESS_MAILBOX_TRANSITION_PID"):
+        os.environ.pop(key, None)
+    if transition_proof is not None:
+        os.environ.update(HARNESS_MAILBOX_TRANSITION_PROOF=str(transition_proof),
+                          HARNESS_MAILBOX_TRANSITION_PID=str(os.getpid()))
     if worker:
         os.environ["HARNESS_MAILBOX_WORKER_NUMBER"] = args.worker_number
     else:
@@ -379,11 +438,15 @@ def main(on_ready=None):
     else:
         command = native_command(args, worker, directories)
     try:
+        if on_launch is not None:
+            on_launch(tuple(command))
         if on_ready is not None:
             on_ready()
         mark_agent_pane(root)
         if args.harness == "codex":
             launch_wakeable_codex(plugin, command, root, route, cwd)
+            if transition_prompt is not None:
+                parser.exit(1, "Could not verify the replacement Codex session.\n")
         os.execvp(command[0], command)
     except OSError:
         parser.exit(1, {"copilot": "Copilot CLI", "codex": "Codex CLI", "claude": "Claude Code"}[args.harness]

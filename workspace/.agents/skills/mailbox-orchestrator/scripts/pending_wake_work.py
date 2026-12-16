@@ -204,11 +204,23 @@ class PendingWork:
 
     @cached_property
     def registrations(self):
+        with self.receive.no_bytecode_written():
+            from coordinator_action import Held, active_identity
         result = {}
+        try:
+            active = active_identity(self.root)
+        except Held:
+            active = ()
         for _, record in self.records('sessions', identity=None):
             role, route = record.get('role'), record.get('project')
             if role == 'orchestrator':
                 route = 'orchestrator'
+                if active is not None:
+                    if active and (record.get('agent_id'), record.get('session_id'),
+                                   record.get('transition_id')) == active and record.get('status') not in TERMINAL:
+                        key = (route, active[0])
+                        result[key] = None if key in result else record
+                    continue
             elif role != 'worker' or not isinstance(route, str) or route not in self.projects:
                 continue
             if record.get('status') in TERMINAL:

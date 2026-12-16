@@ -39,6 +39,7 @@ STOPPER_REFUSALS = frozenset({
     TEAM_CHANGED, RECONNECT_ONLY, STOP_FAILED, NOT_STARTED, SESSION_RELEASE_CHANGED,
     team_control.PROCESS_FAILURE, team_control.PROCESSES_UNCHECKED,
     team_control.CHANGED_DURING_SHUTDOWN, team_control.SHUTDOWN_UNFINISHED,
+    team_control.TRANSITION_HELD,
 })
 
 
@@ -105,15 +106,23 @@ def plan_refusal(announced, current):
 def run_stopper(root, announced, managed=None, stop=None, background=None):
     """Re-verify the team, stop the background processes, then the panes; return the result line."""
     managed = managed or team_control.managed_team
-    stop = stop or team_control.stop_managed
     background = background or run_background_stops
     try:
         current = managed(root)
         refusal = plan_refusal(announced, current)
         if refusal:
             return refusal
-        confirmed = background(root)
-        stop(root, current)
+        confirmed = True
+
+        def stop_background():
+            nonlocal confirmed
+            confirmed = background(root)
+
+        if stop is None:
+            team_control.stop_managed(root, current, before_stop=stop_background)
+        else:
+            stop_background()
+            stop(root, current)
         return RESULT_OK if confirmed else RESULT_OK_UNCONFIRMED
     except ValueError as refusal:
         return str(refusal) if str(refusal) in STOPPER_REFUSALS else STOP_FAILED

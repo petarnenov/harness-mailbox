@@ -46,6 +46,7 @@ saves them in jira-sync/worked-so-far.json for the dashboard, which cannot read 
 """
 import argparse
 import json
+import os
 import math
 import sys
 import uuid
@@ -373,6 +374,12 @@ def estimate_effect(root, issue, hours):
 
 
 def queue(root, issue, event, ref='', jira_in_progress_at=None, transcripts_root=None, hours=None):
+    from coordinator_action import action
+    with action(root):
+        return _queue(root, issue, event, ref, jira_in_progress_at, transcripts_root, hours)
+
+
+def _queue(root, issue, event, ref, jira_in_progress_at, transcripts_root, hours):
     if event not in EVENTS:
         raise ValueError(f'Unknown event {event}')
     if event != WORKLOG and jira_in_progress_at:
@@ -421,16 +428,79 @@ def record_estimate(root, issue, hours, applied_at):
                                                     'retrieved_at': applied_at}})
 
 
+def lease_folder(root):
+    folder = Path(root).absolute() / '.copilot-mailbox-transition' / 'jira-apply'
+    if folder.resolve() != folder:
+        raise ValueError('Jira apply state is unavailable')
+    return folder
+
+
+def sync_directory(folder):
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def has_apply_lease(root):
+    folder = lease_folder(root)
+    if not folder.exists():
+        return False
+    return any(folder.iterdir())
+
+
+def begin_apply(root, request_id, endpoint):
+    """Persist the authorized request before its external action can start."""
+    from coordinator_action import action
+    from pending_wake_work import PendingWork
+    import status_round
+
+    with action(root, endpoint):
+        if not is_canonical_uuid(request_id) or not is_canonical_uuid(endpoint):
+            raise ValueError('Jira apply requires canonical request and coordinator IDs')
+        if not PendingWork(root, endpoint, status_round).registration('orchestrator', endpoint):
+            raise ValueError('Jira apply requires the registered coordinator')
+        source = root / 'jira-sync' / 'pending' / f'{request_id}.json'
+        if not source.is_file() or source.resolve() != source:
+            raise ValueError('No matching pending Jira request')
+        request = read_request(source, 'pending')
+        folder = lease_folder(root)
+        folder.mkdir(exist_ok=True, mode=0o700, parents=True)
+        try:
+            issue_snapshots.publish_new_json(folder / source.name, {'id': request_id, 'endpoint': endpoint})
+        except FileExistsError:
+            raise ValueError('Jira apply already began. Check the external result before recording an outcome') from None
+        for directory in (folder, folder.parent, folder.parent.parent):
+            sync_directory(directory)
+        return request
+
+
 def done(root, request_id, outcome, detail):
+    from coordinator_action import action, active_identity
+    with action(root):
+        return _done(root, request_id, outcome, detail, active_identity(root))
+
+
+def _done(root, request_id, outcome, detail, binding):
     if outcome not in ('applied', 'skipped'):
         raise ValueError('Outcome must be applied or skipped')
     if not detail.strip():
         raise ValueError('Detail must say what happened in Jira')
     if not is_canonical_uuid(request_id):
         raise ValueError('The request id must be a canonical UUID')
+    lease = lease_folder(root) / f'{request_id}.json'
+    if binding and not lease.is_file():
+        raise ValueError('Jira apply requires a matching begin command')
     source = root / 'jira-sync' / 'pending' / f'{request_id}.json'
     completed = root / 'jira-sync' / 'done' / f'{request_id}.json'
     if completed.exists():
+        if lease.is_file():
+            recorded = read_request(completed, 'done')
+            if recorded.get('outcome') == outcome and recorded.get('detail') == detail:
+                source.unlink(missing_ok=True)
+                lease.unlink(missing_ok=True)
+                return recorded
         raise ValueError(f'Request {request_id} is already completed')
     if not source.is_file():
         raise ValueError(f'No pending request {request_id}')
@@ -442,6 +512,7 @@ def done(root, request_id, outcome, detail):
         record_estimate(root, request['issue'], request['hours'], request['completed_at'])
     publish_request(completed, request)
     source.unlink()
+    lease.unlink(missing_ok=True)
     return request
 
 
@@ -457,6 +528,9 @@ def run():
     queue_cmd.add_argument('--transcripts', type=Path)
     queue_cmd.add_argument('--hours', type=float)
     commands.add_parser('pending')
+    begin_cmd = commands.add_parser('begin')
+    begin_cmd.add_argument('--id', required=True)
+    begin_cmd.add_argument('--endpoint', required=True)
     done_cmd = commands.add_parser('done')
     done_cmd.add_argument('--id', required=True)
     done_cmd.add_argument('--outcome', required=True, choices=['applied', 'skipped'])
@@ -471,6 +545,8 @@ def run():
         result = pending(args.root)
     elif args.command == 'worked':
         result = worked_so_far(args.root, args.transcripts or TRANSCRIPTS)
+    elif args.command == 'begin':
+        result = begin_apply(args.root, args.id, args.endpoint)
     else:
         result = done(args.root, args.id, args.outcome, args.detail)
     print(json.dumps(result, indent=2))
