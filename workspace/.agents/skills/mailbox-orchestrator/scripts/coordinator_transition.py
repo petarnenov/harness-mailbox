@@ -1,5 +1,6 @@
 """Controller-side coordinator checkpoint, standby runner and registration cutover."""
 from argparse import Namespace
+from functools import cache
 
 import coordinator_action
 import issue_snapshots
@@ -10,24 +11,34 @@ import status_round_runner as runner
 import work_wake
 
 
-def checkpoint(root):
+def checkpoint(root, source_session):
     """Called under the action lock before the team publishes its pending journal."""
     from jira_sync import has_apply_lease
     if has_apply_lease(root):
         raise coordinator_action.Held()
     view = pending_wake_work.PendingWork(root, None, status_round)
-    if len(view.coordinators) != 1:
-        raise coordinator_action.Held()
-    endpoint, = view.coordinators
-    if not coordinator_action.canonical_uuid(endpoint):
-        raise coordinator_action.Held()
-    registration = view.registration('orchestrator', endpoint)
-    matches = [path for path, data in view.records('sessions', identity=None) if data == registration]
+    source_session = cache(source_session)
+    hosts = {'claude': 'claude', 'claude code': 'claude', 'codex': 'codex',
+             'copilot': 'copilot', 'github copilot': 'copilot'}
+    matches = []
+    for path, record in view.records('sessions', identity=None):
+        if (record.get('role') != 'orchestrator' or record.get('status') in pending_wake_work.TERMINAL
+                or record.get('working_directory') != str(root)):
+            continue
+        native = record.get('session_id')
+        host = record.get('host')
+        harness = hosts.get(host.strip().casefold()) if isinstance(host, str) else None
+        if harness and coordinator_action.canonical_uuid(native) and source_session(harness) == native:
+            matches.append((path, record))
     if len(matches) != 1:
+        raise coordinator_action.Held()
+    (path, registration), = matches
+    endpoint = registration.get('agent_id') or registration['session_id']
+    if not coordinator_action.canonical_uuid(endpoint) or view.registration('orchestrator', endpoint) != registration:
         raise coordinator_action.Held()
     return {'coordinator_endpoint': endpoint,
             'coordinator_prior_hold': work_wake.control_state(root, endpoint),
-            'coordinator_source_registration': str(matches[0].relative_to(root)),
+            'coordinator_source_registration': str(path.relative_to(root)),
             'coordinator_source_record': registration,
             'coordinator_goal': next_work.read_goal(root, endpoint)}
 

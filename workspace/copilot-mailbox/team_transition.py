@@ -161,14 +161,7 @@ def verify_committed_team(root, operation):
         raise TransitionError(IDENTITY_ERROR)
 
 
-def verify_source(root, operation, previous):
-    registration = operation["coordinator_source_record"]
-    session_id = registration["session_id"]
-    host = registration["host"].strip().casefold()
-    harness = {"claude": "claude", "claude code": "claude", "codex": "codex",
-               "copilot": "copilot", "github copilot": "copilot"}.get(host)
-    if harness is None:
-        raise TransitionError("The departing coordinator registration does not identify a supported provider.")
+def source_session(root, operation, previous, harness):
     source = operation["sources"]["orchestrator"]
     pid = source["identity"].split("|")[3]
     if tmux(operation, "display-message", "-p", "-t", source["pane"],
@@ -176,14 +169,11 @@ def verify_source(root, operation, previous):
         raise TransitionError(IDENTITY_ERROR)
     if previous:
         configured = previous["replacements"]["orchestrator"]["settings"]["harness"]
-        if configured != harness or previous["coordinator_pane"] != source["pane"]:
+        if previous["coordinator_pane"] != source["pane"]:
             raise TransitionError(IDENTITY_ERROR)
-        observed = native_id(root, previous, pid)
-    else:
-        identity = transition_identity(root)
-        observed = identity["source_id"](root, harness, int(pid), pane=source["pane"])
-    if not observed or session_id != observed:
-        raise TransitionError("The departing coordinator registration could not be verified in its tmux pane.")
+        return native_id(root, previous, pid) if configured == harness else None
+    identity = transition_identity(root)
+    return identity["source_id"](root, harness, int(pid), pane=source["pane"])
 
 
 @contextlib.contextmanager
@@ -816,8 +806,8 @@ def begin(root, args):
         private_dir(root, operation).mkdir(mode=0o700)
         with action(root):
             verify_team(root, operation)
-            operation.update(coordinator(root)["checkpoint"](root))
-            verify_source(root, operation, previous)
+            operation.update(coordinator(root)["checkpoint"](
+                root, lambda harness: source_session(root, operation, previous, harness)))
             if previous:
                 write_record(private_dir(root, previous) / "committed.json", previous)
             write_record(journal, operation)

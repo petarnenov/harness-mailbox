@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPTS = (Path(__file__).resolve().parents[1] / "workspace/.agents/skills"
            / "mailbox-orchestrator/scripts")
@@ -168,7 +168,7 @@ class CoordinatorActivationTests(unittest.TestCase):
         self.api["work_wake"].store_control(self.root, STABLE, "paused", "2026-12-16T11:45:00Z")
         goal = {"id": OPERATION}
         with patch.object(self.api["next_work"], "read_goal", return_value=goal) as read_goal:
-            result = self.api["checkpoint"](self.root)
+            result = self.api["checkpoint"](self.root, lambda harness: STABLE if harness == "claude" else None)
         read_goal.assert_called_once_with(self.root, STABLE)
         self.assertEqual(result, {
             "coordinator_endpoint": STABLE,
@@ -182,12 +182,24 @@ class CoordinatorActivationTests(unittest.TestCase):
         duplicate = self.source.with_name("duplicate.json")
         duplicate.write_bytes(self.source.read_bytes())
         with self.assertRaises(self.api["coordinator_action"].Held):
-            self.api["checkpoint"](self.root)
+            self.api["checkpoint"](self.root, lambda _harness: STABLE)
 
-    def test_checkpoint_refuses_multiple_active_coordinators(self):
-        self.source.with_name("second.json").write_text(json.dumps({**self.previous, "session_id": NATIVE}))
+    def test_checkpoint_preserves_eleven_other_registrations_when_the_pane_matches_one(self):
+        for index in range(11):
+            stale = f"3b8c2f64-c2dc-4467-9316-{index:012x}"
+            self.source.with_name(f"earlier-{index}.json").write_text(
+                json.dumps({**self.previous, "session_id": stale, "status": "working"}))
+        before = {path: path.read_bytes() for path in self.source.parent.glob("*.json")}
+        source_session = Mock(return_value=STABLE)
+        checkpoint = self.api["checkpoint"](self.root, source_session)
+        self.assertEqual(checkpoint["coordinator_endpoint"], STABLE)
+        self.assertEqual(checkpoint["coordinator_source_record"], self.previous)
+        self.assertEqual({path: path.read_bytes() for path in self.source.parent.glob("*.json")}, before)
+        source_session.assert_called_once_with("claude")
+
+    def test_checkpoint_refuses_without_a_proven_registration(self):
         with self.assertRaises(self.api["coordinator_action"].Held):
-            self.api["checkpoint"](self.root)
+            self.api["checkpoint"](self.root, lambda _harness: NATIVE)
 
     def test_prepare_and_stop_use_stable_endpoint_and_transition_id(self):
         runner = self.api["runner"]

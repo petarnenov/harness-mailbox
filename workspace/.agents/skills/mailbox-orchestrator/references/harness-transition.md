@@ -18,4 +18,6 @@ The launcher prints a tmux attach command for an isolated interactive provider c
 
 The detached controller pauses coordinator actions, stops the old orchestrator and watcher panes, and verifies the replacements. The worker panes, assignments, task locks and independent incident detector continue. The new orchestrator uses the existing mailbox endpoint for the goal, inbox and replies. The watcher writes its reports in the replacement tmux pane.
 
+The launcher identifies the source registration by matching the native session in the current orchestrator pane. Historical registrations remain in the mailbox. The check refuses an unverified or ambiguous match.
+
 `team transition-status` shows the recorded phase. `held` means the replacement roles have yet to activate. To continue an interrupted operation on the same host, use `team transition-resume <operation-id>`. Reuse the recorded ID and keep the tmux team running. `committed` means the replacements have taken over. `stopping` records an explicit full team stop. If that stop is interrupted, the same resume command verifies that the old team has exited and archives the completed operation. To select a mailbox explicitly, place `--mailbox <path>` before the command.

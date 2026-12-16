@@ -209,19 +209,16 @@ class TeamTransitionTests(unittest.TestCase):
             with self.assertRaises(TRANSITION["TransitionError"]):
                 verify(self.root, operation)
 
-    def test_source_registration_from_a_different_native_session_is_refused(self):
-        verify = TRANSITION["verify_source"]
+    def test_source_session_is_proven_from_the_verified_pane(self):
+        verify = TRANSITION["source_session"]
         pane_identity = "$1|100|1000|120|token|token|orchestrator|120"
-        operation = {"coordinator_source_record": {
-            "session_id": OPERATION, "host": "Claude Code",
-        }, "sources": {"orchestrator": {"pane": "%12", "identity": pane_identity}}}
+        operation = {"sources": {"orchestrator": {"pane": "%12", "identity": pane_identity}}}
         source_id = Mock(return_value="3b8c2f64-c2dc-4467-9316-a7122a741ef5")
         with patch.dict(verify.__globals__, {
             "tmux": Mock(return_value=pane_identity + "|0"),
             "transition_identity": lambda _root: {"source_id": source_id},
         }):
-            with self.assertRaisesRegex(TRANSITION["TransitionError"], "departing coordinator registration"):
-                verify(self.root, operation, None)
+            self.assertEqual(verify(self.root, operation, None, "claude"), source_id.return_value)
         source_id.assert_called_once_with(self.root, "claude", 120, pane="%12")
 
     def fake_claude_path(self, *, require_trust=False):
@@ -458,7 +455,7 @@ with open(sys.argv[1], 'w') as stream:
         ))
         with patch.dict(begin.__globals__, {
             "identify": Mock(return_value={"worker_identities": {"%1": "worker-identity"}}),
-            "verify_team": Mock(), "verify_source": Mock(),
+            "verify_team": Mock(),
             "watcher": lambda _root: {"probe": provider}, "probe_coordinator": canary,
             "coordinator": lambda _root: {"checkpoint": checkpoint}, "start_controller": launch,
             "action": lambda _root: nullcontext(),

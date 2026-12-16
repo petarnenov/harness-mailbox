@@ -164,6 +164,8 @@ Codex workers launched by the team receive the mailbox root and route in their s
 
 Ask the orchestrator to switch both roles and give each role a harness, model ID and reasoning effort. Supported harnesses are Claude Code, Codex and GitHub Copilot. The command runs from the orchestrator pane of a team started by `team`. Verified live workers keep their panes and assignments, including workers added after the team started. Original worker slots may be empty. The new orchestrator continues the active goal and the watcher reports in Bulgarian in its tmux pane.
 
+The launcher matches the live orchestrator's native session to its mailbox registration before switching. Historical registrations remain in place.
+
 Run `team transition-status` from another terminal to read the operation ID and phase. If the transition remains held after an interruption, run `team transition-resume <operation-id>` from that terminal. Use `team --mailbox <path> transition-status` or `team --mailbox <path> transition-resume <operation-id>` for a mailbox other than the installed default. Refresh the installed mailbox scripts and skills before using the command. [Orchestrator and watcher transition procedure](workspace/.agents/skills/mailbox-orchestrator/references/harness-transition.md)
 
 ### Manage projects and sessions

@@ -2,6 +2,7 @@
 """Verify the native session tied to a reserved orchestrator pane."""
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -109,10 +110,11 @@ def source_id(root, harness, pane_pid, pane=None):
             profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
             record = json.loads(read_private(profile / "sessions" / (str(pid) + ".json"),
                                              allow_readable=True))
+            tmux = record.get("tmux")
+            pane_match = re.search(r":(?:@[0-9]+\.)?(%[0-9]+)$", tmux) if isinstance(tmux, str) else None
             if (record.get("pid") == pid and record.get("cwd") == str(root)
                     and record.get("kind") == "interactive"
-                    and isinstance(record.get("tmux"), str) and pane
-                    and record["tmux"].rsplit(":", 1)[-1] == pane
+                    and pane_match and pane_match[1] == pane
                     and codex_wake.is_uuid(record.get("sessionId"))):
                 return record["sessionId"]
         elif harness == "codex":

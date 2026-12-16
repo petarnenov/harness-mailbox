@@ -148,6 +148,9 @@ class WatcherTransitionTests(unittest.TestCase):
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(profile)}):
             self.assertEqual(identity.source_id(self.root, "claude", pid, pane="%12"), NATIVE)
             self.assertIsNone(identity.source_id(self.root, "claude", pid, pane="%13"))
+            metadata.write_text(json.dumps({**record, "tmux": "team:@0.%12"}))
+            self.assertEqual(identity.source_id(self.root, "claude", pid, pane="%12"), NATIVE)
+            self.assertIsNone(identity.source_id(self.root, "claude", pid, pane="%2"))
             metadata.write_text(json.dumps({**record, "cwd": str(profile)}))
             self.assertIsNone(identity.source_id(self.root, "claude", pid, pane="%12"))
 
