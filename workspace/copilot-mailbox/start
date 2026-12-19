@@ -11,6 +11,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from urllib.parse import quote
 
@@ -137,6 +138,16 @@ def native_command(args, worker, directories):
                 {"type": "command", "command": shlex.join([sys.executable, str(hook)])}
             ]}]}}
             command.extend(["--session-id", args.transition_claude_id, "--settings", json.dumps(settings)])
+        if args.role != "watcher" and os.environ.get("HARNESS_MAILBOX_CLAUDE_CHANNEL") == "1":
+            session = args.transition_claude_id or str(uuid.uuid4())
+            if not args.transition_claude_id:
+                command.extend(["--session-id", session])
+            server = {"command": sys.executable, "args": [
+                "-B", str(Path(__file__).resolve().with_name("claude_listener.py")),
+                os.environ["HARNESS_MAILBOX_ROOT"], os.environ["HARNESS_MAILBOX_ROUTE"], session,
+            ]}
+            command.extend(["--mcp-config", json.dumps({"mcpServers": {"mailbox": server}}),
+                            "--dangerously-load-development-channels", "server:mailbox"])
         for directory in directories:
             command.extend(["--add-dir", str(directory)])
     if args.role == "watcher":
@@ -160,7 +171,7 @@ def native_command(args, worker, directories):
         if args.harness == "codex":
             prompt += (
                 " After registration, keep polling your own inbox while awaiting an assignment, decision, "
-                'or reply. Run python3 "$HARNESS_MAILBOX_ROOT/.agents/skills/mailbox-orchestrator/scripts/'
+                'or reply until verified inbound wake for that event. Run python3 "$HARNESS_MAILBOX_ROOT/.agents/skills/mailbox-orchestrator/scripts/'
                 'receive_worker.py" --project "$HARNESS_MAILBOX_ROUTE" --session YOUR_ENDPOINT --wait 60, '
                 "substituting your registered endpoint. Repeat after an empty result until the awaited event arrives or the "
                 "user stops the wait. Handle other addressed messages as they arrive and use --seen with "
@@ -168,6 +179,9 @@ def native_command(args, worker, directories):
                 "If dispatch validation returns takeover_required, follow the explicit worker takeover "
                 "procedure for that exact message before starting execution."
             )
+        else:
+            prompt += (" While waiting, check your inbox at least every 60 seconds until this session "
+                       "has confirmed inbound wake for the expected event.")
     else:
         prompt += (
             "You are the mailbox orchestrator. Use the mailbox-orchestrator skill for this workspace. "
@@ -176,13 +190,19 @@ def native_command(args, worker, directories):
             "Await the user's objective before dispatching project work. Registration alone stays idle. "
             "During an active objective, answer status and continue with pending decisions. "
             "Honor explicit pause, stop and status-only instructions. "
-            "This native launcher installs no mailbox listener. Follow the skill's inbox wait of at most 60 seconds "
+            "Follow the skill's inbox wait of at most 60 seconds "
             "until this session has confirmed inbound wake for the expected event."
         )
         if args.access_projects:
             prompt += " Selected project IDs: " + ", ".join(dict.fromkeys(args.access_projects)) + "."
         if args.objective:
             prompt += "\nUser objective: " + args.objective
+    if args.harness == "claude":
+        prompt += (" Use the Claude Code session UUID expanded in the mailbox skill as session_id, "
+                   "host Claude Code and transport claude_sessions.")
+        if not worker:
+            prompt += (" Register role orchestrator and project null in sessions/orchestrator--<session_id>.json "
+                       "using your own UUID. Preserve any controller-managed transition registration.")
     if args.harness == "codex":
         prompt += " For required mailbox access, use the current permission profile and its approval flow."
     command.extend(["--", args.transition_prompt or prompt])

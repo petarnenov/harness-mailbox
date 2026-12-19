@@ -453,7 +453,7 @@ with open(sys.argv[1], 'w') as stream:
         launch = Mock(side_effect=lambda root, operation_id: self.assertEqual(
             TRANSITION["read_operation"](root)["id"], operation_id,
         ))
-        with patch.dict(begin.__globals__, {
+        with patch.dict(os.environ, HARNESS_MAILBOX_CLAUDE_CHANNEL="1"), patch.dict(begin.__globals__, {
             "identify": Mock(return_value={"worker_identities": {"%1": "worker-identity"}}),
             "verify_team": Mock(),
             "watcher": lambda _root: {"probe": provider}, "probe_coordinator": canary,
@@ -463,6 +463,7 @@ with open(sys.argv[1], 'w') as stream:
             TRANSITION["cli"](self.root, self.transition_options())
         operation = TRANSITION["read_operation"](self.root)
         self.assertEqual(output.getvalue().strip(), operation["id"])
+        self.assertEqual(operation["launch_environment"]["HARNESS_MAILBOX_CLAUDE_CHANNEL"], "1")
         self.assertEqual(operation["phase"], "held")
         settings = {role: record["settings"] for role, record in operation["replacements"].items()}
         self.assertEqual(settings, {
@@ -688,3 +689,215 @@ with open(sys.argv[1], 'w') as stream:
                 TRANSITION["cli"](self.root, ["transition-resume", "some secret"])
         self.assertEqual(stopped.exception.code, 2)
         self.assertEqual(stderr.getvalue(), "Invalid harness transition arguments. See --help.\n")
+
+    def test_channel_canary_launches_with_exact_identity_and_proves_fifo_readiness(self):
+        scripts = Path(".agents/skills/mailbox-orchestrator/scripts")
+        (self.root / scripts).mkdir(parents=True)
+        shutil.copy2(PLUGIN.parent / scripts / "coordinator_action.py", self.root / scripts)
+        settings = {"harness": "claude", "model": "fixture", "effort": "high"}
+        environment = {"HARNESS_MAILBOX_CLAUDE_CHANNEL": "1"}
+        process = SimpleNamespace(ppid=123, uid=os.getuid(), zombie=False, start="pinned")
+        calls = []
+        rows = []
+        workers = []
+        control = TRANSITION["CONTROL"]
+
+        def provider(root, operation, row):
+            folder = TRANSITION["private_dir"](root, operation)
+            with (folder / "orchestrator.fifo").open() as fifo:
+                challenge = fifo.read()
+            session = operation["replacements"]["orchestrator"]["claude_id"]
+            TRANSITION["attest_launch"](root, operation, [
+                "claude", "--model", "fixture", "--effort", "high", "--session-id", session,
+            ])
+            TRANSITION["write_record"](TRANSITION["proof_path"](root, operation), {
+                "session_id": session, "cwd": str(root), "pane_pid": str(os.getpid()),
+            })
+            TRANSITION["acknowledge"](root, operation, "orchestrator", row, challenge, session)
+
+        def tmux(operation, *args, **kwargs):
+            calls.append(args)
+            if "new-session" in args:
+                return "$1"
+            if args[0] == "display-message":
+                return "fixture|123|0|team"
+            if args[0] == "list-panes":
+                return "\n".join(rows)
+            if args[0] == "new-window":
+                root = Path(operation["socket"]).parent
+                row = ["canary", "%7", str(os.getpid()), "0", shlex.join(args[-4:])]
+                rows.append("|".join(row))
+                workers.append(pool.submit(provider, root, operation, row))
+            return ""
+
+        probe = TRANSITION["probe_coordinator"]
+        with (ThreadPoolExecutor() as pool, patch.dict(os.environ, TMUX_PANE="%7"),
+              patch.dict(control, read_process_table=lambda: {os.getpid(): process},
+                         ancestors=lambda *_: {os.getpid()}),
+              patch.dict(probe.__globals__, tmux=tmux),
+              patch("subprocess.run", return_value=SimpleNamespace(stdout="--model --effort --session-id")),
+              redirect_stdout(StringIO()) as output):
+            probe(self.root, settings, environment)
+            workers[0].result()
+        window, = [args for args in calls if args[0] == "new-window"]
+        self.assertIn("HARNESS_MAILBOX_CLAUDE_CHANNEL=1", window)
+        self.assertIn("attach-session", output.getvalue())
+        self.assertEqual(calls[-1], ("kill-server",))
+
+    def test_committed_listener_registration_is_retired_only_after_verified_stop(self):
+        operation = dict(id=OPERATION, phase="committed", socket="fixture", session="$1",
+                         session_identity="session|123|0|team", coordinator_endpoint=OPERATION,
+                         coordinator_native_id=OPERATION, coordinator_source_registration="sessions/orchestrator.json",
+                         replacements={})
+        folder = TRANSITION["private_dir"](self.root, operation)
+        folder.mkdir(mode=0o700)
+        registration = self.root / operation["coordinator_source_registration"]
+        registration.parent.mkdir()
+        record = dict(role="orchestrator", agent_id=OPERATION, session_id=OPERATION, transition_id=OPERATION)
+        TRANSITION["write_record"](registration, record)
+        table = {123: SimpleNamespace(start="server-start", zombie=False)}
+        rows = []
+        for pid, role in enumerate(TRANSITION["ROLES"], 301):
+            fields = dict(pane=f"%{pid}", pid=str(pid), started=f"start-{pid}", challenge="proof")
+            table[pid] = SimpleNamespace(ppid=123, uid=os.getuid(), zombie=False, start=fields["started"])
+            operation["replacements"][role] = dict(fields, window=role)
+            command = shlex.join([str(self.plugin / "team"), "--transition-bootstrap", OPERATION, role])
+            rows.append("|".join([role, fields["pane"], str(pid), "0", command]))
+            TRANSITION["write_record"](folder / f"{role}.json", fields)
+        processes = Mock()
+        processes.below_panes.return_value = SimpleNamespace(table=table, server_pid=123, targets={})
+        api = {"stop_runner": Mock(), "status_round": SimpleNamespace(
+            receive=SimpleNamespace(envelope=TRANSITION["read_record"]))}
+        control = TRANSITION["CONTROL"]
+
+        def tmux(state, command, *args):
+            if command == "display-message":
+                return state["session_identity"]
+            if command == "list-panes":
+                return "\n".join(rows)
+            return "other-team"
+
+        stop = TRANSITION["record_stop_intent"]
+        team = {key: operation[key] for key in ["session_identity", "socket"]}
+        with (patch.dict(control, TeamProcesses=processes, read_process_table=lambda: table, verify_socket=Mock()),
+              patch.dict(stop.__globals__, tmux=tmux, coordinator=lambda _: api, action=lambda _: nullcontext(),
+                         native_id=lambda *_: OPERATION), redirect_stdout(StringIO()) as output):
+            stop(self.root, operation, team)
+            self.assertEqual(TRANSITION["read_operation"](self.root)["phase"], "stopping")
+            with self.assertRaises(TRANSITION["TransitionError"]):
+                TRANSITION["cli"](self.root, ["transition-resume", OPERATION])
+            self.assertTrue(registration.exists())
+            table.clear()
+            TRANSITION["cli"](self.root, ["transition-resume", OPERATION])
+            self.assertFalse(registration.exists())
+            self.assertFalse(self.journal.exists())
+            self.assertEqual(TRANSITION["read_record"](folder / "retired-registration.json"), record)
+            self.assertIn(f"{OPERATION} retired", output.getvalue())
+
+    def test_listener_source_is_verified_before_replacing_processes(self):
+        control = TRANSITION["CONTROL"]
+        identities = {"%1": "session|123|pane|301", "%2": "session|123|pane|302"}
+        team = dict(socket="fixture", session="$1", session_identity="session|123|0|team",
+                    token="synthetic", projects=["sample+2"], can_stop=True,
+                    panes={"orchestrator": "%1", "sample": "%2"}, identities=identities,
+                    agents={"%3": "session|123|pane|303"}, agent_windows={"%3": "watcher"})
+        team["owned"] = team["panes"].copy()
+        table = {pid: SimpleNamespace(ppid=123) for pid in (301, 302, 303)}
+        process = Mock(targets={301: "start"}, agent_pids=set())
+        identify = TRANSITION["identify"]
+        views = {"$1": team["session_identity"], "%2": identities["%2"] + "|0",
+                 "%1": identities["%1"], "%3": team["agents"]["%3"]}
+
+        def tmux(_state, command, *args, **kwargs):
+            if command == "display-message":
+                return views[args[args.index("-t") + 1]]
+            return ""
+
+        with (patch.dict(os.environ, TMUX_PANE="%1"),
+              patch.dict(control, managed_team=lambda _: team, read_process_table=lambda: table,
+                         ancestors=lambda *_: {301}, TeamProcesses=Mock(return_value=process),
+                         verify_socket=Mock(), agent_condition=Mock(return_value="fixture")),
+              patch.dict(identify.__globals__, tmux=tmux, action=lambda _: nullcontext())):
+            operation = identify(self.root, None)
+            operation.update(id=OPERATION, phase="held")
+            self.assertEqual(operation["worker_identities"], {"%2": identities["%2"]})
+            TRANSITION["verify_team"](self.root, operation)
+            views["%1"] = "changed"
+            with self.assertRaises(TRANSITION["TransitionError"]):
+                TRANSITION["stop_source"](self.root, operation, "orchestrator")
+            process.terminate.assert_not_called()
+            views["%1"] = identities["%1"]
+            TRANSITION["stop_source"](self.root, operation, "orchestrator")
+            process.terminate.assert_called_once()
+            self.assertEqual(TRANSITION["read_operation"](self.root)["sources"]["orchestrator"]["pane"], "%1")
+
+    def test_listener_can_resume_only_a_valid_current_transition(self):
+        cli = TRANSITION["cli"]
+        with redirect_stdout(StringIO()) as output, patch("subprocess.Popen") as launch:
+            cli(self.root, ["transition-status"])
+            self.assertIn("No harness transition", output.getvalue())
+            state = {"id": OPERATION, "phase": "held", "coordinator_endpoint": OPERATION}
+            TRANSITION["write_record"](self.journal, state)
+            self.assertTrue(TRANSITION["transition_pending"](self.root))
+            cli(self.root, ["transition-status"])
+            self.assertIn(f"{OPERATION} held", output.getvalue())
+            cli(self.root, ["transition-resume", OPERATION])
+            self.assertEqual(launch.call_args.args[0][-2:], ["--transition-controller", OPERATION])
+            state.update(phase="committed")
+            TRANSITION["write_record"](self.journal, state)
+            self.assertFalse(TRANSITION["transition_pending"](self.root))
+            cli(self.root, ["transition-resume", OPERATION])
+            launch.assert_called_once()
+            self.assertIn(f"{OPERATION} committed", output.getvalue())
+            with self.assertRaises(TRANSITION["TransitionError"]):
+                cli(self.root, ["transition-ready", OPERATION, "challenge"])
+            for record in [[], dict(state, phase="invalid")]:
+                TRANSITION["write_record"](self.journal, record)
+                with self.assertRaises(TRANSITION["TransitionError"]):
+                    TRANSITION["transition_pending"](self.root)
+            self.journal.chmod(0o644)
+            with self.assertRaises(TRANSITION["TransitionError"]):
+                TRANSITION["read_operation"](self.root)
+
+    def test_listener_recovery_rechecks_private_scripts_and_registration(self):
+        scripts = Path(".agents/skills/mailbox-orchestrator/scripts")
+        shutil.copytree(PLUGIN.parent / scripts, self.root / scripts, ignore=shutil.ignore_patterns(
+            "__pycache__", "test_*.py"))
+        self.enterContext(patch.dict(sys.modules))
+        self.enterContext(patch.object(sys, "path", sys.path.copy()))
+        for module in (self.root / scripts).glob("*.py"):
+            sys.modules.pop(module.stem, None)
+        with TRANSITION["action"](self.root):
+            operation = dict(id=OPERATION, coordinator_endpoint=OPERATION, coordinator_native_id=OPERATION,
+                             coordinator_source_registration="sessions/orchestrator.json")
+            folder = TRANSITION["private_dir"](self.root, operation)
+            folder.mkdir(mode=0o700)
+            source = self.root / operation["coordinator_source_registration"]
+            source.parent.mkdir()
+            record = dict(role="orchestrator", agent_id=OPERATION, session_id=OPERATION, transition_id=OPERATION)
+            retire = TRANSITION["retire_registration"]
+            with self.assertRaises(TRANSITION["TransitionError"]):
+                retire(self.root, operation, folder)
+            TRANSITION["write_record"](source, dict(record, role="worker"))
+            with self.assertRaises(TRANSITION["TransitionError"]):
+                retire(self.root, operation, folder)
+            self.assertTrue(source.exists())
+            TRANSITION["write_record"](source, record)
+            retire(self.root, operation, folder)
+            retire(self.root, operation, folder)
+            self.assertEqual(TRANSITION["read_record"](folder / "retired-registration.json"), record)
+            self.assertFalse(source.exists())
+
+    def test_transition_holds_until_old_listener_and_server_are_gone(self):
+        operation = dict(id=OPERATION, phase="stopping", stop_intent={"77": "old"},
+                         session_identity="session|123|0|team", socket="fixture", stop_server_started="start")
+        control = TRANSITION["CONTROL"]
+        server = SimpleNamespace(zombie=False, start="start")
+        with (patch.dict(control, verify_socket=Mock(side_effect=FileNotFoundError),
+                         read_process_table=lambda: {123: server}),
+              patch.object(time, "monotonic", side_effect=[0, 3])):
+            with self.assertRaises(TRANSITION["TransitionError"]):
+                TRANSITION["prove_stopped"](self.root, operation)
+            server.start = "reused"
+            with patch.object(time, "monotonic", return_value=4):
+                TRANSITION["prove_stopped"](self.root, operation)

@@ -6,12 +6,14 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import signal
 import socket
 import stat
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -187,7 +189,8 @@ def launch(command, root, route, cwd, *, server_settings=()):
         return None
     try:
         with termination_signals() as received, owned_launch(root, route, cwd) as endpoint:
-            return supervise(command, endpoint, received, server_settings)
+            with inbox_listener(root, route, cwd, endpoint):
+                return supervise(command, endpoint, received, server_settings)
     except (AppServerError, OSError, ValueError, RuntimeError):
         return None
 
@@ -441,3 +444,61 @@ def notify(root, action, prompt, *, allowed=lambda: True):
     except (OSError, ValueError, RuntimeError):
         pass
     return outcome(reason=UNAVAILABLE)
+
+
+def poll_inbox(listener, socket_path, cwd):
+    """Discover the registered session only on this launcher's private socket."""
+    if not listener.new_ids():
+        return
+    path = bound_socket(socket_path.parent, listener.route, str(cwd))
+    if path is None:
+        return
+    with connect(path, time.monotonic() + TIMEOUT) as client:
+        loaded = client.call("thread/loaded/list", {}).get("data")
+    if not isinstance(loaded, list):
+        return
+    for native_id in loaded:
+        ids = listener.pending(native_id)
+        if not ids:
+            continue
+        registration = listener.registration(native_id)
+        if registration.get("working_directory") != str(cwd):
+            continue
+        action = dict(registration, action_id=ids[0], reminder_id=ids[0])
+
+        def allowed():
+            return (bound_socket(socket_path.parent, listener.route, str(cwd)) == path
+                    and listener.registration(native_id) == registration
+                    and set(ids).issubset(listener.pending(native_id)))
+
+        result = notify(listener.root, action, listener.prompt(ids), allowed=allowed)
+        # An ambiguous submission may already have reached the TUI. Leave
+        # reconciliation to the ordinary receive loop rather than resubmitting.
+        if result["wake"] in ("confirmed", "unconfirmed"):
+            listener.ack(ids)
+
+
+@contextlib.contextmanager
+def inbox_listener(root, route, cwd, endpoint):
+    try:
+        api = runpy.run_path(str(Path(__file__).with_name("native_listener.py")))
+        listener = api["Listener"](root, route, harness="codex")
+    except (OSError, ValueError, ImportError, KeyError):
+        yield
+        return
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(2):
+            try:
+                poll_inbox(listener, endpoint, cwd)
+            except (AppServerError, OSError, ValueError, RuntimeError):
+                continue
+
+    thread = threading.Thread(target=watch, name="mailbox-inbox", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(timeout=TIMEOUT + 1)

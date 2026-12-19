@@ -501,7 +501,7 @@ def bootstrap(root, requested, role):
             or hashlib.sha256(challenge.encode("ascii")).hexdigest() != replacement["challenge"]):
         raise TransitionError(IDENTITY_ERROR)
     settings = replacement["settings"]
-    for key in ("PATH", *PROFILE_DIRECTORIES):
+    for key in ("PATH", *PROFILE_DIRECTORIES, "HARNESS_MAILBOX_CLAUDE_CHANNEL"):
         value = operation["launch_environment"].get(key)
         if value:
             os.environ[key] = value
@@ -731,7 +731,7 @@ def probe_coordinator(root, settings, environment):
         target = fixture / "copilot-mailbox"
         target.mkdir()
         for filename in ("team", "team_control.py", "team_transition.py", "start", "transition_identity.py",
-                         "codex_wake.py", "plugin.json"):
+                         "codex_wake.py", "native_listener.py", "claude_listener.py", "plugin.json"):
             shutil.copy2(plugin / filename, target)
         if harness == "copilot":
             shutil.copytree(plugin / "extensions", target / "extensions")
@@ -790,6 +790,8 @@ def begin(root, args):
         operation.update(id=operation_id, phase="held", legacy_watcher=previous is None, replacements={},
                          launch_environment={key: os.environ.get(key, "") for key in
                                              ("PATH", *PROFILE_DIRECTORIES)})
+        channel = "HARNESS_MAILBOX_CLAUDE_CHANNEL"
+        operation["launch_environment"][channel] = "1" if os.environ.get(channel) == "1" else ""
         for role in ROLES:
             settings = {key: getattr(args, role + "_" + key) for key in ("harness", "model", "effort")}
             try:
