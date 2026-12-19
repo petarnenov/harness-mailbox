@@ -30,21 +30,24 @@ class WatcherError(RuntimeError):
 
 
 def provider_command(harness, model, effort):
-    if not valid_model_id(model) or not valid_model_id(effort):
+    if any(value is not None and not valid_model_id(value) for value in (model, effort)):
         raise WatcherError(UNSUPPORTED)
+    model_args = [] if model is None else ["--model", model]
+    effort_args = [] if effort is None else ["--effort", effort]
     if harness == "claude":
-        return ["claude", "--print", "--model", model, "--effort", effort,
+        return ["claude", "--print", *model_args, *effort_args,
                 "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                 "--disable-slash-commands",
                 "--setting-sources", "", "--settings", '{"disableAllHooks":true}',
                 "--no-session-persistence"]
     if harness == "codex":
+        effort_args = [] if effort is None else ["-c", "model_reasoning_effort=" + json.dumps(effort)]
         return ["codex", "exec", "--ignore-user-config", "--sandbox", "read-only",
-                "--ephemeral", "--skip-git-repo-check", "--color", "never", "--model", model,
-                "-c", "model_reasoning_effort=" + json.dumps(effort), "-c", 'web_search="disabled"',
+                "--ephemeral", "--skip-git-repo-check", "--color", "never", *model_args,
+                *effort_args, "-c", 'web_search="disabled"',
                 "--disable", "shell_tool", "--disable", "apps", "-"]
     if harness == "copilot":
-        return ["copilot", "--model", model, "--effort", effort, "--silent", "--no-auto-update",
+        return ["copilot", *model_args, *effort_args, "--silent", "--no-auto-update",
                 "--disable-builtin-mcps", "--no-custom-instructions", "--sync-session=off",
                 "--available-tools=ask_user", "--deny-tool=ask_user",
                 "--deny-tool=read,write,shell", "--deny-url=*", "--prompt"]
@@ -90,6 +93,8 @@ def invoke(harness, model, effort, prompt, *, timeout=120):
 
 
 def probe(harness, model, effort):
+    if model is None or effort is None:
+        raise WatcherError(UNSUPPORTED)
     provider_command(harness, model, effort)
     try:
         version = run_command([harness, "--version"], timeout=8)
@@ -135,6 +140,13 @@ def checkpoint_request(root, pane, socket):
         )
         client = tmux_client(socket)
         try:
+            reporting_watcher = subprocess.run(
+                [*client, "display-message", "-p", "-t", pane,
+                 "#{==:#{@mailbox_reporting_watcher_pid},#{pane_pid}}"],
+                capture_output=True, text=True, check=True, timeout=5,
+            )
+            if reporting_watcher.stdout.strip() == "1":
+                return
             subprocess.run([*client, "send-keys", "-t", pane, "-l", prompt],
                            capture_output=True, check=True, timeout=5)
             subprocess.run([*client, "send-keys", "-t", pane, "Enter"],
@@ -311,7 +323,7 @@ def stop_watcher(_signum, _frame):
 
 
 def standby(root, settings):
-    """Run after the controller activation, with the pane's watcher lock already held."""
+    """Run periodic reports with the pane's watcher lock already held."""
     factory = detector_module(root)
     signal.signal(signal.SIGTERM, stop_watcher)
     signal.signal(signal.SIGHUP, stop_watcher)

@@ -165,11 +165,11 @@ for message in [
     def test_claude_model_and_review_show_live_version_but_launch_uses_native_alias(self):
         rows = [{'value': 'opus', 'displayName': 'Opus 5.5', 'supportedEffortLevels': ['medium', 'high']}]
         down = curses.KEY_DOWN
-        keys = [32, 10, down, 10, down, 10, down, 10, down, 10, down, 10, down, down, 10, 10]
+        keys = [32, 10, down, 10, down, 10, down, 10, down, 10, down, 10, down, down, 10, 10, 10, 10]
         with patch.object(self.data, '_claude_rows', return_value=rows):
             screen, result, _ = self.screen_session(keys, catalog=self.data.models)
         self.assertEqual(result, ('launch', ['alpha'], settings('claude', 'opus', 'medium'),
-                                  settings('claude', 'opus', 'high')))
+                                  settings('claude', 'opus', 'high'), settings('claude')))
         self.assertTrue(any('Automatic selection' in frame and 'Opus 5.5 (opus)' in frame
                             for frame in screen.frames))
         self.assertEqual(screen.frames[-1].count('Opus 5.5 (opus)'), 2)
@@ -278,9 +278,9 @@ for message in [
         self.assertNotIn('GitHub Copilot', str(menu.options()))
 
     def test_worker_counts_are_chosen_independently_for_each_project(self):
-        keys = [32, ord('+'), ord('+'), curses.KEY_DOWN, 32, ord('+'), ord('-'), *[10] * 6]
+        keys = [32, ord('+'), ord('+'), curses.KEY_DOWN, 32, ord('+'), ord('-'), *[10] * 8]
         screen, result, _ = self.screen_session(keys)
-        self.assertEqual(result, ('launch', ['alpha'] * 3 + ['beta'], settings(), settings()))
+        self.assertEqual(result, ('launch', ['alpha'] * 3 + ['beta'], settings(), settings(), settings('claude')))
         review = screen.frames[-1]
         for expected in ('alpha  ×3', 'beta  ×1', '1 orchestrator', '4 workers'):
             self.assertIn(expected, review)
@@ -296,10 +296,14 @@ for message in [
         press(32, 10, down, 10, down, 10, down, 10)
         self.assertEqual((menu.role, menu.stage), ('worker', 'harness'))
         press(down, down, 10, down, 10, down, down, 10)
+        self.assertEqual((menu.role, menu.stage), ('watcher', 'harness'))
+        press(10, down, 10, down, 10)
         self.assertEqual(menu.stage, 'review')
         self.assertIn('claude-sample', str(menu.options()))
         self.assertIn('codex-sample', str(menu.options()))
         press(27)
+        self.assertEqual((menu.role, menu.stage, menu.options()[menu.cursor][0]), ('watcher', 'effort', 'low'))
+        press(27, 27, 27)
         self.assertEqual((menu.role, menu.stage, menu.options()[menu.cursor][0]), ('worker', 'effort', 'high'))
         press(27, 27, 27)
         self.assertEqual((menu.role, menu.stage, menu.options()[menu.cursor][0]), ('orchestrator', 'effort', 'low'))
@@ -337,7 +341,7 @@ for message in [
         workflow.parent.mkdir(parents=True)
         workflow.write_text('echo synthetic-private-detail >&2\nexit 1\n')
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            screen, result, _ = self.screen_session([32, 10, 10, 10, 10, 10, 10])
+            screen, result, _ = self.screen_session([32, 10, 10, 10, 10, 10, 10, 10, 10])
         self.assertEqual(result[0:2], ('launch', ['alpha']))
         frames = '\n'.join(screen.frames)
         self.assertIn('Dashboard unavailable.', frames)
@@ -398,12 +402,15 @@ for message in [
             with self.subTest(orchestrator=orchestrator, worker=worker):
                 catalog = lambda host: {host + '-large': ['low', 'high'], host + '-small': ['low']}
                 keys = [32, 10, *([down] * first_moves), 10, down, 10, down, down, 10,
-                        *([down] * second_moves), 10, down, down, 10, down, 10, 10]
+                        *([down] * second_moves), 10, down, down, 10, down, 10,
+                        down, 10, down, 10, down, down, 10, 10]
                 screen, result, _ = self.screen_session(keys, catalog=catalog)
                 left = settings(orchestrator, orchestrator + '-large', 'high')
                 right = settings(worker, worker + '-small', 'low')
-                self.assertEqual(result, ('launch', ['alpha'], left, right))
-                for role in (left, right):
+                watcher = settings('codex', 'codex-large', 'high')
+                self.assertEqual(result, ('launch', ['alpha'], left, right, watcher))
+                self.assertIn('Watcher   Codex', screen.frames[-1])
+                for role in (left, right, watcher):
                     self.assertIn(role['model'], screen.frames[-1])
                     self.assertIn(role['effort'], screen.frames[-1])
                 with patch('os.execv') as execute:
@@ -411,16 +418,16 @@ for message in [
                 argv = execute.call_args.args[1]
                 self.assertIn('--new-team', argv)
                 self.assertIn('alpha', argv)
-                for role, expected in [('orchestrator', left), ('worker', right)]:
+                for role, expected in [('orchestrator', left), ('worker', right), ('watcher', watcher)]:
                     for key, value in expected.items():
                         self.assertEqual(argv[argv.index('--' + role + '-' + key) + 1], value)
 
     def test_model_id_can_be_entered_when_the_catalog_is_unavailable(self):
         model = 'next-q3.1'
         keys = [32, 10, 10, curses.KEY_END, 10, *map(ord, model), 20, 10,
-                27, ord('r'), 10, 10, 10, 10]
+                27, ord('r'), 10, 10, 10, 10, 10, 10]
         screen, result, _ = self.screen_session(keys)
-        self.assertEqual(result, ('launch', ['alpha'], settings(model=model), settings()))
+        self.assertEqual(result, ('launch', ['alpha'], settings(model=model), settings(), settings('claude')))
         self.assertIn(model, screen.frames[-1])
         self.assertEqual(self.data.read_theme(), 'light')
         self.assertTrue(any('Loading models' in frame for frame in screen.frames))
@@ -448,8 +455,8 @@ for message in [
         self.assertIsNone(wizard.current.model)
 
     def test_theme_key_repaints_the_background_preserves_project_and_survives_restart(self):
-        screen, result, pairs = self.screen_session([curses.KEY_DOWN, 32, ord('t'), 10, 10, 10, 10, 10, 10])
-        self.assertEqual(result, ('launch', ['beta'], settings(), settings()))
+        screen, result, pairs = self.screen_session([curses.KEY_DOWN, 32, ord('t'), 10, 10, 10, 10, 10, 10, 10, 10])
+        self.assertEqual(result, ('launch', ['beta'], settings(), settings(), settings('claude')))
         self.assertEqual(self.data.read_theme(), 'light')
         background = screen.background >> 8
         backgrounds = [call.args[2] for call in pairs if call.args[0] == background]
@@ -629,7 +636,7 @@ for message in [
             self.registry.write_text(json.dumps({'projects': self.entries[1:]}))
             yield from [curses.KEY_DOWN] * 3  # Stop team below both workers.
             yield from [10, curses.KEY_DOWN, 10]  # Confirm.
-            yield from [10] * 6  # Keep the selected project and the defaults for each role.
+            yield from [10] * 8  # Keep the selected project and the defaults for each role.
         screen = TerminalScreen(keys(), (28, 110))
         with (patch.object(self.data, 'managed_team', side_effect=[state, None]),
               patch.object(self.data, 'stop_managed') as stop,
@@ -637,7 +644,7 @@ for message in [
               patch('curses.has_colors', return_value=False), patch('curses.curs_set')):
             result = self.ui['run_ui'](screen, self.root)
         stop.assert_called_once_with(self.root, state, role=None)
-        self.assertEqual(result, ('launch', ['beta'], settings(), settings()))
+        self.assertEqual(result, ('launch', ['beta'], settings(), settings(), settings('claude')))
         self.assertNotIn('alpha', screen.frames[-1])
 
     def test_active_menu_removes_only_chosen_nonmember_and_keeps_live_snapshot(self):
@@ -815,9 +822,9 @@ for message in [
             menu.assert_called_once_with(self.ui['run_selected_ui'], WORKSPACE)
             reconnect.assert_called_once_with(self.root, snapshot('alpha'))
             launch.assert_not_called()
-            menu.return_value = (self.root, ('launch', ['beta'], settings(), settings()))
+            menu.return_value = (self.root, ('launch', ['beta'], settings(), settings(), settings('claude')))
             self.assertEqual(main(), 0)
-            launch.assert_called_once_with(self.root, ['beta'], settings(), settings())
+            launch.assert_called_once_with(self.root, ['beta'], settings(), settings(), settings('claude'))
             launch.side_effect = ValueError('synthetic-private-detail')
             with contextlib.redirect_stderr(io.StringIO()) as error:
                 self.assertEqual(main(), 1)
@@ -861,7 +868,7 @@ for message in [
         def open_team(_, root):
             self.assertEqual(root, (self.storage / name).resolve())
             self.assertEqual(self.data.projects(root), [])
-            return ('launch', ['app'], settings(), settings())
+            return ('launch', ['app'], settings(), settings(), settings('claude'))
         with (patch.dict(main.__globals__, {'ROOT': self.root, 'run_ui': open_team}),
               patch.object(sys, 'argv', ['team']),
               patch.object(sys.stdin, 'isatty', return_value=True),
@@ -870,7 +877,7 @@ for message in [
               patch('curses.has_colors', return_value=False), patch('curses.curs_set'),
               patch.object(self.data, 'launch') as launch):
             self.assertEqual(main(), 0)
-        launch.assert_called_once_with((self.storage / name).resolve(), ['app'], settings(), settings())
+        launch.assert_called_once_with((self.storage / name).resolve(), ['app'], settings(), settings(), settings('claude'))
         self.assertEqual(stat.S_IMODE((self.storage / name).stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((self.storage / name / 'projects.json').stat().st_mode), 0o600)
         self.assertEqual(self.data.projects(self.root), ['alpha', 'beta'])
@@ -1122,13 +1129,13 @@ for message in [
         keys = [32]
         for _ in projects[1:]:
             keys.extend([curses.KEY_DOWN, 32])
-        keys.extend([10, 10, 10, 10, 10])
+        keys.extend([10, 10, 10, 10, 10, 10, 10])
         keys.extend([curses.KEY_DOWN, 10])
-        keys.extend([curses.KEY_DOWN] * (len(projects) + 7))
+        keys.extend([curses.KEY_DOWN] * (len(projects) + 10))
         keys.append(curses.KEY_HOME)
         keys.append(10)
         screen, result, _ = self.screen_session(keys, (12, 42), 8, projects=projects)
-        self.assertEqual(result, ('launch', projects, settings(), settings()))
+        self.assertEqual(result, ('launch', projects, settings(), settings(), settings('claude')))
         self.assertTrue(any('Space Select  +/- Count  A Add  D Remove' in frame for frame in screen.frames))
         self.assertTrue(any('↑↓ Move  Enter OK  Esc Back  Q Quit' in frame for frame in screen.frames))
         review_start = next(i for i, frame in enumerate(screen.frames) if 'Start team' in frame)
@@ -1141,9 +1148,9 @@ for message in [
         prefix = 'synthetic-project-with-a-long-shared-prefix-'
         projects = [prefix + 'first', prefix + 'second']
         keys = [curses.KEY_DOWN, curses.KEY_RIGHT, curses.KEY_RIGHT,
-                curses.KEY_RIGHT, 32, 10, 10, 10, 10, 10, 10]
+                curses.KEY_RIGHT, 32, 10, 10, 10, 10, 10, 10, 10, 10]
         screen, result, _ = self.screen_session(keys, (12, 42), 8, projects=projects)
-        self.assertEqual(result, ('launch', [projects[1]], settings(), settings()))
+        self.assertEqual(result, ('launch', [projects[1]], settings(), settings(), settings('claude')))
         self.assertTrue(any('second' in frame for frame in screen.frames))
 
 

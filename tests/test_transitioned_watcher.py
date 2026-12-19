@@ -44,6 +44,22 @@ class WatcherTransitionTests(unittest.TestCase):
                 self.assertIn(flag, arguments)
                 self.assertIn(effort, arguments)
 
+    def test_reporting_uses_native_defaults_when_no_model_or_effort_is_selected(self):
+        for harness in ("codex", "copilot"):
+            with self.subTest(harness=harness):
+                arguments = watcher.provider_command(harness, None, None)
+                self.assertEqual(arguments[0], harness)
+                self.assertNotIn("--model", arguments)
+                self.assertNotIn("--effort", arguments)
+                self.assertFalse(any("model_reasoning_effort=" in argument for argument in arguments))
+
+    def test_transition_probe_still_requires_a_model_and_effort(self):
+        for model, effort in ((None, "high"), ("example-model", None)):
+            with self.subTest(model=model, effort=effort), patch.object(watcher, "run_command") as run:
+                with self.assertRaisesRegex(watcher.WatcherError, watcher.UNSUPPORTED):
+                    watcher.probe("codex", model, effort)
+                run.assert_not_called()
+
     def test_provider_raw_error_is_replaced_with_fixed_refusal(self):
         with patch.object(watcher, "run_command", side_effect=OSError("secret provider error")):
             with self.assertRaises(watcher.WatcherError) as error:
@@ -202,14 +218,28 @@ class WatcherTransitionTests(unittest.TestCase):
         def run_tmux(arguments, **_kwargs):
             if arguments[-1] == "Enter":
                 watcher.save_checkpoint(self.root, factory, factory.format_slot(NOW), [], [])
+            return subprocess.CompletedProcess(arguments, 0, "0\n", "")
         with patch.object(watcher, "detector_module", return_value=factory), \
                 patch.object(watcher, "tmux_client", return_value=["tmux", "-S", "fixture"]), \
                 patch.object(watcher.subprocess, "run", side_effect=run_tmux) as invoked:
             watcher.checkpoint_request(self.root, "%7", "fixture")
             watcher.checkpoint_request(self.root, "%7", "fixture")
-        self.assertEqual(invoked.call_count, 2)
-        self.assertEqual(invoked.call_args_list[0].args[0][:7],
-                         ["tmux", "-S", "fixture", "send-keys", "-t", "%7", "-l"])
+        commands = [call.args[0] for call in invoked.call_args_list if "send-keys" in call.args[0]]
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(commands[0][:7], ["tmux", "-S", "fixture", "send-keys", "-t", "%7", "-l"])
+        self.assertEqual(commands[1][-1], "Enter")
+
+    def test_checkpoint_skips_the_reporting_watcher_pane(self):
+        def run_tmux(arguments, **_kwargs):
+            self.assertEqual(arguments[:7], ["tmux", "-S", "fixture", "display-message", "-p", "-t", "%7"])
+            self.assertIn("@mailbox_reporting_watcher_pid", arguments[-1])
+            return subprocess.CompletedProcess(arguments, 0, "1\n", "")
+
+        with patch.object(watcher, "detector_module", return_value=factory), \
+                patch.object(watcher, "tmux_client", return_value=["tmux", "-S", "fixture"]), \
+                patch.object(watcher.subprocess, "run", side_effect=run_tmux) as invoked:
+            watcher.checkpoint_request(self.root, "%7", "fixture")
+        invoked.assert_called_once()
 
     def test_detector_health_restarts_only_when_stale_or_stopped_and_preserves_unknown(self):
         for running, age, status, starts in (

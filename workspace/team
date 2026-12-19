@@ -29,7 +29,7 @@ TITLES = {"active": "Active team", "harness": "Choose a harness", "projects": "S
           "project_id": "Project ID", "stop": "Confirm stop",
           "remove_list": "Choose a project to remove", "remove_confirm": "Remove from registry",
           "mailboxes": "Choose a mailbox", "mailbox_name": "Create mailbox"}
-ROLES = {"orchestrator": "Orchestrator", "worker": "Workers"}
+ROLES = {"orchestrator": "Orchestrator", "worker": "Workers", "watcher": "Watcher"}
 
 
 def display_path(path):
@@ -61,7 +61,7 @@ class Wizard:
         if active:
             self.read_roster()
         self.stage = "active" if active else "projects"
-        self.roles = {role: RoleSettings() for role in ROLES}
+        self.roles = {role: RoleSettings("claude" if role == "watcher" else "copilot") for role in ROLES}
         self.role = "orchestrator"
         self.cursor = 0
         self.model_input = ""
@@ -193,8 +193,9 @@ class Wizard:
             self.go("model", settings.model)
 
     def finish_role(self):
-        if self.role == "orchestrator":
-            self.enter_harness("worker")
+        next_role = {"orchestrator": "worker", "worker": "watcher"}.get(self.role)
+        if next_role:
+            self.enter_harness(next_role)
         else:
             self.go("review")
 
@@ -222,7 +223,7 @@ class Wizard:
             if self.role == "orchestrator":
                 self.go("projects", next(iter(self.worker_counts), None))
             else:
-                self.role = "orchestrator"
+                self.role = "worker" if self.role == "watcher" else "orchestrator"
                 self.last_setting()
         elif self.stage == "model":
             self.enter_harness(self.role)
@@ -641,7 +642,11 @@ def draw(screen, wizard, theme, colors):
     if wide:
         summary(c, wizard, y - 1, w - pad - sidebar, bottom - y + 2, sidebar)
     if wizard.stage == "harness":
-        instruction = "Applies to all selected workers." if wizard.role == "worker" else "Coordinates the selected projects."
+        instruction = {
+            "orchestrator": "Coordinates the selected projects.",
+            "worker": "Applies to all selected workers.",
+            "watcher": "Monitors factory activity.",
+        }[wizard.role]
     elif wizard.stage == "projects":
         instruction = "Space Select · +/- Workers · A Add · D Remove"
         if inner < len(instruction):
@@ -810,8 +815,7 @@ def run_ui(screen, root):
             wizard.go("active" if wizard.active else "projects")
             wizard.message = load_registry() or message
         elif action == "launch":
-            return (action, list(wizard.worker_counts.elements()), wizard.roles["orchestrator"].config(),
-                    wizard.roles["worker"].config())
+            return (action, list(wizard.worker_counts.elements()), *(wizard.roles[role].config() for role in ROLES))
         elif action == "quit":
             return None
 
@@ -869,8 +873,7 @@ def main():
             if result[0] == "reconnect":
                 data.reconnect(root, result[1])
             else:
-                _, selection, orchestrator, worker = result
-                data.launch(root, selection, orchestrator, worker)
+                data.launch(root, *result[1:])
     except (curses.error, OSError, ValueError):
         print("Could not open team. Check the terminal and project registry.", file=sys.stderr)
         return 1

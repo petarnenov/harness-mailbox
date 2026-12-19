@@ -201,24 +201,26 @@ def create_team(root, launcher, name, projects, slots, orchestrator, workers):
     return socket or None
 
 
-def ensure_watcher(root, launcher, name, socket):
+def ensure_watcher(root, launcher, name, socket, settings):
     """Open the one factory watcher window; a failure never affects the team."""
     try:
         if watcher_running(root):
             return
-        if not shutil.which("claude"):
-            print("Claude Code is not on PATH, so the factory watcher was not started.", file=sys.stderr)
+        if not shutil.which(settings.harness):
+            label = {"claude": "Claude Code", "codex": "Codex CLI", "copilot": "Copilot CLI"}[settings.harness]
+            print(f"{label} is not on PATH, so the factory watcher was not started.", file=sys.stderr)
             return
         environment = ["-e", "PATH=" + os.environ["PATH"]]
         for variable in PROFILE_DIRECTORIES:
             environment.extend(["-e", variable + "=" + os.environ.get(variable, "")])
         tmux("new-window", "-d", "-n", "watcher", "-c", str(root), "-t", "=" + name + ":", *environment,
-             str(launcher.with_name("team")), "--launch-pane", "watcher", "--harness", "claude", socket=socket)
+             str(launcher.with_name("team")), "--launch-pane", "watcher", *settings.participant_args(), socket=socket)
     except (OSError, KeyError, subprocess.SubprocessError):
         print("Could not start the factory watcher window.", file=sys.stderr)
 
 
-def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_target=False):
+def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_target=False,
+               watcher=RoleSettings("claude", None, None)):
     launcher = root / "copilot-mailbox" / "start"
     if not launcher.is_file() or not os.access(launcher, os.X_OK):
         raise StartupError("The copilot-mailbox/start launcher is missing or cannot be executed.")
@@ -273,7 +275,7 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
             raise StartupError("A team member is missing. The other tmux panes are still open.")
         coordinator = next(pane for pane, role in roles.items() if role == "orchestrator")
         if not os.path.lexists(transition_record):
-            ensure_watcher(root, launcher, name, socket)
+            ensure_watcher(root, launcher, name, socket, watcher)
         observed = tmux("display-message", "-p", "-t", coordinator, control["IDENTITY"] + " #{socket_path}",
                         socket=socket).stdout.rstrip("\n")
         identity, _, observed_socket = observed.partition(" ")
@@ -297,8 +299,9 @@ def main():
     parser.add_argument("projects", nargs="+", metavar="PROJECT",
                         help="repeat a project ID for each additional worker")
     parser.add_argument("--model", help="default model for both roles")
-    for role in ("orchestrator", "worker"):
-        parser.add_argument(f"--{role}-harness", choices=("copilot", "claude", "codex"), default="copilot")
+    for role in ("orchestrator", "worker", "watcher"):
+        parser.add_argument(f"--{role}-harness", choices=("copilot", "claude", "codex"),
+                            default="claude" if role == "watcher" else "copilot")
         parser.add_argument(f"--{role}-model")
         parser.add_argument(f"--{role}-effort")
     parser.add_argument("--new-team", action="store_true", help=argparse.SUPPRESS)
@@ -327,7 +330,8 @@ def main():
             raise StartupError("Install tmux to run the team in a shared terminal.")
         root = Path(__file__).resolve().parent.parent
         target = setup_team(root, args.projects, settings_for(args, "orchestrator"),
-                            settings_for(args, "worker"), args.new_team, attach_target=True)
+                            settings_for(args, "worker"), args.new_team, attach_target=True,
+                            watcher=RoleSettings(args.watcher_harness, args.watcher_model, args.watcher_effort))
         control["attach"](*target)
     except StartupError as error:
         parser.exit(1, str(error) + "\n")

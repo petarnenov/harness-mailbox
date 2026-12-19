@@ -25,7 +25,7 @@ WATCHER_ARGV = ['--allowedTools', ALLOWED_TOOLS, '--', '/loop 15m /mailbox-watch
 NOT_ON_PATH = 'Claude Code is not on PATH, so the factory watcher was not started.\n'
 WINDOW_FAILED = 'Could not start the factory watcher window.\n'
 ALREADY_RUNNING = 'A factory watcher is already running in this mailbox.\n'
-REQUIRES_CLAUDE = 'The factory watcher takes no objective or projects and requires --harness claude.\n'
+WATCHER_ARGUMENTS = 'The factory watcher takes no objective or projects.\n'
 
 
 class WatcherWindowTests(base.TeamFixture):
@@ -48,6 +48,26 @@ class WatcherWindowTests(base.TeamFixture):
         window, = self.watcher_windows()
         self.assertEqual(window[window.index('-c') + 1], str(self.root))
         self.assertEqual(window[window.index('-n') + 1], 'watcher')
+
+    def test_selected_watcher_settings_are_passed_to_its_own_pane(self):
+        for harness in ('codex', 'copilot'):
+            with self.subTest(harness=harness):
+                code, errors, attached = self.invoke('alpha', '--watcher-harness', harness,
+                                                     '--watcher-model', 'watch-model',
+                                                     '--watcher-effort', 'high')
+                self.assertEqual((code, errors), (0, ''))
+                expected = self.expected_watcher_window()[:-1]
+                self.assertEqual(self.watcher_windows(), [
+                    (*expected, harness, '--model', 'watch-model', '--reasoning-effort', 'high')])
+                attached.assert_called_once()
+                self.lose_watcher()
+
+    def test_unavailable_selected_watcher_harness_does_not_prevent_team_start(self):
+        code, errors, attached = self.invoke('alpha', '--watcher-harness', 'codex', missing='codex')
+        self.assertEqual(code, 0)
+        self.assertIn('Codex', errors)
+        self.assertEqual(self.watcher_windows(), [])
+        attached.assert_called_once()
 
     def test_reconnect_opens_one_watcher_window_when_none_runs(self):
         self.new_team()
@@ -251,7 +271,7 @@ class WatcherLauncherTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_watcher_runs_claude_in_the_mailbox_root_with_exactly_the_watcher_argv(self):
-        report = self.report('--harness', 'claude')
+        report = self.report()
         self.assertEqual(report['options'], WATCHER_ARGV)
         self.assertEqual(report['cwd'], str(self.root))
         self.assertEqual(report['env']['HARNESS_MAILBOX_ROUTE'], 'watcher')
@@ -284,15 +304,38 @@ class WatcherLauncherTests(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             self.assertTrue(self.report('--harness', 'claude')['lock_held'])
 
-    def test_watcher_requires_the_claude_harness_and_takes_no_objective_or_projects(self):
-        cases = {'default harness': (), 'copilot': ('--harness', 'copilot'), 'codex': ('--harness', 'codex'),
-                 'objective': ('--harness', 'claude', '--objective', 'ship'),
-                 'projects': ('--harness', 'claude', '--project', 'alpha')}
-        for name, args in cases.items():
-            with self.subTest(name):
+    def test_watcher_takes_no_objective_or_projects(self):
+        for args in (('--objective', 'ship'), ('--project', 'alpha')):
+            with self.subTest(args=args):
                 result = self.launch(*args)
-                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, '', REQUIRES_CLAUDE))
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, '', WATCHER_ARGUMENTS))
                 self.assertFalse((self.root / '.mailbox-watcher.lock').exists())
+
+    def test_reporting_watcher_runs_in_the_pane_with_its_own_settings_and_lock(self):
+        reporter = self.launcher.with_name('transitioned_watcher.py')
+        reporter.write_text(reporter.read_text(encoding="utf-8") + textwrap.dedent("""
+            import fcntl
+            import json
+
+            def standby(root, settings):
+                with (root / '.mailbox-watcher.lock').open() as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        held = False
+                    except BlockingIOError:
+                        held = True
+                print(json.dumps({'root': str(root), 'held': held, 'settings': settings}))
+        """), encoding='utf-8')
+        for harness in ('codex', 'copilot'):
+            with self.subTest(harness=harness):
+                report = self.report('--harness', harness, '--model', 'report-model',
+                                     '--reasoning-effort', 'high', TMUX_PANE='%9')
+                self.assertEqual(report, {
+                    'root': str(self.root), 'held': True,
+                    'settings': {'harness': harness, 'model': 'report-model', 'effort': 'high'},
+                })
+                logged = self.tmux_log.read_text(encoding='utf-8').splitlines()
+                self.assertTrue(any('@mailbox_reporting_watcher_pid' in line for line in logged))
 
     def test_missing_claude_executable_reports_a_fixed_message(self):
         (self.bin / 'claude').unlink()

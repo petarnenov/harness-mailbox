@@ -18,7 +18,7 @@ In the skills, "thread" means one host session or conversation, whatever the hos
 
 After `make setup`, open a new terminal and run `team` from any directory. On Windows, run setup in the WSL 2 checkout and open the installed command in PowerShell, Command Prompt or that WSL distribution.
 
-Select one or more projects, then set the worker count for each project. Choose a harness, model and reasoning effort for the orchestrator, then choose them separately for the workers. The worker configuration applies to every worker in this team. The menu reads the installed harness's model catalog. Press `R` on the model screen to refresh it or enter a model ID directly.
+Select one or more projects, then set the worker count for each project. Choose a harness, model and reasoning effort for the orchestrator, then choose them separately for the workers and watcher. The worker configuration applies to every worker in this team. The menu reads the installed harness's model catalog. Press `R` on the model screen to refresh it or enter a model ID directly.
 
 For a scripted launch, run the launcher below from the installed mailbox root. This example starts one Claude Code orchestrator and two Codex workers in the same registered project. Replace both occurrences of `app` with your project ID.
 
@@ -28,7 +28,7 @@ For a scripted launch, run the launcher below from the installed mailbox root. T
 
 Use `--orchestrator-model` and `--worker-model` to pass different model IDs, and `--orchestrator-effort` and `--worker-effort` for their reasoning levels. Omit model and effort flags to use the launcher defaults. New participants inherit the launching shell's provider configuration directories.
 
-The team also opens one `watcher` window that runs Claude Code with `/loop 15m /mailbox-watcher`. It is not a participant, is started once per mailbox and stops with the team. Enter the objective in the orchestrator window. For example, ask each selected worker to report its current branch and HEAD commit, then ask the orchestrator to verify the replies. Use the default tmux binding `Ctrl-b` then `w` to visit each participant for any first-run trust prompts. Detach with `Ctrl-b` then `d`. Open `team` again to reconnect, stop a worker or stop the whole team.
+The team also opens one `watcher` window per mailbox and stops it with the team. Set its configuration with `--watcher-harness`, `--watcher-model` and `--watcher-effort`. Claude Code is the default and runs `/loop 15m /mailbox-watcher`. Codex and Copilot produce periodic factory reports in the watcher window. Enter the objective in the orchestrator window. For example, ask each selected worker to report its current branch and HEAD commit, then ask the orchestrator to verify the replies. Use the default tmux binding `Ctrl-b` then `w` to visit each participant for any first-run trust prompts. Detach with `Ctrl-b` then `d`. Open `team` again to reconnect, stop a worker or stop the whole team.
 
 Across hosts, a published mailbox file carries the message. A running Copilot mailbox listener can notify its own session. For a recipient without an available notification tool, relay the file path and ask it to check its inbox. A correlated reply confirms receipt. See [Session messaging](#session-messaging) for the host-specific tools.
 

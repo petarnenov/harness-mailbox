@@ -880,14 +880,17 @@ def write_theme(theme):
     return True
 
 
-def launch(root, selected, orchestrator, worker):
+def launch(root, selected, orchestrator, worker, watcher=None):
     """Launch a new team using explicit, independent role configurations."""
     known = set(projects(root))
     if not selected or any(project not in known for project in selected):
         raise ValueError("Select at least one registered project.")
     launcher = Path(root).resolve() / "copilot-mailbox" / "team"
     args = [str(launcher), "--new-team", *selected]
-    for role, config in (("orchestrator", orchestrator), ("worker", worker)):
+    configurations = [("orchestrator", orchestrator), ("worker", worker)]
+    if watcher is not None:
+        configurations.append(("watcher", watcher))
+    for role, config in configurations:
         if not isinstance(config, dict) or config.get("harness") not in ("copilot", "claude", "codex"):
             raise ValueError("Choose a valid harness for each role.")
         args.extend([f"--{role}-harness", config["harness"]])
