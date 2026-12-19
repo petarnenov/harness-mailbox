@@ -301,8 +301,6 @@ class Wizard:
         elif choice == CREATE_MAILBOX:
             self.mailbox_input = ""
             self.go("mailbox_name")
-        elif choice == self.root:
-            return self.root
         else:
             return self.select_mailbox(choice)
 
@@ -747,7 +745,7 @@ def change_theme(wizard, theme):
 
 
 def choose_mailbox(screen, default):
-    wizard = Wizard([], root=default)
+    wizard = Wizard([], root=data.default_mailbox(default))
     wizard.show_mailboxes()
     configure_screen(screen)
     theme = data.read_theme()

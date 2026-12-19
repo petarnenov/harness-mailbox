@@ -65,17 +65,46 @@ def prepared_mailbox(selection):
     return root
 
 
+def _checkout_for_template(root):
+    if (root.name == "workspace" and root == TOOLS.parent
+            and (root.parent / "compose.yaml").is_file()
+            and (root.parent / "scripts" / "prepare-team.sh").is_file()):
+        return root.parent
+
+
+def default_mailbox(root):
+    """Resolve the checkout registry when the launcher points at its source template."""
+    checkout = _checkout_for_template(root)
+    if checkout and not (root / "projects.json").is_file() and (checkout / "projects.json").is_file():
+        return checkout
+    return root
+
+
+def _mailbox_workflow(default):
+    default = Path(default)
+    workflow = default / "dashboard" / "scripts" / "workflow.sh"
+    if workflow.is_file():
+        return workflow
+    return (_checkout_for_template(default) or default) / "scripts" / "workflow.sh"
+
+
+def _current_launchers(root, default):
+    workflow = _mailbox_workflow(default)
+    if not workflow.is_file():
+        return True
+    checkout = workflow.resolve().parents[1]
+    if root != checkout and (root / "dashboard").resolve() != checkout:
+        return True
+    for program in ("copilot-mailbox/team", "copilot-mailbox/start"):
+        source = checkout / "workspace" / program
+        if source.is_file() and source.read_bytes() != (root / program).read_bytes():
+            return False
+    return True
+
+
 def _provision_mailbox(root, default):
     try:
-        default = Path(default)
-        workflow = default / "dashboard" / "scripts" / "workflow.sh"
-        if not workflow.is_file():
-            workflow = default / "scripts" / "workflow.sh"
-        # A launcher linked directly to the checkout runs from its workspace template.
-        if (not workflow.is_file() and default.name == "workspace" and default == TOOLS.parent
-                and (default.parent / "compose.yaml").is_file()
-                and (default.parent / "scripts" / "prepare-team.sh").is_file()):
-            workflow = default.parent / "scripts" / "workflow.sh"
+        workflow = _mailbox_workflow(default)
         subprocess.run(["sh", str(workflow), "setup-mailbox"], check=True,
                        env={**os.environ, "MAILBOX_ROOT": str(root)}, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -101,7 +130,9 @@ def open_mailbox(selection, default):
                    ".github/skills/mailbox-team-stop/SKILL.md")
         if all((root / path).is_file() for path in runtime):
             try:
-                return prepared_mailbox(root)
+                prepared_mailbox(root)
+                if _current_launchers(root, default):
+                    return root
             except (OSError, RuntimeError, ValueError):
                 pass
         projects(root)

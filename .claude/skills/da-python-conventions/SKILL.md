@@ -5,7 +5,7 @@ user-invocable: false
 globs: []
 ---
 
-RULEBOOK: da-python@2026-12-04.1
+RULEBOOK: da-python@2026-12-19.1
 
 # Python production rules
 
@@ -78,6 +78,7 @@ Apply these rules to production code in this repository: root modules `server.py
 - **§K11.2 (P2)** A widened condition or newly reachable branch must be identified and reviewed as new behavior.
 - **§K11.3 (P2)** Accept the documented record formats (list, wrapped list, keyed object) consistently; a format change must keep older snapshots readable or be stated as breaking.
 - **§K11.4 (P1)** Do not claim runtime or integration behavior from unit tests, syntax checks or health checks alone.
+- **§K11.5** (P2) When a UI begins passing new arguments to a separately deployed CLI, verify the handoff against the previous CLI argument contract and confirm the supported update path accepts the new arguments (K18).
 
 ## §K12. Documentation
 - **§K12.1 (P2)** Update `README.md` for any new command, setting, record field or user-visible behavior in the same change.

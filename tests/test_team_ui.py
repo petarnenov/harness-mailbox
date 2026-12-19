@@ -831,14 +831,51 @@ for message in [
             self.assertIn('Could not open team', error.getvalue())
             self.assertNotIn('synthetic-private-detail', error.getvalue())
 
-    def mailbox_screen(self, keys, size=(28, 110)):
+    def mailbox_screen(self, keys, size=(28, 110), default=None):
         screen = TerminalScreen(keys, size)
         with patch('curses.has_colors', return_value=False), patch('curses.curs_set'):
-            selected = self.ui['choose_mailbox'](screen, self.root)
+            selected = self.ui['choose_mailbox'](screen, default or self.root)
         return selected, screen.frames
 
     def install_default_dashboard_link(self):
         (self.root / 'dashboard').symlink_to(WORKSPACE.parent, target_is_directory=True)
+
+    def test_source_launcher_uses_the_checkout_registry_for_default(self):
+        checkout = self.root.resolve()
+        source = checkout / 'workspace'
+        tools = source / 'copilot-mailbox'
+        tools.mkdir(parents=True)
+        (tools / 'start').write_bytes((PLUGIN / 'start').read_bytes())
+        (self.root / 'compose.yaml').touch()
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        (scripts / 'prepare-team.sh').touch()
+        (scripts / 'workflow.sh').touch()
+        initial = self.registry.read_bytes()
+        with (patch.object(self.data, 'TOOLS', tools),
+              patch.object(self.data, '_provision_mailbox', return_value=checkout) as provision):
+            selected, frames = self.mailbox_screen([10], size=(28, 220), default=source)
+        self.assertEqual(selected, checkout)
+        self.assertIn(f'Default · {checkout}', frames[0])
+        provision.assert_called_once()
+        self.assertEqual(provision.call_args.args[0], checkout)
+        self.assertEqual(self.registry.read_bytes(), initial)
+
+    def test_selecting_a_mailbox_refreshes_its_outdated_watcher_launcher(self):
+        self.install_default_dashboard_link()
+        managed = self.data.create_mailbox('research', self.root)
+        launcher = managed / 'copilot-mailbox' / 'team'
+        launcher.write_text('#!/bin/sh\nexit 2\n')
+        initial = (managed / 'projects.json').read_bytes()
+        selected, _ = self.mailbox_screen([curses.KEY_DOWN, 10])
+        self.assertEqual(selected, managed)
+        launch_args = ['--new-team', 'alpha', '--watcher-harness', 'codex',
+                       '--watcher-model', 'codex-large', '--watcher-effort', 'high']
+        result = subprocess.run([str(launcher), *launch_args], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, 'Run this command in an interactive terminal.\n')
+        self.assertEqual((managed / 'projects.json').read_bytes(), initial)
 
     def test_create_mailbox_from_source_workspace_provisions_its_runtime(self):
         created = self.data.create_mailbox('research', WORKSPACE)
@@ -857,7 +894,9 @@ for message in [
         self.assertIn('research', frames[0])
         self.assertIn('Browse', frames[0])
         self.assertIn('Create mailbox', frames[0])
-        selected, _ = self.mailbox_screen([curses.KEY_DOWN, 10])
+        with patch.object(self.data, '_provision_mailbox') as provision:
+            selected, _ = self.mailbox_screen([curses.KEY_DOWN, 10])
+        provision.assert_not_called()
         self.assertEqual(selected, managed)
 
     def test_plain_team_picker_creates_and_opens_the_named_mailbox(self):
