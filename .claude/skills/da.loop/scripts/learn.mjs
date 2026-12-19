@@ -423,42 +423,114 @@ function cmdApply(root, args) {
     return 0;
 }
 
+function validDetail(value) {
+    return /[\p{L}\d]/u.test(value) && !/^(?:none|n\/a|unknown|unavailable|pending|todo|tbd|placeholder|not run|skipped|fail(?:ed)?|pass(?:ed)?|<.*>)\.?$/i.test(value.trim())
+        && !/\b(?:observed|check)=/.test(value);
+}
+
+function lessonUses(evidence) {
+    const uses = new Map();
+    const claims = evidence.filter(line => /^\s*lesson-use\b/.test(line));
+    for (const claim of claims) {
+        const match = claim.match(/^lesson-use: (K\d{2}) applicable=yes applied=yes outcome=pass evidence=(E[1-9]\d*)$/);
+        if (!match) continue;
+        const [, id, ref] = match;
+        // Count conflicting declarations too, including a malformed second claim.
+        const sameRule = new RegExp(`\\b${id}\\b`);
+        const sameRef = new RegExp(`\\b${ref}\\b`);
+        if (claims.filter(line => sameRule.test(line)).length !== 1
+            || claims.filter(line => sameRef.test(line)).length !== 1) continue;
+        const resultKey = new RegExp(`^\\s*${ref}\\b`);
+        const results = evidence.filter(line => resultKey.test(line));
+        if (results.length !== 1) continue;
+        const result = results[0].match(/^E[1-9]\d*: PASS check=([\w./:-]+) observed=(\S.*)$/);
+        if (!result || !validDetail(result[1]) || !validDetail(result[2])) continue;
+        uses.set(id, results[0]);
+    }
+    return uses;
+}
+
+function lessonEvidence(lines) {
+    const evidence = [];
+    const markers = [];
+    let sections = 0;
+    let section = null;
+    let retroSections = 0;
+    let markerSection = null;
+    let fence = null;
+    for (const line of lines) {
+        const delimiter = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+        if (fence) {
+            if (delimiter && delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length
+                && !delimiter[2].trim()) fence = null;
+            continue;
+        }
+        if (delimiter) {
+            fence = delimiter[1];
+            continue;
+        }
+        if (/^#{1,2}\s/.test(line)) {
+            section = line.trimEnd();
+            if (section === '## Evidence') sections++;
+            if (section === '## Retro') retroSections++;
+        } else if (section === '## Evidence') {
+            evidence.push(line);
+        }
+        if (/^\s*recurred\s*:/.test(line)) {
+            markerSection = section;
+            markers.push(line.match(/^recurred: (none|K\d{2}(?:,\s*K\d{2})*)\s*$/)?.[1] ?? null);
+        }
+    }
+    // Sectionless historical logs predate the structured retrospective.
+    const markerInRetro = section === null || (retroSections === 1 && markerSection === '## Retro');
+    return {
+        markers: markers.length,
+        recurred: markers.length === 1 && markerInRetro ? markers[0] : null,
+        uses: sections === 1 ? lessonUses(evidence) : new Map(),
+    };
+}
+
+const completedStatuses = new Set(['done', 'blocked', 'failed', 'escalated', 'stopped']);
+
 function runLogs(root) {
     const logs = [];
     for (const dir of RUN_DIRS) {
         const abs = path.join(root, dir);
-        if (!fs.existsSync(abs)) {
-            continue;
-        }
-        for (const name of fs.readdirSync(abs)) {
-            if (!name.endsWith('.md')) {
-                continue;
-            }
-            const file = path.join(abs, name);
-            const head = read(file).split('\n')[0];
-            const status = (head.match(/\bstatus: ([a-z-]+)/) || [])[1] ?? null;
-            const start = (head.match(/start: (\d{4}-\d{2}-\d{2})/) || [])[1] ?? null;
-            const valid = /^# /.test(head) && ['running', 'waiting-user', 'escalated', 'stopped', 'done'].includes(status)
-                && start !== null && !Number.isNaN(Date.parse(start))
-                && new Date(start).toISOString().slice(0, 10) === start;
-            const recurred = (head.match(/recurred: ([^\n]*)/) || [])[1] ?? null;
-            const full = read(file);
-            // the last `recurred:` line wins; a log with several is flagged by `check`
-            const markers = [...full.matchAll(/^recurred: (.*)$/gm)].map((match) => match[1].trim());
-            const loop = (head.match(/loop: da\.loop@(\d{4}-\d{2}-\d{2})/) || [])[1] ?? null;
+        if (!fs.existsSync(abs)) continue;
+        for (const name of fs.readdirSync(abs).sort()) {
+            if (!name.endsWith('.md')) continue;
+            const [head, ...lines] = read(path.join(abs, name)).split(/\r?\n/);
+            const status = head.match(/\bstatus: (\S+)/)?.[1] ?? null;
+            const timestamp = head.match(/\bstart: (\S+)/)?.[1] ?? '';
+            const start = timestamp.slice(0, 10);
+            const time = Date.parse(timestamp);
+            const valid = /^# /.test(head) && head.match(/\bstatus:/g)?.length === 1
+                && head.match(/\bstart:/g)?.length === 1
+                && (completedStatuses.has(status) || status === 'running' || status === 'waiting-user')
+                && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)?$/.test(timestamp)
+                && Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === start;
+            const loop = head.match(/loop: da\.loop@(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
             logs.push({
-                name,
-                dir,
-                start,
-                status,
-                valid,
-                loop,
-                markers: markers.length,
-                recurred: markers.length ? markers[markers.length - 1] : recurred,
+                name, dir, start, status, valid, loop,
+                execution: timestamp.includes('T') && Number.isFinite(time) ? time : null,
+                ...lessonEvidence(lines),
             });
         }
     }
     return logs;
+}
+
+// The original UTC start survives resumes, renames and copies across both log directories.
+function qualifyingRuns(logs, id, appliedDate) {
+    const executions = new Map();
+    for (const log of logs) {
+        if (log.execution === null || log.start <= appliedDate) continue;
+        const proof = log.valid && log.status === 'done' && log.recurred !== null
+            ? log.uses.get(id) ?? null : null;
+        if (!executions.has(log.execution)) executions.set(log.execution, proof);
+        else if (executions.get(log.execution) !== proof) executions.set(log.execution, null);
+    }
+    return [...executions.values()].filter(Boolean).length;
 }
 
 // Retire only the exact generated line in its declared section. Never remove a base rule,
@@ -506,10 +578,8 @@ function cmdValidate(root, args) {
         // Legacy statuses only carry a date. Exclude the whole application day rather than infer
         // chronology. Missing/duplicate/malformed markers and unfinished runs are not evidence.
         const appliedDate = row.status.raw.match(/applied-at=(\d{4}-\d{2}-\d{2})/)?.[1] ?? row.status.date;
-        const after = logs.filter(log => log.valid && log.start > appliedDate
-            && log.status === 'done' && log.markers === 1
-            && /^(?:none|K\d{2}(?:,\s*K\d{2})*)$/.test(log.recurred));
-        const recurred = after.filter(log => log.recurred.split(/,\s*/).includes(row.id));
+        const recurred = logs.filter(log => log.valid && log.start > appliedDate
+            && completedStatuses.has(log.status) && log.recurred?.split(/,\s*/).includes(row.id));
         if (recurred.length) {
             const problem = retireRule(root, row, args['dry-run']);
             if (problem) {
@@ -527,10 +597,12 @@ function cmdValidate(root, args) {
             const line = withCell({ line: withStatus(row, `reverted@${today()} (applied-at=${appliedDate}${reviewStamp(row)})`) }, 6, evidence);
             if (!args['dry-run']) saveRow(root, row.line, line);
             touched.push(`reverted ${row.id} — removed its exact rule; file a refined lesson`);
-        } else if (row.status.code === 'applied' && after.length >= VALIDATE_AFTER_RUNS) {
-            const line = withStatus(row, `validated@${today()} (applied-at=${appliedDate}${reviewStamp(row)}; no recurrence in ${after.length} runs)`);
+        } else if (row.status.code === 'applied') {
+            const count = qualifyingRuns(logs, row.id, appliedDate);
+            if (count < VALIDATE_AFTER_RUNS) continue;
+            const line = withStatus(row, `validated@${today()} (applied-at=${appliedDate}${reviewStamp(row)}; ${count} evidenced applications)`);
             if (!args['dry-run']) saveRow(root, row.line, line);
-            touched.push(`validated ${row.id} — no recurrence in ${after.length} runs`);
+            touched.push(`validated ${row.id} — ${count} evidenced applications`);
         }
     }
     touched.forEach(line => console.log(line));
@@ -643,7 +715,7 @@ function cmdCheck(root) {
         if (log.markers > 1) {
             warnings.push(`${log.name}: ${log.markers} "recurred:" lines; excluded from validation`);
         }
-        if (log.recurred === null && log.loop && log.loop >= '2026-11-02') {
+        if (log.markers === 0 && log.loop && log.loop >= '2026-11-02') {
             warnings.push(`${log.name}: no "recurred:" marker (excluded from validation)`);
         }
     }

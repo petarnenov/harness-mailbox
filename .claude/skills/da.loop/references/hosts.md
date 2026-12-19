@@ -15,6 +15,11 @@ The workflow in `SKILL.md` is shared across supported hosts. This file records r
 | path guard | `.claude/hooks/path-guard.py` | role boundary in the agent prompt plus diff review | role boundary in the agent prompt plus diff review |
 | run logs | `.claude/goal-runs/` | same | same |
 
+All three hosts follow the lesson evidence format in `SKILL.md` (Durable state) and run the same
+`sh .claude/skills/da.loop/scripts/da-node.sh learn.mjs validate` after preflight. The main conversation
+records applicability, actual use, observed results and recurrence. No hook supplies or infers evidence.
+Copilot uses the same step 10 and next-start audit even without a Stop event.
+
 Canonical agents are maintained in `.claude/agents/`. After changing an agent, run the repository renderer from the root and review generated adapters. Do not edit rendered adapters by hand. Preserve existing host configuration when merging hook or agent registrations.
 
 The project package contains Jira helpers, but the availability and authentication of issue-tracker tools are host-specific. Read helper instructions before any external write; comments and estimates require their documented confirmation gates. If a required read-only integration is unavailable, record that limitation and continue with repository evidence where possible.

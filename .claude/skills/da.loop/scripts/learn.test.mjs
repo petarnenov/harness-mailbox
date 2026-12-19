@@ -74,16 +74,208 @@ test('dry-run does not mutate either ledger or book', t => {
     const f = fixture(t); const key = f.approve(); const before = [f.read(ledger), f.read(testBook)];
     f.run('apply', '--reviewed', key, '--dry-run'); assert.deepEqual([f.read(ledger), f.read(testBook)], before);
 });
-for (const scenario of ['running', 'missing marker', 'same day', 'duplicate marker']) {
-    test(`validation excludes ${scenario}`, t => {
-        const f = fixture(t, { status: 'applied@2026-01-01' }); f.installed();
-        for (let i = 0; i < 3; i++) f.log(`run-${i}`, scenario === 'same day' ? '2026-01-01' : '2026-01-02', scenario === 'running' ? 'running' : 'done', scenario === 'missing marker' ? null : scenario === 'duplicate marker' ? 'none\nrecurred: none' : 'none');
-        f.run('validate'); assert.match(f.read(ledger), /applied@2026-01-01/);
+const useLine = 'lesson-use: K30 applicable=yes applied=yes outcome=pass evidence=E1';
+const observed = 'E1: PASS check=clock-boundary.test observed=expiry at the injected deadline';
+const proof = `${useLine}\n${observed}`;
+
+function application(f, i, {
+    start = `2026-01-02T10:00:0${i}Z`, status = 'done', marker = 'none', body = proof, extra = '',
+} = {}) {
+    const name = `run-${i}`;
+    f.log(name, start, status, marker);
+    const file = `.claude/goal-runs/${name}.md`;
+    f.put(file, f.read(file).replace('\n', `${extra}\n## Evidence\n${body}\n## Retro\n`));
+    return file;
+}
+
+function appliedLesson(t, status = 'applied@2026-01-01') {
+    const f = fixture(t, { status });
+    f.installed();
+    return f;
+}
+
+test('AC01 AC08 unrelated completed runs and old marker-only logs supply no positive proof', t => {
+    const f = appliedLesson(t);
+    for (let i = 0; i < 3; i++) {
+        application(f, i, { body: proof.replace('K30', 'K31') });
+        f.log(`legacy-${i}`, `2026-01-0${i + 3}`);
+    }
+    const before = f.read(ledger);
+    assert.equal(f.run('validate').status, 0);
+    assert.equal(f.read(ledger), before);
+});
+
+for (const [label, opts] of [
+    ['unapplied', { body: proof.replace('applied=yes', 'applied=no') }],
+    ['not applicable', { body: proof.replace('applicable=yes', 'applicable=no') }],
+    ['unobserved', { body: proof.replace('outcome=pass', 'outcome=unknown') }],
+    ['missing result', { body: useLine }],
+    ['missing use', { body: observed }],
+    ['unresolved reference', { body: proof.replace('evidence=E1', 'evidence=E2') }],
+    ['empty result', { body: `${useLine}\nE1: PASS ` }],
+    ['placeholder', { body: `${useLine}\nE1: PASS TBD` }],
+    ...['x', 'FAIL', 'not run', 'check=clock.test observed=', 'check=TBD observed=expiry at deadline',
+        'check=clock.test observed=not run', 'check=clock.test observed=FAIL'].map(detail =>
+        [`unsupported result ${detail}`, { body: `${useLine}\nE1: PASS ${detail}` }]),
+    ['failed result', { body: proof.replace('PASS', 'FAIL') }],
+    ['malformed use', { body: proof.replace('applied=yes', 'applied=true') }],
+    ['duplicate use', { body: `${proof}\n${useLine}` }],
+    ['conflicting use', { body: `${proof}\n${useLine.replace('applied=yes', 'applied=no')}` }],
+    ['shared reference', { body: `${proof}\n${useLine.replace('K30', 'K31')}` }],
+    ['duplicate result', { body: `${proof}\n${observed}` }],
+    ['conflicting result', { body: `${proof}\nE1: FAIL deadline missing` }],
+    ['duplicate section', { body: `${proof}\n## Evidence\n${proof}` }],
+    ['outside section', { body: `## Review\n${proof}` }],
+    ['fenced example', { body: `~~~text\n${proof}\n~~~` }],
+    ['fenced result', { body: `${useLine}\n~~~\n${observed}\n~~~` }],
+    ['date-only identity', { start: '2026-01-03' }],
+    ['invalid date', { start: '2026-02-30T00:00:00Z' }],
+    ['invalid time', { start: '2026-01-03T25:00:00Z' }],
+    ['duplicate status', { extra: ' status: failed' }],
+    ['duplicate start', { extra: ' start: 2026-01-04T10:00:00Z' }],
+    ['invalid marker', { marker: 'none, K30' }],
+    ['before application', { start: '2025-12-31T23:59:59Z' }],
+    ['same day', { start: '2026-01-01T23:59:59Z' }],
+    ['missing marker', { marker: null }],
+    ['duplicate marker', { marker: 'none\nrecurred: none' }],
+    ['running', { status: 'running' }],
+]) {
+    test(`AC03 AC04 two proofs plus ${label} cannot validate`, t => {
+        const f = appliedLesson(t);
+        application(f, 0);
+        application(f, 1);
+        application(f, 2, opts);
+        const before = f.read(ledger);
+        assert.equal(f.run('validate').status, 0);
+        assert.equal(f.read(ledger), before);
     });
 }
-test('three completed later runs validate a rule', t => {
+
+for (const status of ['blocked', 'failed', 'escalated', 'stopped']) {
+    test(`AC05 AC06 AC07 ${status} alone changes nothing but explicit recurrence wins`, t => {
+        const f = appliedLesson(t);
+        application(f, 0);
+        application(f, 1);
+        application(f, 2, { status });
+        const before = f.read(ledger);
+        assert.equal(f.run('validate').status, 0);
+        assert.equal(f.read(ledger), before);
+        application(f, 3);
+        f.log('incident', '2026-01-04', status, 'K31, K30');
+        assert.equal(f.run('validate').status, 0);
+        assert.match(f.read(ledger), /reverted@/);
+        assert.match(f.read(ledger), /recurrence: incident\.md/);
+        assert.doesNotMatch(f.read(testBook), /\(K30\)/);
+        const after = [f.read(ledger), f.read(testBook)];
+        assert.equal(f.run('validate').status, 0);
+        assert.deepEqual([f.read(ledger), f.read(testBook)], after);
+    });
+}
+
+for (const [label, body] of [
+    ['wrong section', '## Plan\nrecurred: K30\n## Retro\n'],
+    ['missing retro', '## Evidence\nrecurred: K30'],
+    ['duplicate retro', '## Retro\nrecurred: K30\n## Retro\n'],
+    ['fenced example', '## Retro\n~~~text\nrecurred: K30\n~~~'],
+    ['conflicting markers', '## Retro\nrecurred: K30\nrecurred: none'],
+]) {
+    test(`AC05 AC06 ignore ambiguous incident in ${label}`, t => {
+        const f = appliedLesson(t);
+        f.put('.claude/goal-runs/incident.md', `# incident start: 2026-01-03 status: escalated\n${body}\n`);
+        const before = [f.read(ledger), f.read(testBook)];
+        assert.equal(f.run('validate').status, 0);
+        assert.deepEqual([f.read(ledger), f.read(testBook)], before);
+    });
+}
+
+test('AC05 explicit Retro incident survives a fenced example and missing use evidence', t => {
+    const f = appliedLesson(t);
+    application(f, 0, { status: 'failed', body: '~~~\nrecurred: none\n~~~', marker: 'K30' });
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /reverted@/);
+});
+
+test('AC08 AC10 legacy validated rule stays validated until a failed run reports recurrence', t => {
+    const f = appliedLesson(t, 'validated@2026-01-04');
+    const before = f.read(ledger);
+    f.put('.codex/goal-runs/early.md', '# old start: 2026-01-03 status: failed\nrecurred: K30\n');
+    assert.equal(f.run('validate').status, 0);
+    assert.equal(f.read(ledger), before);
+    f.put('.codex/goal-runs/later.md', '# old start: 2026-01-05 status: failed\nrecurred: K30\n');
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /reverted@/);
+});
+
+test('AC02 AC09 AC12 duplicate executions across roots count once and replay is stable', t => {
+    const f = appliedLesson(t);
+    const file = application(f, 0);
+    f.put('.codex/goal-runs/copy.md', f.read(file));
+    application(f, 1);
+    const before = f.read(ledger);
+    assert.equal(f.run('validate').status, 0);
+    assert.equal(f.read(ledger), before);
+    application(f, 2);
+    const ready = f.read(ledger);
+    assert.equal(f.run('validate', '--dry-run').status, 0);
+    assert.equal(f.read(ledger), ready);
+    assert.equal(f.run('validate').status, 0);
+    const validated = f.read(ledger);
+    assert.match(validated, /validated@/);
+    assert.equal(f.run('validate').status, 0);
+    assert.equal(f.read(ledger), validated);
+});
+
+test('AC04 AC09 a conflicting duplicate cannot supply the third proof', t => {
+    const f = appliedLesson(t);
+    application(f, 0);
+    application(f, 1);
+    const file = application(f, 2);
+    f.put('.codex/goal-runs/conflict.md', f.read(file)
+        .replace('02Z', '02.000Z').replace('applied=yes', 'applied=no'));
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /applied@/);
+});
+
+test('AC11 unsuccessful recurrence preserves protected rules and blocks retirement once', t => {
+    const f = fixture(t, { status: 'applied@2026-01-01', target: 'tests §T5 (P1)' });
+    f.put(testBook, f.read(testBook) + '- **§T5.2** (P1) Inject a clock when testing expiration boundaries (K30).\n');
+    f.log('protected', '2026-01-04', 'blocked', 'K30');
+    const book = f.read(testBook);
+    assert.notEqual(f.run('validate').status, 0);
+    const blocked = f.read(ledger);
+    assert.match(blocked, /blocked@/);
+    assert.match(blocked, /recurrence: protected\.md/);
+    assert.notEqual(f.run('validate').status, 0);
+    assert.equal(f.read(ledger), blocked);
+    assert.equal(f.read(testBook), book);
+});
+
+test('AC13 host skill paths resolve to the same validator and yield identical lifecycle results', t => {
+    const root = fileURLToPath(new URL('../../../../', import.meta.url));
+    const canonical = path.join(root, '.claude/skills/da.loop/scripts/learn.mjs');
+    const results = [];
+    for (const [host, dir] of [['claude', '.claude'], ['codex', '.agents'], ['copilot', '.claude']]) {
+        const entry = path.join(root, dir, 'skills/da.loop/scripts/learn.mjs');
+        assert.equal(fs.realpathSync(entry), fs.realpathSync(canonical), host);
+        const f = appliedLesson(t);
+        const validate = () => spawnSync(process.execPath, [process.env.LEARN_SCRIPT || entry, 'validate'],
+            { cwd: f.root, encoding: 'utf8' });
+        for (let i = 0; i < 3; i++) application(f, i);
+        assert.equal(validate().status, 0, host);
+        const validated = f.read(ledger);
+        assert.match(validated, /validated@/, host);
+        f.log('incident', '2026-01-05', 'failed', 'K30');
+        assert.equal(validate().status, 0, host);
+        assert.match(f.read(ledger), /reverted@/, host);
+        results.push([validated, f.read(ledger), f.read(testBook)]);
+    }
+    assert.deepEqual(results[0], results[1]);
+    assert.deepEqual(results[0], results[2]);
+});
+
+test('three evidenced later applications validate a rule', t => {
     const f = fixture(t, { status: 'applied@2026-01-01' }); f.installed();
-    for (let i = 0; i < 3; i++) f.log(`run-${i}`, '2026-01-02');
+    for (let i = 0; i < 3; i++) application(f, i);
     assert.equal(f.run('validate').status, 0); assert.match(f.read(ledger), /validated@/);
 });
 test('first recurrence removes only the lesson rule and bumps book version', t => {
@@ -107,7 +299,7 @@ test('check rejects reverted lessons that are still operative', t => {
 
 test('validated lessons retain application date when a later recurrence completes', t => {
     const f = fixture(t, { status: 'applied@2026-01-01' }); f.installed();
-    for (let i = 0; i < 3; i++) f.log(`run-${i}`, '2026-01-02');
+    for (let i = 0; i < 3; i++) application(f, i);
     f.run('validate'); assert.match(f.read(ledger), /validated@/);
     f.log('late-completion', new Date().toISOString().slice(0, 10), 'done', 'K30');
     assert.equal(f.run('validate').status, 0); assert.match(f.read(ledger), /reverted@/);
@@ -152,7 +344,7 @@ for (const scenario of ['missing verdict', 'wrong target', 'unregistered log', '
 test('N1 validated lifecycle retains approval and audit catches its removal', t => {
     const f = fixture(t); const key = f.approve(); f.run('apply', '--reviewed', key);
     f.put(ledger, f.read(ledger).replace(/applied@\d{4}-\d{2}-\d{2}/, 'applied@2026-01-01'));
-    for (let i = 0; i < 3; i++) f.log(`run-${i}`, '2026-01-02');
+    for (let i = 0; i < 3; i++) application(f, i);
     f.run('validate'); assert.match(f.read(ledger), /validated@/); assert.match(f.read(ledger), new RegExp(`review=${key}`));
     assert.equal(f.run('check').status, 0);
     f.put('.claude/goal-runs/approval.md', '# deleted approval start: 2025-01-01 status: done\n');
@@ -409,9 +601,9 @@ function appliedOrchestrator(t) {
     f.put(ledger, f.read(ledger).replace(/applied@\d{4}-\d{2}-\d{2}/, 'applied@2026-01-01'));
     return f;
 }
-test('C9 three completed later runs validate an applied orchestrator rule', t => {
+test('C9 three evidenced later applications validate an applied orchestrator rule', t => {
     const f = appliedOrchestrator(t);
-    for (let i = 0; i < 3; i++) f.log(`run-${i}`, '2026-01-02');
+    for (let i = 0; i < 3; i++) application(f, i);
     assert.equal(f.run('validate').status, 0); assert.match(f.read(ledger), /validated@/); assert.match(f.read(orchBook), /\(K30\)/);
     assert.equal(f.run('check').status, 0);
 });

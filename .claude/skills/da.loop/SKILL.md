@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-03.1
+LOOP: da.loop@2026-12-20.1
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -183,8 +183,23 @@ checklist for workflow steps. Update task state when it changes, not every tool 
 ## Retro
 ```
 
-Every run ends `## Retro` with one machine line — `recurred: K12, K30` or `recurred: none` — that step 10's
-learning loop reads to count recurrence and to promote or revert an applied rule.
+Record lesson evidence in the shared log on **every host**, even without a Stop hook. The main conversation
+owns these entries. During planning identify applicable applied rules by their ledger IDs. At verification
+record what was actually done and what the check observed. In the single `## Evidence` section, outside
+code fences, use one line per applicable rule and a distinct result for each successful use. For example:
+
+```text
+lesson-use: K11 applicable=yes applied=yes outcome=pass evidence=E1
+E1: PASS check=test_extreme_timestamp observed=the reader returned an unreadable value without raising.
+```
+
+Use a unique `E` plus a positive integer in that section. Give the check identifier (letters, digits, underscores,
+dots, slashes, colons or hyphens) and the observed result. Neither field may be a placeholder.
+Only record a pass after verifying it. Omit the positive entry for unrelated, unapplied or unobserved rules,
+and describe any gaps in prose. Never infer use from a successful run, a review approval or silence.
+Preserve the original UTC `start:` (ISO date and time with seconds and Z) across resumes and copies.
+Every structured run ends its single `## Retro` section with exactly one machine line — `recurred: K12, K30` or `recurred: none`.
+Record observed recurrences even when work fails or is blocked. Failure alone does not establish recurrence.
 
 Create headings once; append under them. Task lines use
 `- [ ] T1 · outcome · AC/C ids · depends-on · allowed files · todo|in-progress|blocked`
@@ -506,9 +521,14 @@ The loop learns from every run by itself. After the report, in the same run:
    `LESSONS=OK|FAIL` in Evidence. A failing check, a missing run row or a rule contradicting a book is unfinished
    step 10, not a blocker for the code delivery — report it.
 6. Commit the lesson rows, the book edits and the version bumps with the delivery (same branch, same PR); the run logs under `.claude/goal-runs/` stay local.
-7. `learn.mjs validate` runs at the next start: three completed (`status: done`) runs with exactly one valid
-   `recurred:` marker and a start date **strictly after** the application date allow validation. Date-only legacy
-   records cannot establish same-day ordering, so same-day runs are excluded. Missing markers are not success.
+7. `learn.mjs validate` runs at the next start. Only runs starting on a UTC date **strictly after** the
+   application date with one valid recurrence marker qualify. Check explicit recurrence first for both
+   applied and validated rules, including in blocked, failed, escalated and stopped executions. A recurrence
+   overrides all positive evidence. Otherwise promote an applied rule after three distinct successful
+   (`status: done`) executions with matching per-rule use and observed PASS evidence as specified above.
+   Count each UTC start instant once across both log directories. Conflicting copies, ambiguous or missing
+   evidence and date-only starts cannot contribute positive proof. Sectionless historical markers still
+   report recurrence. Preserve earlier validations and never backfill evidence.
    The first eligible recurrence removes the exact lesson-generated line, bumps the book version and marks
    it `reverted`; a modified, ambiguous, multiline or coverage rule requires explicit maintenance and fails
    validation with a persisted `blocked@<date>` status, reason and recurrence source in evidence. `check`

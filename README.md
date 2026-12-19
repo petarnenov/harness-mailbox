@@ -200,6 +200,10 @@ Changes to this repository go through the `da.loop` delivery skill: `/da.loop <g
 
 Canonical skills live in `.claude/skills/da*` and agents in `.claude/agents/da-*.md`; `.agents/skills/da*` holds one relative symlink per skill for Codex. This is a deliberate exception to the workspace convention that `.agents/skills/` is the single source: the package's sync and renderer scripts require the `.claude/` layout. After editing a canonical agent, run `node .claude/skills/da.loop/scripts/render-agents.mjs` to update the Codex and Copilot adapters. The rulebooks are `.claude/skills/da-python-conventions/SKILL.md` and `.claude/skills/da-python-test-conventions/SKILL.md`; commands are in `.claude/skills/da.loop/references/stack.md`. The Codex G1 hook in `.codex/hooks.json` needs project trust through `/hooks`; review `.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs` first. Run history under `.claude/goal-runs/` stays local.
 
+All three hosts use the [da.loop evidence format](.claude/skills/da.loop/SKILL.md#durable-state).
+Each qualifying application links a `lesson-use:` entry to a check and its observed result in `## Evidence`.
+Record explicit recurrences in `## Retro` even if the run fails or is blocked.
+
 ## Snapshot contract
 
 The backend reads only these JSON paths, with a 4 MB per-file bound. Paths outside the data root and symlink files are rejected. Malformed records produce data-quality warnings; valid sources continue to display. A read warning is `<path relative to the data root>: <reason>` with one of the fixed reasons `invalid JSON`, `unreadable file`, `symlink/outside data root`, `exceeds 4 MB limit` or `Non-finite JSON number: <literal>`; a number literal that overflows, such as `1e400` or an integer too large for a floating-point value, counts as non-finite. A `scope.json` that was read and is not a JSON object is reported as `epics/<folder>/scope.json: scope is not a JSON object`; one that could not be read gets only its read warning. In both cases that Epic's scope stays incomplete. Unknown fields are not used to infer completion. Writers should publish snapshots atomically as required by the mailbox protocol.
