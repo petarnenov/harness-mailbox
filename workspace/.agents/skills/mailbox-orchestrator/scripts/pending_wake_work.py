@@ -172,8 +172,9 @@ def gate_api(receive):
 class PendingWork:
     """A guarded per-cycle view of registrations, source actions and their durable effects."""
 
-    def __init__(self, root, endpoint, status_round):
+    def __init__(self, root, endpoint, status_round, *, target_task=None):
         self.root = root
+        self.target_task = checked(UUID, target_task)
         self.endpoint = endpoint
         self.receive = status_round.receive
         self.aware = status_round.parse_aware
@@ -244,7 +245,7 @@ class PendingWork:
     def tasks(self):
         result = {}
         for project in sorted(self.projects):
-            for item in self.records('tasks', project):
+            for item in self.records('tasks', project, record_id=self.target_task):
                 task_id = item.path.stem
                 if item.data.get('project') == project:
                     result[task_id] = None if task_id in result else item
@@ -252,7 +253,8 @@ class PendingWork:
 
     @cached_property
     def deliveries(self):
-        return {item.path.stem: item for item in self.records('deliveries', identity='task_id')}
+        items = self.records('deliveries', identity='task_id', record_id=self.target_task)
+        return {item.path.stem: item for item in items}
 
     def task_data(self, task_id):
         task = self.tasks.get(task_id)
@@ -812,7 +814,9 @@ def pending_for_reminder(root, reminder, status_round):
     """Re-read only the relevant rules and their current evidence, including competing assignments."""
     route, endpoint = reminder['route'], reminder['endpoint']
     kind, record_id = reminder['kind'], reminder['record_id']
-    work = PendingWork(root, reminder['orchestrator_endpoint'], status_round)
+    # Jira ownership can depend on other deliveries for the same issue.
+    target_task = None if kind == 'jira_sync' else reminder.get('task_id')
+    work = PendingWork(root, reminder['orchestrator_endpoint'], status_round, target_task=target_task)
     coordinator = work.registration('orchestrator', work.endpoint)
     recipient = work.registration(route, endpoint)
     if not coordinator or held(coordinator) or not recipient or held(recipient) or not matches(UUID, record_id):

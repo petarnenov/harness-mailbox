@@ -15,7 +15,7 @@ import status_round_runner as runner
 import pending_wake_work
 import work_wake
 from test_pending_wake_work import (DECISION, DECISION_PATH, INCIDENT, ISSUE, MESSAGE, ORCHESTRATOR,
-                                    OTHER_ORCHESTRATOR, OTHER_WORKER, PENDING, REPORT, REQUEST,
+                                    OTHER_ORCHESTRATOR, OTHER_WORKER, PENDING, PREREQUISITE, REPORT, REQUEST,
                                     ROUTE, TASK, WORKER, WakeFixture)
 from test_status_round import install_layout
 
@@ -101,6 +101,55 @@ class WorkWakeTests(unittest.TestCase):
         self.assertCountEqual([(row['record_id'], row['notification'], row['wake']) for row in self.wake_rows()],
                               [(ident, 'delivered', 'confirmed') for ident in ids])
         self.assertEqual(select.call_count, 1)
+
+    def test_recheck_refuses_a_g1_request_replaced_with_g2_at_the_same_path(self):
+        self.box.coordinator_inbox()
+        checks = []
+
+        def notify(root, action, prompt, *, allowed):
+            checks.append(allowed())
+            self.box.update(action['record_path'], type='g2_request')
+            checks.append(allowed())
+            return CONFIRMED if checks[-1] else work_wake.outcome(reason='action_held')
+
+        self.assertTrue(self.tick(notify=notify))
+        self.assertEqual(checks, [True, False])
+        [row] = self.wake_rows()
+        self.assertEqual((row['notification'], row['wake']), ('not_attempted', 'not_attempted'))
+
+    def test_recheck_copilot_denies_a_published_reminder_after_a_change_of_step(self):
+        self.box.registration('orchestrator', ORCHESTRATOR, host='GitHub Copilot', transport='mailbox_files')
+        for at, original, replacement in ((FIRST, 'g1_request', 'g2_request'),
+                                          (SECOND, 'gate_request', 'resume_request')):
+            with self.subTest(original=original):
+                self.box.coordinator_inbox(type=original)
+                self.assertTrue(self.tick(at, notify=Mock(return_value=UNCONFIRMED)))
+                [row] = self.wake_rows(at)
+                args = ('wake-check', '--route', 'orchestrator', '--endpoint', ORCHESTRATOR, '--id', row['id'])
+                self.assertEqual(self.cli_json(*args, at=at), {'pending': True})
+                self.box.update(row['record_path'], type=replacement)
+                self.assertEqual(self.cli_json(*args, at=at), {'pending': False})
+
+    def test_recheck_skips_unrelated_tasks_deliveries_and_decisions(self):
+        request = self.box.coordinator_inbox()
+        unrelated = {
+            self.box.task(PREREQUISITE),
+            self.box.put(f'deliveries/{PREREQUISITE}.json', {'task_id': PREREQUISITE}),
+            self.box.put(f'decisions/{PREREQUISITE}/{DECISION}.json', {'id': DECISION, 'task_id': PREREQUISITE}),
+        }
+        reads = set()
+
+        def notify(root, action, prompt, *, allowed):
+            with patch.object(status_round.receive, 'envelope', wraps=status_round.receive.envelope) as read:
+                pending = allowed()
+                reads.update(call.args[0] for call in read.call_args_list)
+            return CONFIRMED if pending else work_wake.outcome(reason='action_held')
+
+        self.assertTrue(self.tick(notify=notify))
+        self.assertIn(request, reads)
+        self.assertEqual(reads & unrelated, set())
+        [row] = self.wake_rows()
+        self.assertEqual(row['notification'], 'delivered')
 
     def test_codex_queue_refuses_a_replaced_session_at_the_same_agent_endpoint(self):
         self.box.registration('orchestrator', ORCHESTRATOR, agent_id=ORCHESTRATOR)

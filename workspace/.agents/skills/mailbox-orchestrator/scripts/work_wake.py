@@ -41,6 +41,14 @@ JIRA_ACTIONS = {
 STEPS = {
     'review_g1': 'Review the G1 request',
     'review_g2': 'Review the G2 request',
+    'review_gate': 'Review the gate request',
+    'review_resume': 'Review the request to resume work',
+    'answer_question': 'Answer the worker question',
+    'review_pr': 'Review the pull request',
+    'reconcile_merge': 'Reconcile the merged pull request',
+    'review_baseline': 'Review the baseline report',
+    'review_completion': 'Review the completion report',
+    'review_readiness': 'Review the readiness report',
     'reconcile_g1': 'Reconcile the accepted G1 decision',
     'reconcile_g2': 'Reconcile the accepted G2 decision',
     'decide_blocker': 'Review the reported blocker',
@@ -223,12 +231,8 @@ def progress_identity(action_id, kind, record_id, fresh_dispatch, reminder_id):
     return str(uuid.uuid5(uuid.UUID(action_id), f'{kind}:{record_id}:{fresh_dispatch}'))
 
 
-def build_reminder(action, tick, namespace, timestamp):
-    action_id = action_identity(action, namespace)
-    ident = str(uuid.uuid5(namespace, f'work-wake:{tick.slot}:{action_id}'))
+def action_summary(action):
     kind = action['kind']
-    fresh_dispatch = action.get('requires_fresh_dispatch') is True
-    phase = progress_identity(action_id, kind, action['record_id'], fresh_dispatch, ident)
     summary = ACTIONS[kind]
     step = action.get('step')
     if isinstance(step, str):
@@ -236,6 +240,15 @@ def build_reminder(action, tick, namespace, timestamp):
     event = action.get('jira_event')
     if kind == 'jira_sync' and isinstance(event, str):
         summary = JIRA_ACTIONS.get(event, summary)
+    return summary
+
+
+def build_reminder(action, tick, namespace, timestamp):
+    action_id = action_identity(action, namespace)
+    ident = str(uuid.uuid5(namespace, f'work-wake:{tick.slot}:{action_id}'))
+    kind = action['kind']
+    fresh_dispatch = action.get('requires_fresh_dispatch') is True
+    phase = progress_identity(action_id, kind, action['record_id'], fresh_dispatch, ident)
     return {
         'id': ident, 'type': 'work_wake', 'executable': False, 'slot': tick.slot,
         'orchestrator_endpoint': tick.endpoint, 'recorded_at': timestamp, 'action_id': action_id,
@@ -244,7 +257,7 @@ def build_reminder(action, tick, namespace, timestamp):
         'record_id': action['record_id'], 'record_path': action['record_path'],
         'task_id': action['task_id'] if matches(receive.UUID, action.get('task_id')) else None,
         'issue_key': action['issue_key'] if matches(ISSUE, action.get('issue_key')) else None,
-        'summary': summary,
+        'summary': action_summary(action),
         **({key: action[key] for key in NEXT_FIELDS} if kind == 'next_work' else {}),
     }
 
@@ -346,6 +359,8 @@ def still_pending(root, reminder, status_round, select, *, host=None, original=N
         and action['route'] == reminder['route'] and action['endpoint'] == reminder['endpoint']
         and all(action.get(key) == reminder.get(key) for key in ('task_id', 'issue_key'))
         and (action['kind'] != 'next_work' or all(action.get(key) == reminder.get(key) for key in NEXT_FIELDS))
+        and action_summary(action) == reminder.get('summary')
+        and (original is None or all(action.get(key) == original.get(key) for key in ('step', 'jira_event')))
         and (host is None or action.get('host') == host)
         and (host != 'Codex' or (
             original is not None and matches(receive.UUID, action.get('session_id'))
