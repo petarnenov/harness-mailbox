@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { mentionsLogName } from './run-close-hook.mjs';
+import { lessonSections, mentionsLogName, visibleLines } from './run-close-hook.mjs';
 
 const LEDGER = '.claude/skills/da.loop/lessons.md';
 const BOOKS = {
@@ -286,18 +286,10 @@ function approvalRecord(root, row, fingerprint) {
         const file = path.join(root, log.dir, log.name);
         // Local .codex logs and symlinks outside the committed run directory are not PR evidence.
         if (fs.realpathSync(file) !== file) continue;
-        const lines = read(file).split(/\r?\n/);
+        const lines = visibleLines(read(file));
         let inReview = false;
-        let fence = null;
         for (let i = 0; i < lines.length; i += 1) {
             const line = lines[i];
-            const delimiter = line.match(/^\s*(`{3,}|~{3,})/);
-            if (delimiter) {
-                if (!fence) fence = delimiter[1];
-                else if (delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length) fence = null;
-                continue;
-            }
-            if (fence) continue;
             if (/^## /.test(line)) inReview = line === '## Review';
             if (!inReview || line !== `LESSON-APPROVED ${row.id} ${fingerprint}`
                 || !lines[i + 1]?.startsWith('LESSON-RULE ') || lines[i + 2] !== 'VERDICT=APPROVE') continue;
@@ -311,8 +303,9 @@ function approvalRecord(root, row, fingerprint) {
 }
 
 function reviewStamp(row) {
-    const fingerprint = row.status.raw.match(/\breview=([a-f0-9]{64})\b/)?.[1];
-    return fingerprint ? `; review=${fingerprint}` : '';
+    const fields = row.status.raw.match(/\((.*)\)$/)?.[1].split(/;\s*/) ?? [];
+    return fields.filter(field => /^(?:review=|prior-review=|re-approved@)/.test(field))
+        .map(field => `; ${field}`).join('');
 }
 
 // Coverage policy is maintained explicitly, never learned automatically. Semantic review remains
@@ -424,7 +417,9 @@ function cmdApply(root, args) {
 }
 
 function validDetail(value) {
-    return /[\p{L}\d]/u.test(value) && !/^(?:none|n\/a|unknown|unavailable|pending|todo|tbd|placeholder|not run|skipped|fail(?:ed)?|pass(?:ed)?|<.*>)\.?$/i.test(value.trim())
+    const placeholder = /^(?:none|n\/a|unknown|unavailable|pending|todo|tbd|placeholder|not\s+run|skipped|fail(?:ed)?|pass(?:ed)?)[.!?:,;]*$/i;
+    const deferred = /^(?:todo|tbd|not\s+run|placeholder)(?:\s|[!:;,])/i;
+    return /[\p{L}\d]/u.test(value) && !placeholder.test(value.trim()) && !deferred.test(value) && !/^<.*>/.test(value)
         && !/\b(?:observed|check)=/.test(value);
 }
 
@@ -450,47 +445,24 @@ function lessonUses(evidence) {
     return uses;
 }
 
-function lessonEvidence(lines) {
-    const evidence = [];
-    const markers = [];
-    let sections = 0;
-    let section = null;
-    let retroSections = 0;
-    let markerSection = null;
-    let fence = null;
-    for (const line of lines) {
-        const delimiter = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
-        if (fence) {
-            if (delimiter && delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length
-                && !delimiter[2].trim()) fence = null;
-            continue;
-        }
-        if (delimiter) {
-            fence = delimiter[1];
-            continue;
-        }
-        if (/^#{1,2}\s/.test(line)) {
-            section = line.trimEnd();
-            if (section === '## Evidence') sections++;
-            if (section === '## Retro') retroSections++;
-        } else if (section === '## Evidence') {
-            evidence.push(line);
-        }
-        if (/^\s*recurred\s*:/.test(line)) {
-            markerSection = section;
-            markers.push(line.match(/^recurred: (none|K\d{2}(?:,\s*K\d{2})*)\s*$/)?.[1] ?? null);
-        }
-    }
-    // Sectionless historical logs predate the structured retrospective.
-    const markerInRetro = section === null || (retroSections === 1 && markerSection === '## Retro');
-    return {
-        markers: markers.length,
-        recurred: markers.length === 1 && markerInRetro ? markers[0] : null,
-        uses: sections === 1 ? lessonUses(evidence) : new Map(),
-    };
-}
-
 const completedStatuses = new Set(['done', 'blocked', 'failed', 'escalated', 'stopped']);
+
+// A date or a historical minute-precision time establishes the day, not a unique execution.
+// Normalize only trailing fractional zeros. Date.parse collapses distinct sub-millisecond starts.
+function runHeader(head) {
+    const status = head.match(/\sstatus: (\S+)/)?.[1] ?? null;
+    const timestamp = head.match(/\sstart: (\S+)/)?.[1] ?? '';
+    const match = timestamp.match(/^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(:\d{2}(?:\.\d+)?)?Z)?$/);
+    const start = match?.[1];
+    const time = Date.parse(timestamp);
+    const valid = /^# /.test(head) && head.match(/\sstatus:/g)?.length === 1
+        && head.match(/\sstart:/g)?.length === 1
+        && (completedStatuses.has(status) || status === 'running' || status === 'waiting-user')
+        && !!start && Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === start;
+    const execution = match?.[2] ? timestamp.replace(/\.(\d*?)0*Z$/, (_, digits) => digits ? `.${digits}Z` : 'Z') : null;
+    const loop = head.match(/loop: da\.loop@(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
+    return { start, status, execution, valid, loop };
+}
 
 function runLogs(root) {
     const logs = [];
@@ -499,22 +471,9 @@ function runLogs(root) {
         if (!fs.existsSync(abs)) continue;
         for (const name of fs.readdirSync(abs).sort()) {
             if (!name.endsWith('.md')) continue;
-            const [head, ...lines] = read(path.join(abs, name)).split(/\r?\n/);
-            const status = head.match(/\bstatus: (\S+)/)?.[1] ?? null;
-            const timestamp = head.match(/\bstart: (\S+)/)?.[1] ?? '';
-            const start = timestamp.slice(0, 10);
-            const time = Date.parse(timestamp);
-            const valid = /^# /.test(head) && head.match(/\bstatus:/g)?.length === 1
-                && head.match(/\bstart:/g)?.length === 1
-                && (completedStatuses.has(status) || status === 'running' || status === 'waiting-user')
-                && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)?$/.test(timestamp)
-                && Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === start;
-            const loop = head.match(/loop: da\.loop@(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
-            logs.push({
-                name, dir, start, status, valid, loop,
-                execution: timestamp.includes('T') && Number.isFinite(time) ? time : null,
-                ...lessonEvidence(lines),
-            });
+            const [head, ...lines] = visibleLines(read(path.join(abs, name)));
+            const { markers, recurred, evidence } = lessonSections(lines);
+            logs.push({ name, dir, ...runHeader(head), markers, recurred, uses: lessonUses(evidence) });
         }
     }
     return logs;
@@ -525,8 +484,8 @@ function qualifyingRuns(logs, id, appliedDate) {
     const executions = new Map();
     for (const log of logs) {
         if (log.execution === null || log.start <= appliedDate) continue;
-        const proof = log.valid && log.status === 'done' && log.recurred !== null
-            ? log.uses.get(id) ?? null : null;
+        const proof = log.valid && log.status === 'done' && log.recurred !== null && log.uses.has(id)
+            ? JSON.stringify([log.recurred, log.uses.get(id)]) : null;
         if (!executions.has(log.execution)) executions.set(log.execution, proof);
         else if (executions.get(log.execution) !== proof) executions.set(log.execution, null);
     }
@@ -686,7 +645,7 @@ function cmdCheck(root) {
             warnings.push(`${row.id}: ${row.status.code} targets "${row.target}" — outside the automatic write-back, verify by hand`);
             continue;
         }
-        const fingerprint = row.status.raw.match(/\breview=([a-f0-9]{64})\b/)?.[1];
+        const fingerprint = row.status.raw.match(/(?:^|\(|;\s*)review=([a-f0-9]{64})\b/)?.[1];
         if ((row.status.code !== 'reverted' || fingerprint) && !approvalRecord(root, row, fingerprint)) {
             errors.push(`${row.id}: ${row.status.code} without a matching approval artifact`);
         }

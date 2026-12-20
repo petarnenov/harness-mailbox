@@ -124,6 +124,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-19 | `team-watcher-harness.md` | MEDIUM | da.loop@2026-12-03.1 | 3, max parallel 3 incl root | 1 | 0 | 1 resolved | 0 | unavailable | 425s | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-19 | `team-mailbox-picker.md` | MEDIUM | da.loop@2026-12-03.1 | 4, max parallel 3 incl root | 1 | 1 | 1 resolved | 0 | unavailable | see run cost | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-19 | `lesson-validation.md` | LOW | da.loop@2026-12-03.1 | 6,maxparallel3 | 1 | 0 | 2 fixed | 0 | unavailable | 1209s | 0 / 0 / 0 / 0 | 1 |
+| 2026-12-20 | `lesson-review.md` | LOW | da.loop@2026-12-20.1 | 3,maxparallel2 | 2 | 0 | 9 fixed | 0 | unavailable | 759s | 0 / 0 / 0 / 0 | 2 |
 
 ## Lessons
 

@@ -22,7 +22,6 @@ const MAX_STOP_BLOCKS = 3;
 const RECENT_MS = 2 * 60 * 60 * 1000;
 const FINAL_STATUSES = new Set(['done', 'escalated', 'stopped']);
 const STATUS = /\bstatus: ([a-z-]+)/;
-const RECURRED_LINE = /^recurred: (?:none|K\d+(?:,\s*K\d+)*)\s*$/gm;
 const LESSONS_EVIDENCE = /\bLESSONS=(?:OK|FAIL)\b/;
 const LOOP_VERSION = /\bloop: da\.loop@(\d{4}-\d{2}-\d{2})\.(\d+)/;
 const G2_GATE_FROM = { date: '2026-12-03', minor: 1 };
@@ -31,6 +30,70 @@ const OPEN_TASK = /^- \[ \] T\d+\b/m;
 const ADR_VERDICT = /^ADR-review: (PASS|BLOCK)\b/gm;
 const CODE_WRITER = 'da-python-writer';
 const LISTED_DIRTY_PATHS = 5;
+
+// Ignore documentation examples without joining the lines on either side of them.
+// In particular an approval must still occupy three consecutive lines.
+export function visibleLines(text) {
+    let fence = null;
+    let comment = false;
+    return text.split(/\r?\n/).map(line => {
+        const delimiter = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+        if (fence) {
+            if (delimiter && delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length
+                && !delimiter[2].trim()) fence = null;
+            return '';
+        }
+        if (!comment && delimiter) {
+            fence = delimiter[1];
+            return '';
+        }
+        // A closing delimiter can be followed by another opening on the same line.
+        let cursor = 0;
+        const hidden = comment || line.includes('<!--');
+        while (cursor < line.length) {
+            const token = comment ? '-->' : '<!--';
+            const index = line.indexOf(token, cursor);
+            if (index < 0) break;
+            comment = !comment;
+            cursor = index + token.length;
+        }
+        return hidden ? '' : line;
+    });
+}
+
+// Stop, preflight and learning must agree about which marker the author recorded.
+export function lessonSections(lines) {
+    const evidence = [];
+    const retro = [];
+    const markers = [];
+    let evidenceSections = 0;
+    let retroSections = 0;
+    let section = null;
+    let markerSection = null;
+    for (const line of lines) {
+        if (/^#{1,2}\s/.test(line)) {
+            section = line.trimEnd();
+            if (section === '## Evidence') evidenceSections++;
+            if (section === '## Retro') retroSections++;
+        } else if (section === '## Evidence') {
+            evidence.push(line);
+        } else if (section === '## Retro' && line.trim()) {
+            retro.push(line);
+        }
+        if (/^\s*recurred\s*:/.test(line)) {
+            markerSection = section;
+            markers.push(line.match(/^recurred: (none|K\d{2}(?:,\s*K\d{2})*)\s*$/)?.[1] ?? null);
+        }
+    }
+    const inRetro = retroSections === 1 && markerSection === '## Retro';
+    return {
+        evidence: evidenceSections === 1 ? evidence : [],
+        retro,
+        markers: markers.length,
+        // The validator also reads sectionless historical logs. Closing still requires a Retro.
+        recurred: markers.length === 1 && (section === null || inRetro) ? markers[0] : null,
+    };
+}
 
 // Lines under `## <name>` up to the next `## ` heading; null when the heading is missing.
 function sectionLines(text, name) {
@@ -100,13 +163,14 @@ export function closingGaps(logName, text, ledger, { adrRequired = false, dirtyP
     if (!(sectionLines(text, 'Report') ?? []).length) {
         gaps.push('`## Report` is missing or empty (step 9)');
     }
-    const retro = sectionLines(text, 'Retro') ?? [];
+    const { retro, markers, recurred } = lessonSections(visibleLines(text).slice(1));
     if (!retro.some((line) => !line.startsWith('recurred:'))) {
         gaps.push('`## Retro` has no retro text (step 10.1)');
     }
-    const markers = text.match(RECURRED_LINE) ?? [];
-    if (markers.length !== 1) {
-        gaps.push(`expected exactly one \`recurred: none|K..\` line, found ${markers.length} (step 10.1)`);
+    if (markers !== 1) {
+        gaps.push(`expected exactly one \`recurred: none|K..\` line, found ${markers} (step 10.1)`);
+    } else if (recurred === null) {
+        gaps.push('expected a valid `recurred:` line in a single `## Retro` section (step 10.1)');
     }
     if (!mentionsLogName(runsSection(ledger), logName)) {
         gaps.push('no row under `## Runs` in lessons.md (step 10.2)');

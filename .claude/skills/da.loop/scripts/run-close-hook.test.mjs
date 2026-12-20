@@ -279,3 +279,23 @@ test('C10 stopReason blocks a done HIGH run without G2 and passes it with one', 
 test('protect: a LOW done run at the previous loop version stays closed without Gates', () => {
     assert.deepEqual(closingGaps(LOG, runLog(), LEDGER), []);
 });
+
+for (const [label, opts] of [
+    ['fenced marker', { recurred: ['~~~', 'recurred: none', '~~~'] }],
+    ['adjacent comments', { recurred: ['<!-- first', '--> <!-- second', 'recurred: K30', '-->'] }],
+    ['hidden marker', { recurred: ['<!--', 'recurred: K30', '-->'] }],
+    ['misplaced marker', { report: 'Changed one file.\nrecurred: none', recurred: [] }],
+    ['duplicate Retro', { retro: 'First.\n## Retro\nSecond.' }],
+    ['invalid id', { recurred: ['recurred: K3'] }],
+    ['invalid companion', { recurred: ['recurred: none', 'recurred: unknown'] }],
+]) {
+    test(`review: closing rejects ${label}`, () => {
+        assert.match(closingGaps(LOG, runLog(opts), LEDGER).join('\n'), /recurred|Retro/);
+    });
+}
+
+for (const example of ['~~~\nrecurred: K30\n~~~', '<!--\nrecurred: K30\n-->']) {
+    test(`review: closing ignores a ${example.startsWith('~') ? 'fenced' : 'hidden'} example beside a real marker`, () => {
+        assert.deepEqual(closingGaps(LOG, runLog({ retro: `No friction.\n${example}` }), LEDGER), []);
+    });
+}

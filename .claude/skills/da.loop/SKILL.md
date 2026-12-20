@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-20.1
+LOOP: da.loop@2026-12-20.2
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -186,7 +186,7 @@ checklist for workflow steps. Update task state when it changes, not every tool 
 Record lesson evidence in the shared log on **every host**, even without a Stop hook. The main conversation
 owns these entries. During planning identify applicable applied rules by their ledger IDs. At verification
 record what was actually done and what the check observed. In the single `## Evidence` section, outside
-code fences, use one line per applicable rule and a distinct result for each successful use. For example:
+code fences and HTML comments, use one line per applicable rule and a distinct result for each successful use. For example:
 
 ```text
 lesson-use: K11 applicable=yes applied=yes outcome=pass evidence=E1
@@ -197,7 +197,9 @@ Use a unique `E` plus a positive integer in that section. Give the check identif
 dots, slashes, colons or hyphens) and the observed result. Neither field may be a placeholder.
 Only record a pass after verifying it. Omit the positive entry for unrelated, unapplied or unobserved rules,
 and describe any gaps in prose. Never infer use from a successful run, a review approval or silence.
-Preserve the original UTC `start:` (ISO date and time with seconds and Z) across resumes and copies.
+Preserve the original UTC `start:` (ISO date and time with seconds, optional fractional seconds and Z)
+across resumes and copies. Equivalent fractional values identify the same execution. Conflicting
+results or recurrence markers across copies disqualify that execution as positive evidence.
 Every structured run ends its single `## Retro` section with exactly one machine line — `recurred: K12, K30` or `recurred: none`.
 Record observed recurrences even when work fails or is blocked. Failure alone does not establish recurrence.
 
@@ -527,8 +529,8 @@ The loop learns from every run by itself. After the report, in the same run:
    overrides all positive evidence. Otherwise promote an applied rule after three distinct successful
    (`status: done`) executions with matching per-rule use and observed PASS evidence as specified above.
    Count each UTC start instant once across both log directories. Conflicting copies, ambiguous or missing
-   evidence and date-only starts cannot contribute positive proof. Sectionless historical markers still
-   report recurrence. Preserve earlier validations and never backfill evidence.
+   evidence and starts lacking seconds cannot contribute positive proof. Historical date-only or
+   minute-precision starts remain readable for approval and recurrence, as do sectionless markers. Preserve earlier validations and never backfill evidence.
    The first eligible recurrence removes the exact lesson-generated line, bumps the book version and marks
    it `reverted`; a modified, ambiguous, multiline or coverage rule requires explicit maintenance and fails
    validation with a persisted `blocked@<date>` status, reason and recurrence source in evidence. `check`

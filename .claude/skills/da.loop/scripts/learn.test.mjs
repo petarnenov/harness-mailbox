@@ -115,6 +115,7 @@ for (const [label, opts] of [
     ['empty result', { body: `${useLine}\nE1: PASS ` }],
     ['placeholder', { body: `${useLine}\nE1: PASS TBD` }],
     ...['x', 'FAIL', 'not run', 'check=clock.test observed=', 'check=TBD observed=expiry at deadline',
+        'check=clock.test observed=not run!', 'check=clock.test observed=TODO: verify later',
         'check=clock.test observed=not run', 'check=clock.test observed=FAIL'].map(detail =>
         [`unsupported result ${detail}`, { body: `${useLine}\nE1: PASS ${detail}` }]),
     ['failed result', { body: proof.replace('PASS', 'FAIL') }],
@@ -128,6 +129,9 @@ for (const [label, opts] of [
     ['outside section', { body: `## Review\n${proof}` }],
     ['fenced example', { body: `~~~text\n${proof}\n~~~` }],
     ['fenced result', { body: `${useLine}\n~~~\n${observed}\n~~~` }],
+    ['minute-only identity', { start: '2026-01-03T10:00Z' }],
+    ['hidden proof', { body: `<!--\n${proof}\n-->` }],
+    ['hidden result', { body: `${useLine}\n<!--\n${observed}\n-->` }],
     ['date-only identity', { start: '2026-01-03' }],
     ['invalid date', { start: '2026-02-30T00:00:00Z' }],
     ['invalid time', { start: '2026-01-03T25:00:00Z' }],
@@ -173,6 +177,8 @@ for (const status of ['blocked', 'failed', 'escalated', 'stopped']) {
 }
 
 for (const [label, body] of [
+    ['adjacent comments', '## Retro\n<!-- first\n--> <!-- second\nrecurred: K30\n-->'],
+    ['hidden marker', '## Retro\n<!--\nrecurred: K30\n-->'],
     ['wrong section', '## Plan\nrecurred: K30\n## Retro\n'],
     ['missing retro', '## Evidence\nrecurred: K30'],
     ['duplicate retro', '## Retro\nrecurred: K30\n## Retro\n'],
@@ -663,4 +669,120 @@ test('C9 retirement of an orchestrator rule whose book is gone is blocked with a
     assert.notEqual(result.status, 0); assert.match(f.read(ledger), /blocked@/);
     assert.match(f.read(ledger), /retirement blocked: orchestrator book missing or unreadable/);
     assert.doesNotMatch(result.stderr + result.stdout + f.read(ledger), noRawError);
+});
+
+for (const start of ['2026-01-03T10:00Z', '2026-01-03T10:00:00.123456Z']) {
+    test(`review: historical UTC start ${start} retains approval and recurrence`, t => {
+        const f = fixture(t);
+        const key = f.approve();
+        const file = '.claude/goal-runs/approval.md';
+        f.put(file, f.read(file).replace('2025-01-01', start));
+        assert.match(f.run('apply', '--reviewed', key).stdout, /applied=1/);
+        f.put(ledger, f.read(ledger).replace(/applied@\d{4}-\d{2}-\d{2}/, 'applied@2026-01-01'));
+        f.log('incident', start, 'done', 'K30');
+        assert.equal(f.run('validate').status, 0);
+        assert.match(f.read(ledger), /reverted@/);
+        assert.equal(f.run('check').status, 0);
+    });
+}
+
+test('review: distinct sub-millisecond starts qualify and equivalent UTC fractions count once', t => {
+    const f = appliedLesson(t);
+    for (const [i, fraction] of ['000001', '000002', '0000010', '000003'].entries()) {
+        application(f, i, { start: `2026-01-02T10:00:00.${fraction}Z` });
+        if (i < 2) continue;
+        assert.equal(f.run('validate').status, 0);
+        assert.match(f.read(ledger), i === 2 ? /applied@/ : /validated@/);
+    }
+});
+
+test('review: copying a proof with a different recurrence marker makes the execution ambiguous', t => {
+    const f = appliedLesson(t);
+    application(f, 0);
+    application(f, 1);
+    const file = application(f, 2);
+    f.put('.codex/goal-runs/copy.md', f.read(file).replace('recurred: none', 'recurred: K31'));
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /applied@/);
+    f.put('.codex/goal-runs/copy.md', f.read(file).replace('recurred: none', 'recurred: K30'));
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /reverted@/);
+});
+
+test('review: unrelated header labels cannot establish status or chronology', t => {
+    const f = appliedLesson(t);
+    f.log('a', '2026-01-02', 'failed', 'K30');
+    f.log('b', '2026-01-02', 'failed', 'K30');
+    for (const [name, field] of [['a', 'status:'], ['b', 'start:']]) {
+        const file = `.claude/goal-runs/${name}.md`;
+        f.put(file, f.read(file).replace(field, 'previous-' + field));
+    }
+    const result = f.run('validate');
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /invalid=2/);
+    assert.match(f.read(ledger), /applied@/);
+});
+
+test('review: re-approval history survives validation and subsequent retirement', t => {
+    const history = `review=${'a'.repeat(64)}; re-approved@2026-01-01 in audit.md; prior-review=${'b'.repeat(64)}`;
+    const f = appliedLesson(t, `applied@2026-01-01 (${history})`);
+    for (let i = 0; i < 3; i++) application(f, i);
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /validated@/);
+    assert.ok(f.read(ledger).includes(history));
+    f.log('incident', '2026-01-04', 'failed', 'K30');
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /reverted@/);
+    assert.ok(f.read(ledger).includes(history));
+});
+
+test('review: blocked retirement retains re-approval source and prior fingerprint', t => {
+    const history = `review=${'a'.repeat(64)}; re-approved@2026-01-01 in audit.md; prior-review=${'b'.repeat(64)}`;
+    const f = fixture(t, { status: `applied@2026-01-01 (${history})`, target: 'tests §T5 (P1)' });
+    f.log('incident', '2026-01-03', 'blocked', 'K30');
+    assert.equal(f.run('validate').status, 1);
+    assert.match(f.read(ledger), /blocked@/);
+    assert.ok(f.read(ledger).includes(history));
+});
+
+test('review: hidden examples do not mask a real recurrence', t => {
+    const f = appliedLesson(t);
+    application(f, 0, { status: 'failed', body: '<!--\nrecurred: none\n-->', marker: 'K30' });
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /reverted@/);
+});
+
+test('review: a prior fingerprint alone cannot stand in for the current approval', t => {
+    const f = fixture(t);
+    const key = f.approve();
+    f.run('apply', '--reviewed', key);
+    assert.equal(f.run('check').status, 0);
+    f.put(ledger, f.read(ledger).replace('(review=', '(prior-review='));
+    assert.equal(f.run('check').status, 1);
+});
+
+test('review: a commented-out approval cannot authorize a rule', t => {
+    const f = fixture(t);
+    const key = f.approve();
+    const file = '.claude/goal-runs/approval.md';
+    f.put(file, f.read(file).replace('LESSON-APPROVED', '<!--\nLESSON-APPROVED') + '-->\n');
+    f.run('apply', '--reviewed', key);
+    assert.match(f.read(ledger), /proposed/);
+});
+
+test('review: a meaningful observation may start with a status word', t => {
+    const f = appliedLesson(t);
+    const body = `${useLine}\nE1: PASS check=gate.test observed=unknown prerequisite denied dispatch`;
+    for (let i = 0; i < 3; i++) application(f, i, { body });
+    assert.equal(f.run('validate').status, 0);
+    assert.match(f.read(ledger), /validated@/);
+});
+
+test('review: adjacent comments cannot expose a hidden approval', t => {
+    const f = fixture(t);
+    const key = f.approve();
+    const file = '.claude/goal-runs/approval.md';
+    f.put(file, f.read(file).replace('LESSON-APPROVED', '<!-- first\n--> <!-- second\nLESSON-APPROVED') + '-->\n');
+    f.run('apply', '--reviewed', key);
+    assert.match(f.read(ledger), /proposed/);
 });
