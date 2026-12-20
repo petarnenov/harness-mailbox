@@ -335,7 +335,7 @@ def progressed(root, reminder):
     return bool(read_progress(root, route, endpoint, phase))
 
 
-def still_pending(root, reminder, status_round, select, *, host=None):
+def still_pending(root, reminder, status_round, select, *, host=None, original=None):
     if not controls_allow(root, reminder) or progressed(root, reminder):
         return False
     fresh = reminder.get('requires_fresh_dispatch') is True
@@ -343,17 +343,20 @@ def still_pending(root, reminder, status_round, select, *, host=None):
         safe_action(action) and action_identity(action, status_round.NAMESPACE) == reminder.get('action_id')
         and action['record_id'] == reminder.get('record_id') and action['record_path'] == reminder.get('record_path')
         and action['kind'] == reminder.get('kind') and (action.get('requires_fresh_dispatch') is True) == fresh
-        and (action['kind'] != 'next_work' or
-             all(action.get(key) == reminder.get(key) for key in (*NEXT_FIELDS, 'task_id', 'issue_key')))
+        and action['route'] == reminder['route'] and action['endpoint'] == reminder['endpoint']
+        and all(action.get(key) == reminder.get(key) for key in ('task_id', 'issue_key'))
+        and (action['kind'] != 'next_work' or all(action.get(key) == reminder.get(key) for key in NEXT_FIELDS))
         and (host is None or action.get('host') == host)
-        for action in select(root, reminder['orchestrator_endpoint'], status_round)
+        and (host != 'Codex' or (
+            original is not None and matches(receive.UUID, action.get('session_id'))
+            and isinstance(action.get('working_directory'), str) and action['working_directory']
+            and all(action[key] == original.get(key) for key in ('session_id', 'working_directory'))))
+        for action in select(root, reminder, status_round)
     )
 
 
-def run_round(root, tick, status_round, timestamp, publish, select, notify=codex_notify, *, actions=None):
+def run_round(root, tick, status_round, timestamp, publish, select, notify=codex_notify, *, actions):
     rows, seen = [], set()
-    if actions is None:
-        actions = select(root, tick.endpoint, status_round)
     for action in actions:
         if not safe_action(action):
             continue
@@ -375,7 +378,7 @@ def run_round(root, tick, status_round, timestamp, publish, select, notify=codex
             continue
 
         def allowed():
-            return still_pending(root, reminder, status_round, select, host=action.get('host'))
+            return still_pending(root, reminder, status_round, select, host=action.get('host'), original=action)
 
         folder = safe_folder(root, 'wake', route, create=True)
         evidence = safe_folder(root, 'wake-outcomes', route, create=True)

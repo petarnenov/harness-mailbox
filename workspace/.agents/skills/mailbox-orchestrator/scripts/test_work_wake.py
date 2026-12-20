@@ -85,6 +85,80 @@ class WorkWakeTests(unittest.TestCase):
         self.assertEqual(notify.call_count, 1)
         self.assertIn(incident_path, notify.call_args.args[2])
 
+    def test_many_codex_queue_checks_select_the_full_round_only_once(self):
+        ids = [f'00000000-0000-4000-8000-{index:012d}' for index in range(100, 185)]
+        for ident in ids:
+            self.box.incident(ident)
+        checks = []
+
+        def notify(root, action, prompt, *, allowed):
+            checks.append([allowed(), allowed(), allowed()])
+            return CONFIRMED
+
+        with patch.object(pending_wake_work, 'pending_work', wraps=pending_wake_work.pending_work) as select:
+            self.assertTrue(self.tick(notify=notify))
+        self.assertEqual(checks, [[True, True, True]] * len(ids))
+        self.assertCountEqual([(row['record_id'], row['notification'], row['wake']) for row in self.wake_rows()],
+                              [(ident, 'delivered', 'confirmed') for ident in ids])
+        self.assertEqual(select.call_count, 1)
+
+    def test_codex_queue_refuses_a_replaced_session_at_the_same_agent_endpoint(self):
+        self.box.registration('orchestrator', ORCHESTRATOR, agent_id=ORCHESTRATOR)
+        self.box.incident()
+        checks = []
+
+        def notify(root, action, prompt, *, allowed):
+            checks.append(allowed())
+            self.box.update(f'sessions/orchestrator--{ORCHESTRATOR}.json', session_id=OTHER_ORCHESTRATOR)
+            checks.append(allowed())
+            return CONFIRMED if checks[-1] else work_wake.outcome(reason='action_held')
+
+        self.assertTrue(self.tick(notify=notify))
+        self.assertEqual(checks, [True, False])
+        [row] = self.wake_rows()
+        self.assertEqual((row['notification'], row['wake']), ('not_attempted', 'not_attempted'))
+
+    def test_each_host_rechecks_the_published_source_without_reselecting_the_round(self):
+        original = runner.publish_record
+
+        def publish_and_remove(folder, name, record):
+            published = original(folder, name, record)
+            if record.get('type') == 'work_wake' and record['record_id'] == MESSAGE:
+                (self.root / record['record_path']).unlink()
+            return published
+
+        cases = ((FIRST, 'Claude Code', 'no_verified_host_channel'),
+                 (SECOND, 'Codex', None),
+                 (THIRD, 'GitHub Copilot', 'copilot_listener_has_not_confirmed'))
+        self.box.coordinator_inbox()
+        request = self.box.read(f'inbox/orchestrator/{REPORT}.json')
+        for at, host, reason in cases:
+            with self.subTest(host=host), patch.object(runner, 'publish_record', side_effect=publish_and_remove), \
+                    patch.object(pending_wake_work, 'pending_work', wraps=pending_wake_work.pending_work) as select:
+                self.box.registration('orchestrator', ORCHESTRATOR, host=host)
+                self.box.put(f'inbox/orchestrator/{MESSAGE}.json', {**request, 'id': MESSAGE})
+                notify = Mock(return_value=CONFIRMED)
+                self.assertTrue(self.tick(at, notify=notify))
+                rows = {row['record_id']: row for row in self.wake_rows(at)}
+                valid, missing = rows[REPORT], rows[MESSAGE]
+                self.assertEqual((missing['notification'], missing['wake'], missing['reason']),
+                                 ('not_attempted', 'not_attempted', 'action_changed_or_held'))
+                if host == 'Codex':
+                    notify.assert_called_once()
+                    self.assertEqual(notify.call_args.args[1]['record_id'], REPORT)
+                    self.assertEqual((valid['notification'], valid['wake'], valid['turn_id']),
+                                     ('delivered', 'confirmed', TURN_ID))
+                else:
+                    notify.assert_not_called()
+                    self.assertEqual((valid['notification'], valid['wake'], valid['reason']),
+                                     ('unconfirmed', 'unconfirmed', reason))
+                if host == 'GitHub Copilot':
+                    for row, expected in ((valid, True), (valid, True), (missing, False)):
+                        result = self.cli_json('wake-check', '--route', 'orchestrator', '--endpoint',
+                                               ORCHESTRATOR, '--id', row['id'], at=at)
+                        self.assertEqual(result, {'pending': expected})
+                self.assertEqual(select.call_count, 1)
+
     def test_unacknowledged_incident_is_reminded_again_in_the_next_slot(self):
         self.box.incident()
         notify = Mock(return_value=UNCONFIRMED)

@@ -188,12 +188,12 @@ class PendingWork:
     def path(self, *parts):
         return self.root.joinpath(*parts)
 
-    def records(self, *parts, identity='id'):
+    def records(self, *parts, identity='id', record_id=None):
         folder = self.path(*parts)
         try:
             if folder.resolve() != folder or not folder.is_dir():
                 return
-            paths = sorted(folder.glob('*.json'))
+            paths = sorted(folder.glob('*.json')) if record_id is None else [folder / (record_id + '.json')]
         except HANDLED_FAILURES:
             return
         for path in paths:
@@ -289,8 +289,8 @@ class PendingWork:
         return (route in routes and all(target in allowed_routes for target in routes)
                 and endpoint in endpoints and all(target in (None, endpoint) for target in endpoints))
 
-    def inbox(self, route):
-        for item in self.records('inbox', route):
+    def inbox(self, route, record_id=None):
+        for item in self.records('inbox', route, record_id=record_id):
             # A duplicate inbox copy must not revive an already processed record.
             if not self.read(self.path('archive', route, item.path.name)):
                 yield item
@@ -430,10 +430,12 @@ class PendingWork:
                 return True
         return False
 
-    def worker_execution(self, route, endpoint, inbox_items):
+    def worker_execution(self, route, endpoint, inbox_items, *, target_task=None):
         candidates = {}
         for bucket, items in (('inbox', inbox_items), ('archive', self.records('archive', route))):
             for item in items:
+                if target_task is not None and item.data.get('task_id') != target_task:
+                    continue
                 task = self.execution_binding(item, route, endpoint)
                 created = self.aware(item.data.get('created_at'))
                 if not task or not created:
@@ -462,6 +464,9 @@ class PendingWork:
     def worker_work(self, route, endpoint):
         items = list(self.inbox(route))
         yield from self.worker_execution(route, endpoint, items)
+        yield from self.worker_messages(route, endpoint, items)
+
+    def worker_messages(self, route, endpoint, items):
         for item in items:
             data = item.data
             message_type = data.get('type')
@@ -509,8 +514,8 @@ class PendingWork:
                 bindings.extend(source_endpoints(original))
         return bindings
 
-    def coordinator_inbox(self, decisions):
-        for item in self.inbox('orchestrator'):
+    def coordinator_inbox(self, decisions, record_id=None):
+        for item in self.inbox('orchestrator', record_id):
             data = item.data
             step = self.request_step(data)
             if not step or held(data) or not self.aware(data.get('created_at')):
@@ -545,9 +550,20 @@ class PendingWork:
             if not held(delivery) and self.owns_coordinator_action(bindings):
                 yield self.action('orchestrator', self.endpoint, 'orchestrator_request', step, item, task_id)
 
-    def coordinator_incidents(self):
+    def coordinator_incidents(self, record_id=None):
         registration = self.registration('orchestrator', self.endpoint) or {}
-        for incident in self.receive.open_incidents(self.root):
+        if record_id is None:
+            incidents = self.receive.open_incidents(self.root)
+        else:
+            folder = self.path('incidents')
+            try:
+                if folder.resolve() != folder:
+                    return
+                incident = self.receive.open_incident(folder / record_id)
+            except HANDLED_FAILURES:
+                return
+            incidents = [incident] if incident else []
+        for incident in incidents:
             yield dict(route='orchestrator', endpoint=self.endpoint, kind='incident', step='review_incident',
                        record_id=incident['id'], record_path=incident['path'], task_id=None, issue_key=None,
                        action_key='incident:' + incident['id'], host=registration.get('host'),
@@ -661,8 +677,10 @@ class PendingWork:
             return reply and is_terminal(delivery)
         return reply
 
-    def coordinator_decisions(self):
+    def coordinator_decisions(self, record_id=None):
         for (task_id, request_id), (when, item) in self.decisions.items():
+            if record_id is not None and item.path.stem != record_id:
+                continue
             data = item.data
             tag = data.get('decision_type') or data.get('type')
             step = DECISIONS.get(tag) if isinstance(tag, str) else None
@@ -683,9 +701,12 @@ class PendingWork:
 
     @cached_property
     def jira_records(self):
+        return self.read_jira_records()
+
+    def read_jira_records(self, record_id=None):
         result = {}
         for folder, time_field in (('pending', 'queued_at'), ('done', 'completed_at')):
-            result[folder] = [item for item in self.records('jira-sync', folder)
+            result[folder] = [item for item in self.records('jira-sync', folder, record_id=record_id)
                               if matches(ISSUE, item.data.get('issue'))
                               and item.data.get('event') in JIRA_EVENTS
                               and self.aware(item.data.get(time_field))
@@ -756,9 +777,10 @@ class PendingWork:
                 bindings.extend(owner_fields(self.delivery_data(identity)))
         return task_id, self.owns_coordinator_action(bindings)
 
-    def jira_work(self):
-        done = {(item.path.stem, item.data['issue'], item.data['event']) for item in self.jira_records['done']}
-        for item in self.jira_records['pending']:
+    def jira_work(self, record_id=None):
+        records = self.jira_records if record_id is None else self.read_jira_records(record_id)
+        done = {(item.path.stem, item.data['issue'], item.data['event']) for item in records['done']}
+        for item in records['pending']:
             event, issue = item.data['event'], item.data['issue']
             if (item.path.stem, issue, event) not in done:
                 task_id, own = self.jira_owner(item)
@@ -784,6 +806,33 @@ def capacity_actions(work, registration, report):
         yield dict(candidate, route='orchestrator', endpoint=work.endpoint, kind='next_work',
                    action_key=identity, host=registration.get('host'), session_id=registration.get('session_id'),
                    working_directory=registration.get('working_directory'))
+
+
+def pending_for_reminder(root, reminder, status_round):
+    """Re-read only the relevant rules and their current evidence, including competing assignments."""
+    route, endpoint = reminder['route'], reminder['endpoint']
+    kind, record_id = reminder['kind'], reminder['record_id']
+    work = PendingWork(root, reminder['orchestrator_endpoint'], status_round)
+    coordinator = work.registration('orchestrator', work.endpoint)
+    recipient = work.registration(route, endpoint)
+    if not coordinator or held(coordinator) or not recipient or held(recipient) or not matches(UUID, record_id):
+        return
+    if route != 'orchestrator':
+        if kind in ('worker_decision', 'worker_coordination'):
+            yield from work.worker_messages(route, endpoint, work.inbox(route, record_id))
+        elif kind in ('execution_request', 'validated_assignment') and matches(UUID, reminder.get('task_id')):
+            yield from work.worker_execution(route, endpoint, work.inbox(route), target_task=reminder['task_id'])
+    elif endpoint == work.endpoint:
+        if kind == 'incident':
+            yield from work.coordinator_incidents(record_id)
+        elif kind == 'orchestrator_request':
+            yield from work.coordinator_inbox(work.decisions, record_id)
+        elif kind == 'orchestrator_decision':
+            yield from work.coordinator_decisions(record_id)
+        elif kind == 'jira_sync':
+            yield from work.jira_work(record_id)
+        elif kind == 'next_work':
+            yield from capacity_actions(work, coordinator, next_work_status(root, endpoint, status_round))
 
 
 def pending_work(root, orchestrator_endpoint, status_round, *, next_status=None):

@@ -423,7 +423,7 @@ def add_wake_results(root, tick, status_round, record, notify):
         record['next_work'] = report
         actions = pending.pending_work(root, tick.endpoint, status_round, next_status=report)
         rows = wake.run_round(root, tick, status_round, record['recorded_at'], publish_record,
-                              pending.pending_work, notify or wake.codex_notify, actions=actions)
+                              pending.pending_for_reminder, notify or wake.codex_notify, actions=actions)
         if rows:
             record['wake'] = rows
     except (RunnerError,) + mailbox_failures(status_round):
@@ -724,7 +724,7 @@ def command_wake_check(root, args, status_round, services):
         reminder = wake.read_reminder(root, args.route, args.endpoint, args.id)
         slot = format_slot(status_round.floor_to_slot(services.clock()), status_round)
         current = reminder.get('slot') == slot and wake.still_pending(
-            root, reminder, status_round, pending.pending_work, host='GitHub Copilot')
+            root, reminder, status_round, pending.pending_for_reminder, host='GitHub Copilot')
         return {'pending': current}
     except mailbox_failures(status_round):
         raise RunnerError(WAKE_LINE) from None
