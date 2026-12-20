@@ -542,7 +542,22 @@ def _transfer_takeover(root, result):
     ) == 1
 
 
+def _working_time(root):
+    if not os.path.lexists(root / '.mailbox-working-time.json'):
+        return
+    scripts = Path(__file__).resolve().parent / 'workspace/.agents/skills/mailbox-orchestrator/scripts'
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    try:
+        from working_time import hold_reason
+    except ImportError as error:
+        raise GateRefusal('Mailbox working time is unavailable') from error
+    if reason := hold_reason(root):
+        raise GateRefusal(reason)
+
+
 def _validate(root, message_path, endpoint):
+    _working_time(root)
     result = _base('validate', root)
     path = _safe(root, message_path)
     relative = path.relative_to(root)
@@ -631,6 +646,7 @@ def _dispatch(root, task_path, endpoint, message_id=None):
     lock = None
     try:
         root = _root(root)
+        _working_time(root)
         if not _uuid(result['message_id']):
             raise GateRefusal('Message ID must be a canonical UUID')
         if not result['allowed']:
@@ -684,6 +700,7 @@ def _dispatch(root, task_path, endpoint, message_id=None):
             raise GateRefusal('Authoritative input changed before inbox publication; receipt alone cannot execute')
         if _worker(root, endpoint, result['project']) != result['worker_fingerprint']:
             raise GateRefusal('Worker registration changed before inbox publication')
+        _working_time(root)
         _publish(root, message_path, message)
         return receipt
     except (ValueError, OSError, TypeError, KeyError, StopIteration, RecursionError) as exc:

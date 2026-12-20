@@ -58,6 +58,11 @@ htmlcov/
 /.github/agents/mailbox-*.agent.md
 /.github/skills/
 /.mailbox-watcher.lock
+/.mailbox-working-time.json
+/.mailbox-working-time.lock
+/.mailbox-working-time-settings.lock
+/.mailbox-working-time-processes.json
+/.working-time-*
 /CLAUDE.md
 /copilot-mailbox/
 /install-team.sh

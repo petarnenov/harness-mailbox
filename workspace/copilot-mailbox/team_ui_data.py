@@ -717,6 +717,9 @@ def reconnect(root, expected):
             raise ValueError("This team is no longer available. Reopen team to refresh its status.")
         _, _, pane, socket, identity = active
     try:
+        if os.path.lexists(root / ".mailbox-working-time.json") or os.path.lexists(root / ".mailbox-working-time-processes.json"):
+            import team_schedule
+            team_schedule.start_if_configured(root)
         attach(socket, pane, identity)
     except OSError:
         raise ValueError("The team connection was interrupted.") from None

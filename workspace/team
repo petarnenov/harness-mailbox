@@ -831,7 +831,7 @@ def run_selected_ui(screen, default):
 
 def main():
     args = sys.argv[1:]
-    transition_commands = {"transition", "transition-status", "transition-resume"}
+    transition_commands = {"transition", "transition-status", "transition-resume", "working-time"}
     if args and (args[0] in transition_commands
                  or (len(args) >= 3 and args[0] == "--mailbox" and args[2] in transition_commands)):
         try:

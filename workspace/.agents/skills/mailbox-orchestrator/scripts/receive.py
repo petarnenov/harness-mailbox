@@ -255,14 +255,29 @@ def attach_context(root, items, task_id_of):
     return block
 
 
+def schedule_hold(root):
+    if not os.path.lexists(root / '.mailbox-working-time.json'):
+        return None
+    with no_bytecode_written():
+        try:
+            from working_time import hold_reason
+        except ImportError:
+            return 'Mailbox working time is unavailable.'
+    return hold_reason(root)
+
+
 def receive(args):
     if not args.active_goal:
         return dict(state='idle', requests=[], incidents=open_incidents(args.root.resolve()),
                     context=attach_context(args.root, [], named_task))
     root = args.root.resolve()
+    if reason := schedule_hold(root):
+        return dict(state='paused', reason=reason, requests=[], incidents=[], context=empty_context())
     requests = pending(root, args.endpoint)
     if not requests and args.wait and not args.wake_confirmed:
         time.sleep(args.wait)
+        if reason := schedule_hold(root):
+            return dict(state='paused', reason=reason, requests=[], incidents=[], context=empty_context())
         requests = pending(root, args.endpoint)
     state = 'pending' if requests else ('yield' if args.wake_confirmed else 'wait')
     return dict(state=state, requests=requests, incidents=open_incidents(root), context=attach_context(root, requests, lambda item: named_task(root, item)))

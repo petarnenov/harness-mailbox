@@ -168,6 +168,38 @@ If the current worker responds, the orchestrator requests a checkpoint and verif
 
 Codex workers launched by the team receive the mailbox root and route in their shell commands. While they wait for assignments or replies, `receive_worker.py` checks their registered endpoint for new messages. When dispatch validation returns `takeover_required: true`, the destination worker runs the explicit takeover before continuing the task.
 
+### Set the team's working time
+
+From the orchestrator pane, run `team working-time enable` or ask the orchestrator to enable working time.
+The default calendar is Bulgaria (`Europe/Sofia`), Monday through Friday excluding nationwide public holidays
+and their observed weekdays. The two windows are 08:00–12:00 and 13:00–17:00 (eight hours per working day).
+Start times are inclusive and end times exclusive. The setting is per mailbox and initially off so upgrading
+does not unexpectedly suspend a running team.
+
+```sh
+team working-time status --month 2027-01
+team working-time enable
+team working-time set --windows 09:00-12:00,13:00-16:00
+team working-time set --month 2027-01 --windows 09:00-12:00,13:00-15:00
+team working-time set --day 2027-01-15 --windows 08:00-12:00
+team working-time set --day 2027-01-18 --windows off
+team working-time clear --day 2027-01-18
+team working-time disable
+```
+
+A date override wins over its month, which wins over the base windows; weekends and nationwide holidays always
+win. Use `off` for additional one-off closures and `clear --month YYYY-MM` to remove a monthly override.
+Working minutes are derived from the windows; `status` returns the daily windows and monthly total in minutes.
+`disable` keeps the selections and removes only the schedule hold.
+
+The Linux/WSL team launcher uses the same working-time policy for Claude Code, Codex CLI, and GitHub Copilot CLI.
+When closed, the team blocks new dispatches and worker validation, defers automated wake and receive work, and
+temporarily suspends verified local worker processes and their descendants, without releasing task locks or replacing
+CLI sessions. It resumes the same processes at opening; pre-existing OS suspensions and manual wake controls stay in
+place. The orchestrator remains available for calendar commands. The monitor polls once per second; a local freeze
+does not cancel a provider request or an external action that was already sent. Externally started workers are not
+process-suspended by this launcher. Existing installations must refresh the team scripts before using this command.
+
 ### Switch the orchestrator and watcher
 
 Ask the orchestrator to switch both roles and give each role a harness, model ID and reasoning effort. Supported harnesses are Claude Code, Codex and GitHub Copilot. The command runs from the orchestrator pane of a team started by `team`. Verified live workers keep their panes and assignments, including workers added after the team started. Original worker slots may be empty. The new orchestrator continues the active goal and the watcher reports in Bulgarian in its tmux pane.

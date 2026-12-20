@@ -284,6 +284,9 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
         control["verify_socket"](observed_socket)
         if observed_socket != socket:
             control["remember_socket"](root, observed_socket)
+        if (root / ".mailbox-working-time.json").exists() or (root / ".mailbox-working-time-processes.json").exists():
+            import team_schedule
+            team_schedule.start_if_configured(root)
         if attach_target:
             return observed_socket, coordinator, identity
         control["attach"](observed_socket, coordinator, identity, focus_only=True)
@@ -309,6 +312,9 @@ def main():
     parser.add_argument("--new-team", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--reasoning-effort", help="default reasoning effort for the new team")
     try:
+        if sys.argv[1:2] == ["working-time"]:
+            import team_schedule
+            sys.exit(team_schedule.main(sys.argv[2:]))
         if sys.argv[1:2] and sys.argv[1] in {
             "transition", "transition-status", "transition-resume", "transition-ready",
             "--transition-controller", "--transition-bootstrap",

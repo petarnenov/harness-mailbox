@@ -58,6 +58,17 @@ For an explicit user command to transfer a task to Claude Code, Codex or GitHub 
 
 For an explicit user command to change the harnesses of the orchestrator and watcher together, follow [team harness transition](references/harness-transition.md).
 
+## Set working time
+
+From the orchestrator pane, use `team working-time enable|disable|status|set|clear` for explicit user requests.
+Use `status --month YYYY-MM` to preview daily windows and total minutes; use `set --month YYYY-MM` or
+`set --day YYYY-MM-DD` with `--windows HH:MM-HH:MM,...` for exceptions, or `--windows off` for a closure.
+The default after enabling is Bulgarian working days at 08:00–12:00 and 13:00–17:00 in Europe/Sofia.
+Do not start or continue automated delivery activity when the schedule is closed, including if active-goal receive
+returns `paused`. Return control to the user or configured inbound wake; do not spin, retire suspended workers,
+release locks, rewrite manual wake controls or resend queued assignments. The schedule monitor resumes the verified
+worker processes automatically. When the window opens, reconcile durable messages before sending anything new.
+
 ## Prepare upcoming tasks with available project agents
 
 When the next tasks in the authorized scope are known, proactively use available registered project agents to investigate their current implementation before those tasks become ready for implementation. Check availability through current session evidence; a waiting or idle session may still own unfinished work. Prefer useful preparation over waiting for an unrelated project, without interrupting active work or creating replacement agents.

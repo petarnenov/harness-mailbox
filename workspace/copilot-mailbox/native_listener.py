@@ -175,10 +175,14 @@ class Listener:
     def pending(self, native_id):
         try:
             return self._pending(native_id)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError, ImportError, KeyError):
             return []
 
     def _pending(self, native_id):
+        if os.path.lexists(self.root / ".mailbox-working-time.json"):
+            script = Path(__file__).resolve().parents[1] / ".agents/skills/mailbox-orchestrator/scripts/working_time.py"
+            if runpy.run_path(str(script))["hold_reason"](self.root):
+                return []
         archive = self.root / "archive" / self.route
         if archive.resolve() != archive:
             return []

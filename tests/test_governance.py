@@ -453,7 +453,9 @@ class ReasonTableTests(unittest.TestCase):
                 self.assertNotEqual(governance.OTHER_REASON, governance.reason_label(text))
 
     def test_every_table_prefix_is_written_by_the_gate(self):
-        source = GATE_SOURCE.read_text()
+        calendar_source = GATE_SOURCE.parent / (
+            'workspace/.agents/skills/mailbox-orchestrator/scripts/working_time.py')
+        source = GATE_SOURCE.read_text() + calendar_source.read_text()
         for prefix, _ in governance.REASON_LABELS:
             with self.subTest(prefix=prefix):
                 self.assertIn(prefix.rstrip(': ').rstrip(), source)

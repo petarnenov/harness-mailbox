@@ -398,8 +398,15 @@ def publish_record(folder, name, record):
 
 def run_tick(root, endpoint, now, status_round, *, notify=None):
     """Run the status and work reminder steps; True when this slot was recorded."""
+    schedule = load_wake_module('working_time')
+    if os.path.lexists(root / '.mailbox-working-time.json') and (schedule is None or schedule.hold_reason(root, now)):
+        return False
     tick = make_tick(now, endpoint, status_round)
     name = tick.slot_time.strftime(TICK_NAME_FORMAT)
+    if os.path.lexists(root / '.mailbox-working-time.json'):
+        folder = root / TICK_DIRECTORY
+        if folder.is_dir() and folder.resolve() == folder and os.path.lexists(folder / name):
+            return False
     request = attempt(status_round, 'request', lambda: status_round.request_round(root, endpoint, now))
     previous = attempt(status_round, 'collect',
                        lambda: collect_previous(root, endpoint, tick.previous_slot, status_round))
@@ -456,7 +463,10 @@ def run_loop(root, endpoint, status_round, services, stop):
                 run_tick(root, endpoint, now, status_round)
         except (RunnerError,) + mailbox_failures(status_round):
             pass  # nothing else is written; status shows current_slot_recorded false
-        wait_for_next_slot(status_round.floor_to_slot(now), services, stop)
+        if os.path.lexists(root / '.mailbox-working-time.json'):
+            services.wait(stop, 15)  # A custom opening need not align to a reporting slot.
+        else:
+            wait_for_next_slot(status_round.floor_to_slot(now), services, stop)
 
 
 @contextlib.contextmanager

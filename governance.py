@@ -79,6 +79,8 @@ REASON_LABELS = (
     ('Dispatch receipt is stale: authoritative input fingerprint changed', None),
     ('Dispatch receipt is stale: worker registration changed', None),
     ('Message UUID location changed during validation or is archived/duplicated', None),
+    ('Mailbox working time is unavailable', None),
+    ('Mailbox work is paused outside scheduled working time.', None),
     ('Audit publication failed: ', 'Audit publication failed'),
     ('Message ID must be a canonical UUID', None),
     ('Task dispatch is already being serialized', None),

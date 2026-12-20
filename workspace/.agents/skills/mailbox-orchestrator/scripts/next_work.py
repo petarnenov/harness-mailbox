@@ -120,6 +120,8 @@ def inspect_bound(root, endpoint, completion=None):
     goal = read_goal(root, endpoint)
     if not goal or goal['state'] != 'active':
         return None, summary('no_active_goal')
+    if not work_wake.schedule_open(root):
+        return None, summary('outside_working_time')
     if work_wake.control_state(root, endpoint) != 'active':
         return None, summary('orchestrator_held')
     view = pending.PendingWork(root, endpoint, status_round)
@@ -263,7 +265,8 @@ def _accept_next(root, endpoint, decision, now=None):
             or not status_round.parse_aware(decision.get('decided_at') or decision.get('created_at'))):
         return summary('acceptance_unconfirmed')
     view = pending.PendingWork(root, endpoint, status_round)
-    if not view.registration('orchestrator', endpoint) or work_wake.control_state(root, endpoint) != 'active':
+    if (not work_wake.schedule_open(root) or not view.registration('orchestrator', endpoint)
+            or work_wake.control_state(root, endpoint) != 'active'):
         return summary('coordinator_unavailable')
     selector = selection.Selection(view, None)
     source = selector.corroborate(pending.Record(path, decision), task_id, request_id)

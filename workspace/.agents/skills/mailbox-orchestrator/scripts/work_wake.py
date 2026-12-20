@@ -338,8 +338,15 @@ def notify_host(root, action, reminder, notify, allowed):
         return outcome('unconfirmed', 'unconfirmed', 'host_channel_unavailable')
 
 
+def schedule_open(root):
+    if not os.path.lexists(root / '.mailbox-working-time.json'):
+        return True
+    from working_time import hold_reason
+    return hold_reason(root) is None
+
+
 def controls_allow(root, reminder):
-    return (control_state(root, reminder.get('orchestrator_endpoint')) == 'active' and
+    return (schedule_open(root) and control_state(root, reminder.get('orchestrator_endpoint')) == 'active' and
             control_state(root, reminder['endpoint']) == 'active')
 
 

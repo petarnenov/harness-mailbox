@@ -374,9 +374,16 @@ def stop_managed(root, expected, role=None, *, before_stop=None):
 
 
 def stop_worker(root, current, role):
+    processes = None
+    if (os.path.lexists(root / ".mailbox-working-time.json")
+            or os.path.lexists(root / ".mailbox-working-time-processes.json")):
+        pane = current["owned"][role]
+        processes = plan_processes(root, {"identities": {pane: current["identities"][pane]}, "agents": {}})
     refusal = send_kill_chain(current["socket"], kill_requests(root, current, [role], {}))
     if refusal:
         raise ValueError(refusal)
+    if processes is not None:
+        surviving_processes(processes, current["socket"]).terminate()
 
 
 def stop_team(root, current, roles):
