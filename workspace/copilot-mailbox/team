@@ -170,9 +170,10 @@ def create_team(root, launcher, name, projects, slots, orchestrator, workers):
     environment = []
     for variable in PROFILE_DIRECTORIES:
         environment.extend(["-e", variable + "=" + os.environ.get(variable, "")])
+    channel = "HARNESS_MAILBOX_CLAUDE_CHANNEL=" + ("1" if os.environ.get("HARNESS_MAILBOX_CLAUDE_CHANNEL") == "1" else "")
     initial = tmux("new-session", "-d", "-P", "-F", "#{pane_id} #{socket_path}", "-s", temporary,
                        "-n", "orchestrator", "-c", str(root), "-e", "PATH=" + os.environ["PATH"],
-                       *environment, *arguments).stdout.rstrip("\n")
+                       *environment, "-e", channel, *arguments).stdout.rstrip("\n")
     coordinator, _, socket = initial.partition(" ")
     target = "=" + temporary
     try:
@@ -183,7 +184,8 @@ def create_team(root, launcher, name, projects, slots, orchestrator, workers):
         wait_for_members(temporary, expected)
         for slot, (project, number) in slots.items():
             worker = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", target + ":",
-                          "-n", slot, "-c", str(root), *command, "worker", project, "--worker-number", str(number),
+                          "-n", slot, "-c", str(root), "-e", channel, *command, "worker", project,
+                          "--worker-number", str(number),
                           *workers.participant_args()).stdout.strip()
             expected[worker] = slot
         wait_for_members(temporary, expected)

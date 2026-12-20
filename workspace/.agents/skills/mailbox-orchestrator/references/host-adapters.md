@@ -30,7 +30,7 @@ Use `--orchestrator-model` and `--worker-model` to pass different model IDs, and
 
 The team also opens one `watcher` window per mailbox and stops it with the team. Set its configuration with `--watcher-harness`, `--watcher-model` and `--watcher-effort`. Claude Code is the default and runs `/loop 15m /mailbox-watcher`. Codex and Copilot produce periodic factory reports in the watcher window. Enter the objective in the orchestrator window. For example, ask each selected worker to report its current branch and HEAD commit, then ask the orchestrator to verify the replies. Use the default tmux binding `Ctrl-b` then `w` to visit each participant for any first-run trust prompts. Detach with `Ctrl-b` then `d`. Open `team` again to reconnect, stop a worker or stop the whole team.
 
-Across hosts, a published mailbox file carries the message. A running Copilot mailbox listener can notify its own session. For a recipient without an available notification tool, relay the file path and ask it to check its inbox. A correlated reply confirms receipt. See [Session messaging](#session-messaging) for the host-specific tools.
+Across hosts, a published mailbox file carries the message. Each running inbox listener can notify its own session. For a recipient without an available notification tool, relay the file path and ask it to check its inbox. A correlated reply confirms receipt. See [Session messaging](#session-messaging) for the host-specific tools.
 
 ## Starting Copilot CLI
 
@@ -110,9 +110,15 @@ The dependency gate matches a worker by `session_id` or `agent_id` plus its proj
 - Codex thread tools are often exposed under `mcp__codex_tui`.
 - Claude Code reaches other Claude Code sessions of the same user on the same machine. It cannot read another session's transcript, so confirm receipt through the mailbox reply or the session's direct answer.
 - Copilot CLI sessions started with the mailbox launcher receive local SDK notifications. In manual CLI sessions, use file delivery. Background-agent tools operate within the current session. Publish the message, report `delivery_unconfirmed` and give the operator its exact path to relay. If a later Copilot version exposes session tools, verify them by name and description before relying on them.
-- No host lists or messages sessions of a different host. A mixed fleet (for example a Claude Code orchestrator with Codex workers) is coordinated through mailbox files, with the opted-in Copilot listener handling its own inbox and the user relaying paths for receivers without a notification transport. A session being invisible to your host is a visibility limit, not evidence that it is absent.
+- No host lists or messages sessions of a different host. A mixed fleet (for example a Claude Code orchestrator with Codex workers) is coordinated through mailbox files, with each participant listening to its own inbox when available and the user relaying paths for receivers without a notification transport. A session being invisible to your host is a visibility limit, not evidence that it is absent.
 
-The native Codex and Claude launchers use the CLI directly and install no inbox listener. While awaiting an event for an active objective, follow the bounded receive loop in the orchestrator skill unless a mechanism verified for this receiving session can wake it for that event. A same-host wait tool can be used during the turn, but a worker’s notification capability does not establish inbound wake for the coordinator. Registration alone finishes after inventory.
+### Native inbox listeners
+
+The Codex launcher checks its private app-server for the loaded main thread. A busy session is retried when idle. For Claude Code, set `HARNESS_MAILBOX_CLAUDE_CHANNEL=1` when launching the team to opt into the local stdio MCP server via `--dangerously-load-development-channels server:mailbox`. Review Claude's trust prompt. Channel availability depends on the CLI and organization policy. The factory watcher receives no inbox listener.
+
+Inspect existing messages on startup. Listeners watch new files under `inbox/<route>/` for the registered endpoint, group message IDs and leave mailbox records intact. They respect endpoint holds. A notification grants no authority. Apply the same addressing, registration and dispatch checks as for manual receipt. A local channel write alone does not confirm a turn.
+
+While awaiting an event for an active objective, follow the bounded receive loop in the orchestrator skill unless a mechanism verified for this receiving session can wake it for that event. A same-host wait tool can be used during the turn, but a worker’s notification capability does not establish inbound wake for the coordinator. Registration alone finishes after inventory.
 
 
 ## Scheduled work reminders

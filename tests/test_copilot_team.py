@@ -43,9 +43,11 @@ class TeamFixture(unittest.TestCase):
         self.addCleanup(self.server.close)
         self.binary = self.plugin / 'team'
 
-    def invoke(self, *args, inside_tmux=False, missing=None, interactive=True, pane=None):
+    def invoke(self, *args, inside_tmux=False, missing=None, interactive=True, pane=None, channel=None):
         errors = io.StringIO()
         environment = {'PATH': os.defpath}
+        if channel is not None:
+            environment['HARNESS_MAILBOX_CLAUDE_CHANNEL'] = channel
         if inside_tmux:
             environment['TMUX'] = f'{self.server.socket_path},123,0'
         if pane is not None:
@@ -78,6 +80,16 @@ class TeamFixture(unittest.TestCase):
 
 
 class CopilotTeamTests(TeamFixture):
+    def test_channel_opt_in_is_forwarded_to_each_participant_pane(self):
+        code, errors, _ = self.invoke('alpha', channel='1')
+        self.assertEqual(code, 0, errors)
+        panes = [call for call in self.server.calls
+                 if call[0] in ('new-session', 'new-window') and not is_watcher_window(call)]
+        self.assertEqual(len(panes), 2)
+        for pane in panes:
+            self.assertIn('HARNESS_MAILBOX_CLAUDE_CHANNEL=1', pane)
+            self.assertEqual(pane[pane.index('HARNESS_MAILBOX_CLAUDE_CHANNEL=1') - 1], '-e')
+
     def test_repeated_project_starts_distinct_workers_with_one_coordinator_and_project_scope(self):
         code, errors, attached = self.invoke('alpha', 'beta.v2', 'alpha')
         self.assertEqual(code, 0, errors)
