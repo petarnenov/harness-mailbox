@@ -115,7 +115,10 @@ class NativeListenerTests(unittest.TestCase):
             for message in messages:
                 writer.write((json.dumps(dict(message, jsonrpc='2.0')) + '\n').encode())
             writer.close()
-            claude_listener.serve(listener, self.route, SESSION, reader, output)
+            with (patch.object(claude_listener.time, 'monotonic', return_value=100),
+                  patch.object(claude_listener.select, 'select', wraps=claude_listener.select.select) as select):
+                claude_listener.serve(listener, self.route, SESSION, reader, output)
+            self.assertEqual(select.call_args.args[3], 15)
         init, ping, unsupported, event = map(json.loads, output.getvalue().splitlines())
         self.assertEqual(init['result']['capabilities'], {'experimental': {'claude/channel': {}}})
         self.assertEqual(ping['result'], {})
@@ -189,6 +192,14 @@ class NativeListenerTests(unittest.TestCase):
             codex_wake.poll_inbox(listener, socket, self.root)
             self.assertEqual(notify.call_count, 2)
             self.assertEqual(listener.pending(SESSION), [])
+
+    def test_codex_waits_fifteen_seconds_between_polls(self):
+        with patch.object(codex_wake, 'threading') as threads:
+            stop = threads.Event.return_value
+            stop.wait.return_value = True
+            with codex_wake.inbox_listener(self.root, self.route, self.root, self.root / 'app.sock'):
+                threads.Thread.call_args.kwargs['target']()
+            stop.wait.assert_called_once_with(15)
 
     def test_codex_watcher_is_bound_to_launch_lifetime(self):
         before = set(threading.enumerate())

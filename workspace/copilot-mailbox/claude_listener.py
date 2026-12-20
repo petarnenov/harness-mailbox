@@ -36,7 +36,7 @@ def respond(request, output):
     send(output, id=request["id"], result=result)
 
 
-def serve(listener, route, endpoint, source, output, interval=2):
+def serve(listener, route, endpoint, source, output, interval=Listener.POLL_SECONDS):
     initialized = ready = False
     buffer = bytearray()
     deadline = time.monotonic()

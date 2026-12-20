@@ -489,7 +489,7 @@ def inbox_listener(root, route, cwd, endpoint):
     done = threading.Event()
 
     def watch():
-        while not done.wait(2):
+        while not done.wait(listener.POLL_SECONDS):
             try:
                 poll_inbox(listener, endpoint, cwd)
             except (AppServerError, OSError, ValueError, RuntimeError):

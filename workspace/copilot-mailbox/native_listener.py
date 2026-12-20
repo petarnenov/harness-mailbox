@@ -114,6 +114,8 @@ def prompt(route, ids):
 
 
 class Listener:
+    POLL_SECONDS = 15
+
     def __init__(self, root, route, harness="claude"):
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", route):
             raise ValueError("Invalid mailbox route")

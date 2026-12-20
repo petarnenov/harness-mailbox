@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import timers from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -306,6 +308,20 @@ test('an offline coordinator recovers its own correlated reply and leaves other 
   await writeFile(original, JSON.stringify(registration({ from_session_id: COORDINATOR })));
   await receiver.poll();
   assertPointer(notifications, 'orchestrator', REPLY);
+});
+
+test('the receive loop waits 15 seconds by default', async t => {
+  const { receiver } = await relay(await mailbox(t));
+  const stop = new AbortController();
+  const sleep = t.mock.method(timers, 'setTimeout', async () => stop.abort());
+  try {
+    syncBuiltinESMExports();
+    await receiver.run({ signal: stop.signal });
+    assert.equal(sleep.mock.calls[0].arguments[0], 15_000);
+  } finally {
+    sleep.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('the receive loop retries after an SDK error and stops when its session closes', async t => {

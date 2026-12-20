@@ -369,7 +369,7 @@ export async function createRelay({ root, route, cwd, sessionId, send, startedAt
     }
   }
 
-  async function run({ signal, intervalMs = 2000, warn = () => {}, beforePoll } = {}) {
+  async function run({ signal, intervalMs = 15_000, warn = () => {}, beforePoll } = {}) {
     let delay = intervalMs;
     while (!signal?.aborted) {
       let failed = false;
