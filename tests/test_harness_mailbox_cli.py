@@ -1,6 +1,8 @@
 """Exercise the installed agent CLI from another directory without providers or Docker."""
 
+import base64
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -8,6 +10,8 @@ import runpy
 import sys
 from pathlib import Path
 import subprocess
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -88,6 +92,33 @@ class InstalledCLI(unittest.TestCase):
         self.assertIn('Skipped harness-mailbox', result.stderr)
         self.assertEqual((self.bin / 'team').resolve(), self.root / 'team')
         self.assertFalse(conflict.is_symlink())
+        doctor = subprocess.run(['sh', str(self.root / 'install-team.sh'), '--check'], cwd=self.other_cwd,
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        self.assertIn('OK: team launcher and PATH', doctor.stdout)
+
+    def test_cli_refresh_refuses_a_live_runner_and_path_conflict_before_writing(self):
+        launcher = self.root / 'harness-mailbox'
+        original = launcher.read_bytes()
+        launcher.write_bytes(original + b'\n# installed version sentinel\n')
+        lock = self.root / '.status-round-runner.lock'
+        with lock.open('w') as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            busy = subprocess.run(['make', 'install-cli', f'MAILBOX_ROOT={self.root}'], cwd=APP,
+                                  env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertIn('active mailbox team or runner', busy.stderr)
+        self.assertTrue(launcher.read_bytes().endswith(b'# installed version sentinel\n'))
+
+        conflict = self.bin / 'harness-mailbox'
+        conflict.unlink()
+        conflict.write_text('#!/bin/sh\nexit 0\n')
+        conflict.chmod(0o755)
+        result = subprocess.run(['make', 'install-cli', f'MAILBOX_ROOT={self.root}'], cwd=APP,
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Another harness-mailbox command', result.stderr)
+        self.assertTrue(launcher.read_bytes().endswith(b'# installed version sentinel\n'))
 
     def test_capabilities_and_all_declared_help_work_without_a_mailbox(self):
         result = subprocess.run([str(SCRIPT), 'capabilities'], cwd=self.other_cwd,
@@ -125,10 +156,44 @@ class InstalledCLI(unittest.TestCase):
         backend.chmod(0o700)
         result = self.json_call('team', 'start', 'demo', '--objective', 'unchanged; literal',
                                 '--orchestrator-harness', 'codex', '--worker-harness', 'copilot')
-        self.assertEqual(result['data'], ['--detach', 'demo', '--objective', 'unchanged; literal',
+        self.assertEqual(result['data'], ['--new-team', '--detach', 'demo', '--objective', 'unchanged; literal',
                                           '--orchestrator-harness', 'codex', '--worker-harness', 'copilot'])
         result = self.json_call('team', 'start', '--attach', 'demo', code=2)
         self.assertEqual(result['error']['code'], 'interactive_required')
+        attached = self.cli('team', 'start', '--attach', 'transition-status')
+        self.assertEqual(json.loads(attached.stdout), ['--new-team', 'transition-status'])
+
+    def test_machine_metadata_and_transition_status_are_json(self):
+        for args in (('--version',), ('--help',), ('team', 'status', '--help'), ('orchestrator', 'task', '--help')):
+            with self.subTest(args=args):
+                self.assertIsInstance(self.json_call(*args)['data'], dict)
+        self.assertEqual(self.json_call('team', 'transition-status')['data'], {'transition': None})
+        journal = self.root / '.copilot-mailbox-transition.json'
+        journal.write_text(json.dumps({'id': MISSING, 'phase': 'held'}))
+        journal.chmod(0o600)
+        self.assertEqual(self.json_call('team', 'transition-status')['data'],
+                         {'transition': {'id': MISSING, 'phase': 'held'}})
+        raw = self.cli('team', 'transition-status')
+        self.assertEqual(raw.stdout.strip(), MISSING + ' held')
+
+    def test_closed_calendar_blocks_initial_objectives_before_launch(self):
+        day = datetime.now(ZoneInfo('Europe/Sofia')).date().isoformat()
+        schedule = self.root / '.mailbox-working-time.json'
+        schedule.write_text(json.dumps({'enabled': True, 'windows': '08:00-12:00', 'months': {}, 'days': {day: 'off'}}))
+        schedule.chmod(0o600)
+        tmux = self.bin / 'tmux'
+        tmux.write_text('#!/bin/sh\ncase "$1" in has-session) exit 1 ;; esac\ntouch unexpected-tmux\nexit 9\n')
+        tmux.chmod(0o755)
+        options = ['--objective', 'must not run outside working time']
+        managed = self.cli('team', 'start', 'demo', *options)
+        self.assertNotEqual(managed.returncode, 0)
+        self.assertIn('outside scheduled working time', managed.stderr)
+        standalone = subprocess.run([str(self.root / 'copilot-mailbox/start'), 'orchestrator', *options],
+                                    cwd=self.other_cwd, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(standalone.returncode, 0)
+        self.assertIn('outside scheduled working time', standalone.stderr)
+        self.assertFalse((self.other_cwd / 'unexpected-tmux').exists())
+        self.assertFalse((self.root / '.copilot-mailbox-orchestrator.lock').exists())
 
     def test_machine_errors_are_single_json_and_no_native_raw_stderr(self):
         payload = self.json_call('orchestrator', 'task', '--root', '/tmp', '--project', 'demo',
@@ -174,7 +239,7 @@ class ManagedLauncher(unittest.TestCase):
         namespace = runpy.run_path(str(entry))['create_team'].__globals__
         captured = []
         root = Path('/tmp/synthetic mailbox')
-        objective = 'literal ~/path and $(command); no expansion'
+        objective = 'literal ~/path and $(command)\\;'
 
         def fake_tmux(*args, **kwargs):
             captured.append(args)
@@ -193,5 +258,20 @@ class ManagedLauncher(unittest.TestCase):
                                      role('claude', None, None), objective=objective)
         new_session = next(value for value in captured if value[0] == 'new-session')
         new_worker = next(value for value in captured if value[0] == 'new-window')
-        self.assertEqual(new_session[new_session.index('--objective') + 1], objective)
-        self.assertNotIn('--objective', new_worker)
+        encoded = next(arg for arg in new_session if arg.startswith('--objective-b64='))
+        self.assertEqual(base64.urlsafe_b64decode(encoded.split('=', 1)[1]).decode(), objective)
+        self.assertFalse(any(arg.endswith(';') for arg in new_session))
+        self.assertFalse(any(arg.startswith('--objective') for arg in new_worker))
+        team_token = next(args[-1] for args in captured if '@mailbox_team_token' in args)
+        self.assertRegex(team_token, r'^[0-9a-f]{32}$')
+
+        launch = namespace['launch_pane']
+        observed = []
+        launcher = root / 'copilot-mailbox' / 'start'
+        fake_provider = {'main': lambda **kwargs: observed.extend(sys.argv)}
+        arguments = new_session[new_session.index('--launch-pane'):]
+        with patch.object(sys, 'argv', [str(entry), *arguments]), patch.dict(
+                os.environ, {'TMUX_PANE': '%1'}), patch('runpy.run_path', return_value=fake_provider):
+            launch(launcher)
+        self.assertEqual(observed[:3], [str(launcher), 'orchestrator', '--objective=' + objective])
+        self.assertIn('--harness', observed)

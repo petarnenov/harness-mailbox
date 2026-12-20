@@ -86,6 +86,12 @@ def response(ok, data=None, code=None, message=None):
 class Parser(argparse.ArgumentParser):
     machine = False
 
+    def _print_message(self, message, file=None):
+        if self.machine and message:
+            response(True, {'text': message.rstrip()})
+        else:
+            super()._print_message(message, file)
+
     def error(self, _message):
         if self.machine:
             response(False, code='invalid_arguments', message=USAGE)
@@ -276,7 +282,9 @@ def main(argv=None):
                 if command == 'start':
                     if attached_start and '--detach' in extras:
                         parser.error(USAGE)
-                    flags = extras if attached_start else ['--detach', *extras]
+                    flags = ['--new-team', *extras] if attached_start else ['--new-team', '--detach', *extras]
+                elif command == 'transition-status' and args.json:
+                    flags = [*flags, '--json']
                 return execute(root / 'copilot-mailbox/team', flags, machine=args.json)
             return manage_team(root, command, getattr(args, 'worker', None), args.json)
         if command == 'start':

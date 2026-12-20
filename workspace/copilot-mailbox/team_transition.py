@@ -832,7 +832,9 @@ def cli(root, argv):
                 parser.add_argument(f"--{role}-{key}", required=True)
         begin(root, parser.parse_args(argv[1:]))
         return
-    if command != "transition-status":
+    if command == "transition-status":
+        parser.add_argument("--json", action="store_true", help="print structured transition status")
+    else:
         parser.add_argument("id", type=lambda value: str(uuid.UUID(value)))
     if command == "transition-ready":
         parser.add_argument("challenge")
@@ -844,6 +846,14 @@ def cli(root, argv):
         return
     operation = read_operation(root)
     if command == "transition-status":
+        if args.json:
+            status = None
+            if operation is not None:
+                status = {"id": operation["id"], "phase": operation["phase"]}
+                if operation["phase"] == "committed":
+                    status["coordinator_endpoint"] = str(uuid.UUID(operation["coordinator_endpoint"]))
+            print(json.dumps({"transition": status}))
+            return
         if operation is None:
             print("No harness transition recorded.")
         elif operation["phase"] == "committed":

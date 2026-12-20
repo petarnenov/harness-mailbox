@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Open the mailbox coordinator and its project workers in one terminal."""
 import argparse
+import base64
 import fcntl
 import hashlib
 import json
@@ -80,6 +81,13 @@ def launch_pane(launcher):
     # Run the same CLI entry point in this pane. Its callback is reached after
     # project validation and, for the coordinator, after winning the lock.
     sys.argv = [str(launcher), *sys.argv[2:]]
+    if sys.argv[1:2] == ["orchestrator"] and sys.argv[2:3] and sys.argv[2].startswith("--objective-b64="):
+        payload = sys.argv[2].split("=", 1)[1]
+        try:
+            objective = base64.b64decode(payload, altchars=b"-_", validate=True).decode("utf-8")
+        except (ValueError, UnicodeError) as error:
+            raise StartupError("Invalid initial objective.") from error
+        sys.argv[2] = "--objective=" + objective
     pane = os.environ.get("TMUX_PANE", "")
     for variable in PROFILE_DIRECTORIES:
         if os.environ.get(variable) == "":
@@ -164,9 +172,12 @@ def create_team(root, launcher, name, projects, slots, orchestrator, workers, *,
     token = uuid.uuid4().hex
     temporary = "copilot-start-" + token
     command = [str(launcher.with_name("team")), "--launch-pane"]
-    arguments = [*command, "orchestrator", *orchestrator.participant_args()]
+    arguments = [*command, "orchestrator"]
     if objective is not None:
-        arguments.extend(["--objective", objective])
+        # Keep punctuation out of the tmux command vector, then restore the exact text inside the pane.
+        encoded_objective = base64.urlsafe_b64encode(objective.encode("utf-8")).decode("ascii")
+        arguments.append("--objective-b64=" + encoded_objective)
+    arguments.extend(orchestrator.participant_args())
     for project in projects:
         arguments.extend(["--project", project])
     # An existing tmux server may have inherited PATH before Copilot was installed.
@@ -265,6 +276,10 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
         if not exists:
             if committed:
                 raise StartupError("The committed harness team is no longer available.")
+            if objective is not None and os.path.lexists(root / ".mailbox-working-time.json"):
+                import team_schedule
+                if reason := team_schedule.objective_hold(root):
+                    raise StartupError(reason)
             options = {"objective": objective} if objective is not None else {}
             socket = create_team(root, launcher, name, unique_projects, slots, orchestrator, workers, **options)
         else:

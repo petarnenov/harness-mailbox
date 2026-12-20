@@ -7,7 +7,12 @@ package=$(CDPATH='' cd -P "$(dirname "$0")" && pwd -P)
 mailbox=$package
 check=0
 cli_only=0
+cli_preflight=0
 if [ "${1:-}" = --cli-only ]; then cli_only=1; fi
+if [ "${1:-}" = --check-cli-path ]; then
+    cli_preflight=1
+    mailbox=${2:?Missing mailbox path}
+fi
 if [ "${1:-}" = --check ]; then
     check=1
     if [ -n "${2:-}" ]; then mailbox=$2; fi
@@ -17,6 +22,19 @@ bin="$HOME/.local/bin"
 link="$bin/team"
 cli_launcher="$mailbox/harness-mailbox"
 cli_link="$bin/harness-mailbox"
+
+cli_conflict() {
+    cli_existing=$(command -v harness-mailbox || :)
+    { [ -n "$cli_existing" ] && ! [ "$cli_existing" -ef "$cli_launcher" ]; } ||
+    { { [ -e "$cli_link" ] || [ -L "$cli_link" ]; } &&
+        ! { [ -L "$cli_link" ] && [ ! -e "$cli_link" ]; } &&
+        ! [ "$cli_link" -ef "$cli_launcher" ]; }
+}
+
+if [ "$cli_preflight" = 1 ]; then
+    if cli_conflict; then fail 'Another harness-mailbox command already uses the requested path.'; fi
+    exit 0
+fi
 cli_present=0
 if [ -x "$cli_launcher" ] && [ -f "$cli_launcher" ]; then cli_present=1; fi
 if [ "$cli_only" = 1 ] && [ "$cli_present" = 0 ]; then
@@ -60,23 +78,12 @@ existing=$(command -v team || :)
 if [ "$cli_only" = 0 ] && [ -n "$existing" ] && ! [ "$existing" -ef "$launcher" ]; then
     fail 'Another team command is already on your PATH.'
 fi
-cli_existing=$(command -v harness-mailbox || :)
-if [ "$cli_present" = 1 ]; then
-    if { [ -n "$cli_existing" ] && ! [ "$cli_existing" -ef "$cli_launcher" ]; } ||
-        { { [ -e "$cli_link" ] || [ -L "$cli_link" ]; } &&
-            ! { [ -L "$cli_link" ] && [ ! -e "$cli_link" ]; } &&
-            ! [ "$cli_link" -ef "$cli_launcher" ]; }; then
-        [ "$cli_only" = 0 ] && [ "$check" = 0 ] ||
-            fail 'Another harness-mailbox command already uses the requested path.'
-        printf '%s\n' 'Skipped harness-mailbox: the command path is already in use.' >&2
-        cli_present=0
-    fi
+if [ "$cli_present" = 1 ] && [ "$check" = 0 ] && cli_conflict; then
+    [ "$cli_only" = 0 ] || fail 'Another harness-mailbox command already uses the requested path.'
+    printf '%s\n' 'Skipped harness-mailbox: the command path is already in use.' >&2
+    cli_present=0
 fi
 if [ "$check" = 1 ]; then
-    if [ "$cli_present" = 1 ]; then
-        [ "$cli_link" -ef "$cli_launcher" ] && [ -n "$cli_existing" ] ||
-            fail 'harness-mailbox is missing from the current PATH. Run make setup and open a new terminal.'
-    fi
     [ "$link" -ef "$launcher" ] || fail 'The team command is missing or belongs to another mailbox. Run make setup.'
     [ -n "$existing" ] || fail 'team is installed outside the current PATH. Open a new terminal after make setup.'
     if [ -n "${WSL_DISTRO_NAME:-}" ]; then windows_command; fi

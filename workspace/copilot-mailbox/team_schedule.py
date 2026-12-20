@@ -33,6 +33,11 @@ UNSUPPORTED = 'Worker suspension requires a Linux or WSL team with pidfd support
 INTERVAL = 1.0
 
 
+def objective_hold(root):
+    """Apply the same calendar to provider startup and mailbox dispatch."""
+    return policy.hold_reason(root)
+
+
 def require_orchestrator(root, team, environ=os.environ):
     coordinator = team and team['panes'].get('orchestrator')
     if (not coordinator or not team['can_stop'] or environ.get('HARNESS_MAILBOX_ROUTE') != 'orchestrator'

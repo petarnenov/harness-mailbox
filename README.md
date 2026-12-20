@@ -141,8 +141,9 @@ The dashboard is independent of the agent host. Codex, Claude Code, GitHub Copil
 ## Agent-first CLI
 
 The separate `harness-mailbox` command works from any directory. The existing `team` command still opens the
-same interactive picker. `make setup` installs both; to add only the standalone command for an already configured
-mailbox, without Docker or starting any services, run:
+same interactive picker. `make setup` installs both. To install the standalone command for a configured mailbox
+without Docker or starting services, stop any active team and run the following. The CLI installer refreshes the
+mailbox's companion scripts while it is idle; it does not replace the legacy `team` command on PATH.
 
 ```sh
 make install-cli MAILBOX_ROOT=/absolute/path/to/mailbox
@@ -170,8 +171,10 @@ stdout with `schema_version`, `ok`, and `data` or `error`; stderr from delegated
 that object. The process preserves the child exit status. Inspect the returned business result as well as the
 exit status: an empty inbox, an ineligible task, and a successfully published assignment are different results.
 
-`team start` detaches by default; add `--attach` for terminal use or `--objective TEXT` when starting a new team.
-The command uses the selected, already installed harnesses and does not sign in for the user. For manual
+`harness-mailbox team start` starts a fresh team detached by default; it refuses to replace or silently reuse
+an existing team. Add `--attach` to attach after startup or `--objective TEXT` to supply initial work.
+An initial objective is refused while the working-time policy is closed or unavailable. The command uses the
+selected, already installed harnesses and does not sign in for the user. For manual
 interaction use `team ui`, `team reconnect`, or `orchestrator start` under `harness-mailbox`. Schedule and harness
 transition commands still require the appropriate existing team context. Manual `orchestrator pause` /
 `resume` change the existing wake hold; they do not replace the scheduled worker suspension feature.

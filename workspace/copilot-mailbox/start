@@ -419,6 +419,15 @@ def main(on_ready=None, *, managed=False, transition_prompt=None, transition_cla
             parser.exit(2, "These Copilot options require --harness copilot.\n")
     plugin = Path(__file__).resolve().parent
     root = plugin.parent
+    if not worker and not watcher and args.objective is not None and not transition_prompt:
+        if os.path.lexists(root / ".mailbox-working-time.json"):
+            try:
+                import team_schedule
+                reason = team_schedule.objective_hold(root)
+            except (ImportError, OSError, ValueError, RuntimeError):
+                reason = "Mailbox working time is unavailable. Check the schedule settings."
+            if reason:
+                parser.exit(1, reason + "\n")
     route = args.project if worker else args.role
     if worker and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", route) or route.casefold() == "orchestrator"):
         parser.exit(2, "Choose a project ID from projects.json.\n")
