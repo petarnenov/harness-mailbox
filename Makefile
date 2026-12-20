@@ -5,7 +5,7 @@ PROJECT_NAME ?= mailbox-dashboard
 NODE_IMAGE ?= node:22-alpine
 export DOCKER PROJECT_NAME NODE_IMAGE
 
-.PHONY: help setup setup-mailbox doctor doctor-deps up start down stop restart telemetry-up telemetry-down build logs status health demo tools test lint check coverage
+.PHONY: help setup setup-mailbox install-cli doctor doctor-deps up start down stop restart telemetry-up telemetry-down build logs status health demo tools test lint check coverage
 
 help: ## Show the supported workflow commands
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  make %-14s %s\n", $$1, $$2}' Makefile
@@ -15,6 +15,9 @@ setup: ## Install team, prepare the mailbox and build the dashboard
 
 setup-mailbox: ## Prepare an additional team mailbox selected by MAILBOX_ROOT
 	@sh scripts/workflow.sh setup-mailbox
+
+install-cli: ## Install the CLI for an existing MAILBOX_ROOT without starting services
+	@sh scripts/install-cli.sh
 
 doctor: ## Check team, PATH, Docker and mailbox configuration without changes
 	@sh scripts/workflow.sh doctor

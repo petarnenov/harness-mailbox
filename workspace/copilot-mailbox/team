@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -154,7 +155,7 @@ def settings_for(args, role):
     return RoleSettings(harness, model, getattr(args, role + "_effort") or args.reasoning_effort)
 
 
-def create_team(root, launcher, name, projects, slots, orchestrator, workers):
+def create_team(root, launcher, name, projects, slots, orchestrator, workers, *, objective=None):
     for harness in dict.fromkeys((orchestrator.harness, workers.harness)):
         if not shutil.which(harness):
             raise StartupError(f"Could not find {harness} on PATH.")
@@ -164,6 +165,8 @@ def create_team(root, launcher, name, projects, slots, orchestrator, workers):
     temporary = "copilot-start-" + token
     command = [str(launcher.with_name("team")), "--launch-pane"]
     arguments = [*command, "orchestrator", *orchestrator.participant_args()]
+    if objective is not None:
+        arguments.extend(["--objective", objective])
     for project in projects:
         arguments.extend(["--project", project])
     # An existing tmux server may have inherited PATH before Copilot was installed.
@@ -222,7 +225,7 @@ def ensure_watcher(root, launcher, name, socket, settings):
 
 
 def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_target=False,
-               watcher=RoleSettings("claude", None, None)):
+               watcher=RoleSettings("claude", None, None), objective=None):
     launcher = root / "copilot-mailbox" / "start"
     if not launcher.is_file() or not os.access(launcher, os.X_OK):
         raise StartupError("The copilot-mailbox/start launcher is missing or cannot be executed.")
@@ -262,7 +265,8 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
         if not exists:
             if committed:
                 raise StartupError("The committed harness team is no longer available.")
-            socket = create_team(root, launcher, name, unique_projects, slots, orchestrator, workers)
+            options = {"objective": objective} if objective is not None else {}
+            socket = create_team(root, launcher, name, unique_projects, slots, orchestrator, workers, **options)
         else:
             if new_team:
                 raise StartupError("Another team just started. Open team again to connect.")
@@ -310,6 +314,8 @@ def main():
         parser.add_argument(f"--{role}-model")
         parser.add_argument(f"--{role}-effort")
     parser.add_argument("--new-team", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--detach", action="store_true", help="start without attaching to the terminal")
+    parser.add_argument("--objective", help="initial objective for a new orchestrator")
     parser.add_argument("--reasoning-effort", help="default reasoning effort for the new team")
     try:
         if sys.argv[1:2] == ["working-time"]:
@@ -332,15 +338,20 @@ def main():
             launch_pane(Path(__file__).resolve().with_name("start"))
             return
         args = parser.parse_args()
-        if not sys.stdin.isatty():
+        if not args.detach and not sys.stdin.isatty():
             raise StartupError("Run this command in an interactive terminal.")
         if not shutil.which("tmux"):
             raise StartupError("Install tmux to run the team in a shared terminal.")
         root = Path(__file__).resolve().parent.parent
+        options = {"objective": args.objective} if args.objective is not None else {}
         target = setup_team(root, args.projects, settings_for(args, "orchestrator"),
-                            settings_for(args, "worker"), args.new_team, attach_target=True,
+                            settings_for(args, "worker"), args.new_team or args.objective is not None,
+                            attach_target=True, **options,
                             watcher=RoleSettings(args.watcher_harness, args.watcher_model, args.watcher_effort))
-        control["attach"](*target)
+        if args.detach:
+            print(json.dumps({"running": True, "attached": False}))
+        else:
+            control["attach"](*target)
     except StartupError as error:
         parser.exit(1, str(error) + "\n")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):

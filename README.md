@@ -138,6 +138,48 @@ The sticky header contains eight page tabs: **Overview**, **Dependencies**, **Ta
 
 The dashboard is independent of the agent host. Codex, Claude Code, GitHub Copilot or another local tool can produce the same JSON snapshots using the contract below; the application only reads files. The workspace skills define discovery and message delivery for each host. The displayed agent effort model is a planning convention, not a connection to an agent or billing API.
 
+## Agent-first CLI
+
+The separate `harness-mailbox` command works from any directory. The existing `team` command still opens the
+same interactive picker. `make setup` installs both; to add only the standalone command for an already configured
+mailbox, without Docker or starting any services, run:
+
+```sh
+make install-cli MAILBOX_ROOT=/absolute/path/to/mailbox
+harness-mailbox --help
+harness-mailbox capabilities
+```
+
+Open a new terminal if `~/.local/bin` was not on PATH. Use the command in the installing WSL distribution on
+Windows. The existing native Windows `team` shortcut is unchanged.
+
+```sh
+harness-mailbox --json team status
+harness-mailbox --json team start demo --orchestrator-harness codex --worker-harness copilot
+harness-mailbox --json orchestrator task --project demo "Validate the sample build"
+harness-mailbox --json orchestrator sessions inventory
+harness-mailbox --json orchestrator receive --endpoint UUID --active-goal --wait 60
+harness-mailbox --json orchestrator dispatch --task tasks/demo/TASK_UUID.json --worker-id WORKER_UUID
+harness-mailbox --mailbox /absolute/path/to/another-mailbox --json orchestrator status
+```
+
+Place the global options before the command group. The mailbox selection order is `--mailbox`,
+`HARNESS_MAILBOX_ROOT`, then the installed default. Use `capabilities` to discover command paths, argument
+forms, and whether a command supports noninteractive JSON. For automation, `--json` returns one object on
+stdout with `schema_version`, `ok`, and `data` or `error`; stderr from delegated programs is not copied into
+that object. The process preserves the child exit status. Inspect the returned business result as well as the
+exit status: an empty inbox, an ineligible task, and a successfully published assignment are different results.
+
+`team start` detaches by default; add `--attach` for terminal use or `--objective TEXT` when starting a new team.
+The command uses the selected, already installed harnesses and does not sign in for the user. For manual
+interaction use `team ui`, `team reconnect`, or `orchestrator start` under `harness-mailbox`. Schedule and harness
+transition commands still require the appropriate existing team context. Manual `orchestrator pause` /
+`resume` change the existing wake hold; they do not replace the scheduled worker suspension feature.
+
+The CLI delegates to the existing mailbox gates and execution receipts rather than authorizing new work by
+itself. Creating a task does not dispatch it; setting a goal does not grant G1/G2 approval. The existing task
+transfer, approval, and Jira/AIO integration procedures and controls remain in effect.
+
 ## Run a team
 
 1. Open a terminal and type `team`. Choose the default mailbox, a mailbox from the list, **Browse for a mailbox**, or **Create mailbox**. To create one, enter a name and confirm. The team menu opens for that mailbox.

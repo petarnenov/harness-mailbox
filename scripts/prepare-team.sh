@@ -43,7 +43,7 @@ fi
 
 # Only ship package files. The source checkout can also contain caches or local configuration.
 ensure_dir copilot-mailbox/extensions/mailbox
-for file in team install-team.sh copilot-mailbox/start copilot-mailbox/team copilot-mailbox/team_control.py copilot-mailbox/team_stop.py \
+for file in team harness-mailbox install-team.sh copilot-mailbox/start copilot-mailbox/team copilot-mailbox/team_control.py copilot-mailbox/team_stop.py \
     copilot-mailbox/codex_wake.py copilot-mailbox/native_listener.py copilot-mailbox/claude_listener.py \
     copilot-mailbox/team_transition.py copilot-mailbox/team_schedule.py \
     copilot-mailbox/transition_identity.py copilot-mailbox/transitioned_watcher.py \

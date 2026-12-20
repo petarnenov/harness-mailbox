@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Command-line entry point for team management and mailbox orchestration."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+DEFAULT_ROOT = Path(__file__).resolve().parent
+SCRIPTS = Path('.agents/skills/mailbox-orchestrator/scripts')
+USAGE = 'Invalid command. Run harness-mailbox --help.'
+UNAVAILABLE = 'Cannot open the selected mailbox. Check --mailbox and run make setup-mailbox.'
+TEAM_ERROR = 'The team could not be managed. Check its status and verify the selected mailbox.'
+SCHEMA_VERSION = 1
+CLI_VERSION = "1.0.0"
+INTERACTIVE = {('team', name) for name in ('ui', 'reconnect', 'transition', 'transition-resume')}
+INTERACTIVE.add(('orchestrator', 'start'))
+TEAM_PASSTHROUGH = {
+    'start': 'Start a managed team with explicit projects and harnesses',
+    'working-time': 'Manage the working calendar from the orchestrator pane',
+    'transition': 'Switch the orchestrator and watcher harnesses',
+    'transition-status': 'Inspect the current harness transition',
+    'transition-resume': 'Continue the existing harness transition',
+}
+ORCHESTRATOR = {
+    'receive': ('receive.py', (), 'Read the orchestrator inbox'),
+    'task': ('new_task.py', (), 'Create a task without dispatching it'),
+    'context': ('context_pack.py', (), 'Read the context for a task or Jira issue'),
+    'check': ('dispatch_task.py', ('check',), 'Check dependency eligibility without dispatching'),
+    'dispatch': ('dispatch_task.py', ('dispatch',), 'Publish a gated assignment'),
+    'validate': ('dispatch_task.py', ('validate',), 'Validate an exact existing execution envelope'),
+    'goal': ('next_work.py', ('goal',), 'Set the ordered scope for a goal'),
+    'clear-goal': ('next_work.py', ('clear',), 'Clear the current goal'),
+    'next-work': ('next_work.py', (), 'Inspect or allocate authorized next work'),
+    'decision': ('next_work.py', ('decision',), 'Publish a prepared decision'),
+    'sessions': ('reconcile_sessions.py', (), 'Inventory or reconcile worker sessions'),
+    'status-round': ('status_round.py', (), 'Request or collect a worker status round'),
+    'runner': ('status_round_runner.py', (), 'Manage the background status/wake runner'),
+    'status': ('status_round_runner.py', ('status',), 'Read the background orchestrator status'),
+    'pause': ('status_round_runner.py', ('wake-control', '--state', 'paused'), 'Set a manual wake hold'),
+    'resume': ('status_round_runner.py', ('wake-control', '--state', 'active'), 'Remove a manual wake hold'),
+}
+
+
+ARGUMENTS = {
+    ('team', 'start'): '[--attach] [--objective TEXT] [--orchestrator-harness HOST] [--worker-harness HOST] PROJECT ...',
+    ('team', 'stop'): '[--worker SLOT]',
+    ('team', 'working-time'): 'enable|disable|status|set|clear [--month YYYY-MM | --day YYYY-MM-DD] [--windows WINDOWS]',
+    ('team', 'transition'): '--orchestrator-harness HOST --orchestrator-model ID --orchestrator-effort LEVEL '
+                            '--watcher-harness HOST --watcher-model ID --watcher-effort LEVEL',
+    ('team', 'transition-resume'): 'OPERATION_UUID',
+    ('orchestrator', 'start'): '[--harness HOST] [--model ID] [--objective TEXT] [--project PROJECT ...]',
+    ('orchestrator', 'receive'): '--endpoint UUID [--active-goal] [--wait SECONDS] [--wake-confirmed]',
+    ('orchestrator', 'task'): '--project PROJECT [--title TITLE] TEXT|-',
+    ('orchestrator', 'context'): 'task:UUID|issue:KEY',
+    ('orchestrator', 'check'): '--task PATH',
+    ('orchestrator', 'dispatch'): '--task PATH --worker-id UUID [--message-id UUID]',
+    ('orchestrator', 'validate'): '--message PATH --worker-id UUID',
+    ('orchestrator', 'goal'): '--endpoint UUID --id UUID --scope TASK_OR_ISSUE ...',
+    ('orchestrator', 'clear-goal'): '--endpoint UUID',
+    ('orchestrator', 'next-work'): 'inspect|dispatch|accept|decision --endpoint UUID '
+                                   '[--completion UUID | --decision-file PATH|-]',
+    ('orchestrator', 'decision'): '--endpoint UUID --decision-file PATH|-',
+    ('orchestrator', 'sessions'): 'inventory|retire|takeover|sweep [operation options]',
+    ('orchestrator', 'status-round'): 'request|collect --endpoint UUID [--at UTC | --slot SLOT]',
+    ('orchestrator', 'runner'): 'start --endpoint UUID | status | stop',
+    ('orchestrator', 'pause'): '--endpoint UUID',
+    ('orchestrator', 'resume'): '--endpoint UUID',
+}
+
+
+def response(ok, data=None, code=None, message=None):
+    value = {'schema_version': SCHEMA_VERSION, 'ok': ok}
+    if ok:
+        value['data'] = data
+    else:
+        value['error'] = {'code': code, 'message': message}
+        if data is not None:
+            value['data'] = data
+    print(json.dumps(value, ensure_ascii=False, allow_nan=False))
+
+
+class Parser(argparse.ArgumentParser):
+    machine = False
+
+    def error(self, _message):
+        if self.machine:
+            response(False, code='invalid_arguments', message=USAGE)
+            self.exit(2)
+        self.exit(2, USAGE + '\n')
+
+
+def command_parser():
+    parser = Parser(prog='harness-mailbox', description=__doc__, allow_abbrev=False)
+    parser.add_argument('--mailbox', metavar='PATH', help='prepared mailbox directory')
+    parser.add_argument('--json', action='store_true', help='return a versioned JSON result for automation')
+    parser.add_argument('--version', action='version', version=f'%(prog)s {CLI_VERSION}')
+    groups = parser.add_subparsers(dest='group', required=True)
+    groups.add_parser('capabilities', help='print the machine-readable command catalog', allow_abbrev=False)
+    team = groups.add_parser('team', help='start, inspect and control a team', allow_abbrev=False)
+    commands = team.add_subparsers(dest='command', required=True)
+    special = {'ui': 'Open the existing team picker', 'status': 'Print the active roster as JSON',
+               'reconnect': 'Attach to the verified orchestrator', 'stop': 'Stop the team or one worker'}
+    for name, description in special.items():
+        cmd = commands.add_parser(name, help=description, description=description, allow_abbrev=False)
+        if name == 'stop':
+            cmd.add_argument('--worker', metavar='SLOT', help='only stop this worker slot')
+    for name, description in TEAM_PASSTHROUGH.items():
+        cmd = commands.add_parser(name, help=description, add_help=False, allow_abbrev=False)
+        if name == 'start':
+            cmd.add_argument('--attach', action='store_true', help='attach to the terminal instead of detaching')
+    coordinator = groups.add_parser('orchestrator', help='run the orchestrator or operate its mailbox',
+                                    allow_abbrev=False)
+    commands = coordinator.add_subparsers(dest='command', required=True)
+    descriptions = {name: route[2] for name, route in ORCHESTRATOR.items()}
+    for name, description in {'start': 'Start a standalone orchestrator session', **descriptions}.items():
+        commands.add_parser(name, help=description, add_help=False, allow_abbrev=False)
+    return parser
+
+
+def mailbox_path(explicit, env, default):
+    selected = explicit or env.get('HARNESS_MAILBOX_ROOT')
+    return Path(selected).expanduser().resolve(strict=True) if selected else default
+
+
+def prepared(root):
+    sys.path.insert(0, str(DEFAULT_ROOT / 'copilot-mailbox'))
+    from team_ui_data import prepared_mailbox
+    root = prepared_mailbox(root)
+    launcher = root / 'harness-mailbox'
+    if launcher.resolve() != launcher or not launcher.is_file() or not os.access(launcher, os.X_OK):
+        raise ValueError(UNAVAILABLE)
+    return root
+
+
+def execute(program, args, *, python=False, machine=False):
+    if not program.is_file() or program.resolve() != program or (not python and not os.access(program, os.X_OK)):
+        raise ValueError(UNAVAILABLE)
+    command = [sys.executable, '-B', str(program)] if python else [str(program)]
+    if not machine:
+        os.execv(command[0], [*command, *args])
+    result = subprocess.run([*command, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            encoding='utf-8', errors='replace', check=False)
+    payload = None
+    if result.stdout:
+        try:
+            payload = json.loads(result.stdout, parse_constant=reject_constant)
+            json.dumps(payload, allow_nan=False)
+        except (ValueError, RecursionError):
+            payload = None
+    if not result.returncode and payload is None:
+        response(False, code='invalid_response', message='The mailbox operation returned no valid JSON result.')
+        return 1
+    if result.returncode:
+        response(False, payload, 'operation_failed', 'The mailbox operation did not succeed.')
+    else:
+        response(True, payload)
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+def reject_constant(_value):
+    raise ValueError
+
+
+def output(value, machine=False):
+    if machine:
+        response(True, value)
+    else:
+        print(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    return 0
+
+
+def capabilities():
+    team = dict(TEAM_PASSTHROUGH, ui='Open the team picker', status='Read the active roster',
+                reconnect='Attach to the verified orchestrator', stop='Stop one worker or the managed team')
+    orchestration = dict(start='Start a standalone orchestrator session')
+    orchestration.update({name: route[2] for name, route in ORCHESTRATOR.items()})
+    return {
+        'schema_version': SCHEMA_VERSION, 'cli_version': CLI_VERSION, 'executable': 'harness-mailbox',
+        'common_options': ['--mailbox PATH', '--json'],
+        'exit_codes': {'0': 'success', '1': 'operation or environment failure', '2': 'invalid invocation or gate refusal'},
+        'commands': [
+            {'argv': [group, name], 'description': description, 'json': (group, name) not in INTERACTIVE,
+             'usage': ARGUMENTS.get((group, name), ''),
+             'context': 'orchestrator_pane' if group == 'team' and name in
+             ('working-time', 'transition') else 'terminal',
+             'help_argv': [group, name, '--help']}
+            for group, commands in [('team', team), ('orchestrator', orchestration)]
+            for name, description in commands.items()
+        ],
+    }
+
+
+def manage_team(root, command, worker, machine=False):
+    import team_control
+    import team_ui_data
+    if not shutil.which('tmux'):
+        raise ValueError('tmux is required to manage a team.')
+    snapshot = team_control.managed_team(root)
+    if command == 'status':
+        roles = {} if snapshot is None else snapshot['panes']
+        workers = [] if snapshot is None else [
+            {'slot': slot, 'running': slot in roles} for slot in snapshot['projects']]
+        return output({'running': 'orchestrator' in roles, 'workers': workers}, machine)
+    if snapshot is None:
+        raise ValueError(TEAM_ERROR)
+    if command == 'reconnect':
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise ValueError('Reconnect requires an interactive terminal.')
+        team_ui_data.reconnect(root, snapshot)
+        return 0
+    before_stop = None
+    background_stopped = None
+    if worker is None:
+        from team_stop import run_background_stops
+
+        def stop_background():
+            nonlocal background_stopped
+            background_stopped = run_background_stops(root)
+            if not machine and not background_stopped:
+                print('A background process did not confirm its stop.', file=sys.stderr)
+
+        before_stop = stop_background
+    team_control.stop_managed(root, snapshot, role=worker, before_stop=before_stop)
+    return output({'stopped': True, 'worker': worker, 'background_confirmed': background_stopped}, machine)
+
+
+def forwards(parser, extras):
+    # The selected mailbox may not be overridden by a nested parser, including
+    # parsers that accept abbreviated '--root'. Positional text after '--' is data.
+    for arg in extras:
+        if arg == '--':
+            break
+        name = arg.split('=', 1)[0]
+        if name.startswith('--') and '--root'.startswith(name):
+            parser.error(USAGE)
+    return extras
+
+
+def main(argv=None):
+    raw = sys.argv[1:] if argv is None else argv
+    parser = command_parser()
+    if not raw:
+        parser.print_help()
+        return 0
+    Parser.machine = '--json' in raw[:raw.index('--') if '--' in raw else len(raw)]
+    args, extras = parser.parse_known_args(raw)
+    if args.group == 'capabilities':
+        if extras:
+            parser.error(USAGE)
+        catalog = capabilities()
+        return output(catalog, args.json)
+    group, command = args.group, args.command
+    if group == 'team' and command not in TEAM_PASSTHROUGH and extras:
+        parser.error(USAGE)
+    attached_start = group == 'team' and command == 'start' and args.attach
+    if extras in (['--help'], ['-h']):
+        usage = ARGUMENTS.get((group, command), '')
+        help_text = f'harness-mailbox {group} {command}' + (f' {usage}' if usage else '')
+        return output({'usage': help_text}, args.json) if args.json else print(help_text)
+    if args.json and ((group, command) in INTERACTIVE or attached_start):
+        response(False, code='interactive_required', message='This command requires an interactive terminal.')
+        return 2
+    try:
+        root = mailbox_path(args.mailbox, os.environ, DEFAULT_ROOT)
+        if group == 'team' and command == 'ui':
+            selected = args.mailbox or os.environ.get('HARNESS_MAILBOX_ROOT')
+            return execute(DEFAULT_ROOT / 'team', ['--mailbox', str(root)] if selected else [])
+        root = prepared(root)
+        if group == 'team':
+            if command in TEAM_PASSTHROUGH:
+                flags = [command, *extras]
+                if command == 'start':
+                    if attached_start and '--detach' in extras:
+                        parser.error(USAGE)
+                    flags = extras if attached_start else ['--detach', *extras]
+                return execute(root / 'copilot-mailbox/team', flags, machine=args.json)
+            return manage_team(root, command, getattr(args, 'worker', None), args.json)
+        if command == 'start':
+            if not sys.stdin.isatty() and not ('--help' in extras or '-h' in extras):
+                raise ValueError('Standalone orchestrator startup requires an interactive terminal.')
+            return execute(root / 'copilot-mailbox/start', ['orchestrator', *extras])
+        script, prefix, _ = ORCHESTRATOR[command]
+        flags = forwards(parser, extras)
+        # A caller cannot turn the explicit pause/resume aliases into another state.
+        if command in ('pause', 'resume') and any(
+                flag.split('=', 1)[0].startswith('--')
+                and '--state'.startswith(flag.split('=', 1)[0]) for flag in flags):
+            parser.error(USAGE)
+        return execute(root / SCRIPTS / script, ['--root', str(root), *prefix, *flags],
+                       python=True, machine=args.json)
+    except (OSError, RuntimeError, ValueError, ImportError) as error:
+        line = str(error)
+        public = (UNAVAILABLE, TEAM_ERROR, 'Reconnect requires an interactive terminal.',
+                  'tmux is required to manage a team.',
+                  'Standalone orchestrator startup requires an interactive terminal.')
+        line = line if line in public else (TEAM_ERROR if group == 'team' else UNAVAILABLE)
+        if args.json:
+            response(False, code='operation_unavailable', message=line)
+        else:
+            print(line, file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
