@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-21.1
+LOOP: da.loop@2026-12-21.2
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -54,10 +54,14 @@ record directories) must never enter Git. Health and syntax checks do not prove 
 
 ## Start and resume
 
-For a new task, create the task worktree below before resolving the run directory. On resume, reuse the task worktree and its recorded parent.
-Resolve the run directory once as `$(git rev-parse --show-toplevel)/.claude/goal-runs/` and use that absolute
-path everywhere, so runs started from any subdirectory do not split history. That directory already holds earlier
-local runs of this repository; on resume also inspect the legacy dir `.codex/goal-runs/` if present. Logs are
+For a new task, create the worktree below before resolving the run directory. For a resume or a
+goal-less invocation, first enumerate this repository's existing checkouts with `git worktree list --porcelain`.
+Inspect run headers in each checkout's `.claude/goal-runs/` and legacy `.codex/goal-runs/`. Match an explicit
+request first, otherwise use the newest start time. Count identical evidence copies once. Resolve conflicting
+matches before acting. Re-enter the owning worktree and verify its recorded path, branch, PARENT and BASE_SHA.
+If it is missing, recover the original task state before continuing. Never start a replacement run on resume.
+Resolve the active directory once as `$(git rev-parse --show-toplevel)/.claude/goal-runs/` in that worktree.
+Use that absolute path throughout the run. Logs are
 Markdown files whose first line contains the goal, `status:`, `base:` and `start:`; evidence side files are not
 run logs. In this repository run logs and their evidence stay local: `.claude/goal-runs/` is gitignored and is
 never committed, so a later session on this machine replays criteria, evidence and findings from it. They must
@@ -75,6 +79,14 @@ still never hold secrets, tokens or mailbox record contents. The `.g1hook` count
   A restart does not reset attempts already supported by a result or failure.
 - Reopen completed tasks only when their relevant files/dependencies changed or evidence is missing/stale.
   Re-present pending questions and continue independent authorized work.
+
+A fresh worktree lacks ignored lesson approvals. Before preflight, locate original completed run logs
+listed under `## Runs` in the task ledger. Require the exact active `review=` fingerprint (never
+`prior-review=`), lesson ID, target, rule and approval verdict under `## Review` in the original log.
+For missing evidence, copy only matching regular, non-symlink logs byte-for-byte under the same basename
+into the task's ignored `.claude/goal-runs/`. Preserve timestamps, never overwrite or commit them, and
+verify against the originals on resume. Report missing or conflicting evidence and leave it unresolved.
+Never reconstruct an approval. Let the existing checks validate the records.
 
 Pre-flight, on every start and resume: run `sh <this skill's dir>/scripts/da-node.sh preflight.mjs --module
 <all|backend|frontend|orchestrator|infra> --host <claude|codex|copilot|all>` (the host you are running on) and log its
@@ -108,8 +120,11 @@ origin tip. On failure stop and report the blocker. Never reset, stash or rebase
 Create the task branch with `git worktree add -b <task-branch> <new-path> <PARENT>` from the current
 parent tip. Run all task edits, checks and commits there. Record PARENT, before/fetched/after SHAs,
 task branch, path and starting HEAD as BASE_SHA in the run log. Preserve the original checkout's edits.
-Before publication work, verify remote parent visibility and write access. If the parent is local-only,
-resolve publication with the user before pushing anything outside the task branch.
+Before implementation intended for publication, verify write access and confirm the fetched remote
+parent exists and contains BASE_SHA. A fast-forward pull can leave local-only commits on the parent.
+If the parent is unpublished or ahead, resolve that with the user before pushing any branch.
+On resume reconcile the recorded repository, task branch, PR number, base, head and merge state with
+the host. Continue from the first unfinished action. Never recreate a merged PR or repeat a completed push.
 
 ## Risk and authorization
 
@@ -479,14 +494,14 @@ blocked dependencies. Keep the run open through step 10.8. Only mark done when e
 current evidence, required checks/coverage pass, reviews are clear and required authorizations exist.
 Budget exhaustion or a blocker does not fulfill the goal.
 
-Write the report under `## Report` in the run log, then show it: report what changed (per module), validation and limitations, checklist and log path. Name the deployment
+Draft the report under `## Report` in the run log and present it after step 10.8: report what changed (per module), validation and limitations, checklist and log path. Name the deployment
 consequence explicitly: "needs `make restart`", "needs `make setup`", "needs `.env` change", "needs workspace copy refresh in the live mailbox", "record format change for coordinated sessions" — or "none". State the number of review fix loops.
 Record measured tokens, duration and delegation count/parallelism using `references/cost-controls.md`.
 Missing usage is `unavailable`, never estimated. Do not make unavailable accounting block delivery.
 
 ### 10. Close the learning loop (automatic)
 
-The loop learns from every run by itself. After the report, in the same run:
+The loop learns from every run by itself. After drafting the report, in the same run:
 
 1. Write the retro from concrete friction; `none` is a valid answer. End `## Retro` with `recurred: K12, K30`
    when an already applied rule's signal showed up again, otherwise `recurred: none`.
@@ -550,12 +565,19 @@ The loop learns from every run by itself. After the report, in the same run:
 8. For verified implementation work, stage only task-owned paths and commit on the task branch.
    Prefix the commit subject and PR title with the verified `GEO-<number>` of the task. Never guess from
    a branch or use a related ticket. If missing or ambiguous, ask before committing unless the user
-   explicitly waived the key for this task. Push only the task branch to origin and open or reuse a PR
-   targeting the recorded PARENT. Verify its base, head SHA and diff.
-   Merge immediately once required checks and branch protections allow it. Do not wait for optional
-   review unless the user requested review first. In that case wait for approval and address findings
-   before merging. Monitor pending checks, never bypass protections, and report any blocker.
-   Verify the merged state and report the PR URL and merge SHA. Never publish incomplete or failed work.
+   explicitly waived the key for this task.
+   Before every push, fetch the exact remote PARENT again and require
+   `git merge-base --is-ancestor "$BASE_SHA" FETCH_HEAD` to succeed. Inspect `git log FETCH_HEAD..HEAD`
+   and `git diff FETCH_HEAD...HEAD` for unrelated changes and collaboration artifacts. Stop before
+   publication on any mismatch. Record the verified task HEAD and push only that task branch to origin.
+   Open or reuse a PR from that branch to PARENT. Record its repository, number, URL, base and head SHA.
+   Merge immediately once required checks and branch protections allow it. Wait for optional review
+   only if requested, then address findings and require approval for the final revision. Monitor pending
+   checks. Immediately before merging, re-read the open PR and verify repository, source branch, PARENT,
+   diff, checks and any requested approval against the verified head. Require that exact head SHA in the
+   merge request. On drift, stop the merge and revalidate the changed inputs. Never bypass protections.
+   Verify the merged state, target and merge SHA before marking delivery done. Include the PR URL and
+   merge SHA or the precise blocker in the final report. Never publish incomplete or failed work.
    For every run, remove task-created scratch files and run
    `git status --porcelain=v1 -uall` from the repository root: it must print nothing. Record
    `TREE=CLEAN <HEAD sha>` under `## Evidence`. Files the run created and does not deliver (scratch output, caches)
