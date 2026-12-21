@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-20.2
+LOOP: da.loop@2026-12-21.1
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -36,9 +36,9 @@ what each host cannot enforce.
 
 Deliver the user's full goal through steps 1–9; step 10 applies what the run taught to the rulebooks. Mandatory task breakdown,
 acceptance criteria and evidence determine completion. Follow the user's standing authorization, the global
-rules and the project rulebooks `da-python-conventions` / `da-python-test-conventions`. Closing a run commits
-everything the run changed (step 10.8, the user's standing instruction); never push or write to Jira, Confluence or
-GitHub unless authorized. Bump `LOOP:` on edits. This skill has no automatic
+rules and the project rulebooks `da-python-conventions` / `da-python-test-conventions`. For implementation tasks the user authorizes
+the scoped commit, push, pull request and merge in step 10.8 by default. Honor explicit task-specific limits.
+Other GitHub writes and writes to Jira or Confluence require separate authorization. Bump `LOOP:` on edits. This skill has no automatic
 browser pass; browser work requested by the user belongs in the task checklist and uses the available browser
 skill, without a separate verification agent.
 
@@ -54,6 +54,7 @@ record directories) must never enter Git. Health and syntax checks do not prove 
 
 ## Start and resume
 
+For a new task, create the task worktree below before resolving the run directory. On resume, reuse the task worktree and its recorded parent.
 Resolve the run directory once as `$(git rev-parse --show-toplevel)/.claude/goal-runs/` and use that absolute
 path everywhere, so runs started from any subdirectory do not split history. That directory already holds earlier
 local runs of this repository; on resume also inspect the legacy dir `.codex/goal-runs/` if present. Logs are
@@ -99,16 +100,16 @@ Before editing, capture UTC start, branch, `git status --porcelain=v1 -uall` and
 an initial diff/evidence snapshot when they overlap task files. Ask only when ownership cannot be resolved.
 Do not use a stash or checkout that could disturb the user's work or a running local stack; for red-at-base
 checks or a different reference branch use a detached `git worktree` in the scratchpad.
-Before creating a new task worktree from the integration branch, always pull it first: in that branch's
-owning checkout run `git fetch origin` and `git pull --ff-only origin <integration_branch>`, confirm the local
-tip contains the fetched origin tip, and create the worktree from that pulled tip. Record the before, fetched
-and after SHAs. If the pull fails (divergent history, conflicting or dirty overlapping edits), stop and report
-the blocker; never reset, stash, rebase or branch from a stale local tip to get past it.
-Confirm the intended base branch when the task or release target depends on one, and record it in Decisions.
-Never infer a base branch from a ticket key or branch name. Preserve the current checkout and its dirty work; ask only
-when the intended comparison/base changes implementation safety or acceptance criteria.
-When pushing is a done-criterion, check remote base visibility on the configured repository host and a working write-auth
-path before long implementation; if unavailable, ask for supported auth setup instead of promising publication.
+Always use a dedicated Git worktree for each task. Capture the current branch in the invoking checkout
+with `git branch --show-current` as PARENT before switching directories. If detached, ask for the parent.
+Never infer it from a ticket or substitute the default branch. Run `git fetch origin` and, for a published
+parent, `git pull --ff-only origin <PARENT>` in its owning checkout. Verify the tip contains the fetched
+origin tip. On failure stop and report the blocker. Never reset, stash or rebase to bypass it.
+Create the task branch with `git worktree add -b <task-branch> <new-path> <PARENT>` from the current
+parent tip. Run all task edits, checks and commits there. Record PARENT, before/fetched/after SHAs,
+task branch, path and starting HEAD as BASE_SHA in the run log. Preserve the original checkout's edits.
+Before publication work, verify remote parent visibility and write access. If the parent is local-only,
+resolve publication with the user before pushing anything outside the task branch.
 
 ## Risk and authorization
 
@@ -158,7 +159,11 @@ Follow the accepted scope of each task.
 
 ## Working language
 
-Follow the workspace language preference for chat and terminal updates. Write shared project artifacts in English.
+Use Bulgarian in chat and in all terminal messages you write, including progress, questions and reports.
+Keep commands, identifiers and verbatim tool output intact. Write shared project artifacts in English.
+Leave no AI collaboration artifacts in deliverables, commits or PRs. Omit tool attribution, generated-by
+footers, Co-Authored-By trailers, session links, transcripts and scratch files. Inspect the staged diff,
+commit message and PR text before publishing. Keep required local evidence in the ignored run directory.
 
 ## Durable state
 
@@ -470,7 +475,7 @@ Apply the authorization rule above; log the decision. MEDIUM shows stat and save
 ### 9. Completion audit and report
 
 Sweep T1..Tn against current disk and evidence. Reopen missing/stale evidence; finish ready work; report
-blocked dependencies. Only mark done when every task is ticked, every in-scope criterion has sufficient
+blocked dependencies. Keep the run open through step 10.8. Only mark done when every task is ticked, every in-scope criterion has sufficient
 current evidence, required checks/coverage pass, reviews are clear and required authorizations exist.
 Budget exhaustion or a blocker does not fulfill the goal.
 
@@ -542,8 +547,16 @@ The loop learns from every run by itself. After the report, in the same run:
    inventory, are counted as `invalid=N` and warned about; they never count as validation evidence. Active
    automatic-target legacy lessons without approval fail audit and need explicit review, not synthetic proof.
    File a refined lesson after retirement.
-8. Leave the tree clean — the last action of every run, whatever its final status. Commit everything the run
-   changed (code, tests, docs, rendered adapters, lesson rows, book edits) on the run's branch, then run
+8. For verified implementation work, stage only task-owned paths and commit on the task branch.
+   Prefix the commit subject and PR title with the verified `GEO-<number>` of the task. Never guess from
+   a branch or use a related ticket. If missing or ambiguous, ask before committing unless the user
+   explicitly waived the key for this task. Push only the task branch to origin and open or reuse a PR
+   targeting the recorded PARENT. Verify its base, head SHA and diff.
+   Merge immediately once required checks and branch protections allow it. Do not wait for optional
+   review unless the user requested review first. In that case wait for approval and address findings
+   before merging. Monitor pending checks, never bypass protections, and report any blocker.
+   Verify the merged state and report the PR URL and merge SHA. Never publish incomplete or failed work.
+   For every run, remove task-created scratch files and run
    `git status --porcelain=v1 -uall` from the repository root: it must print nothing. Record
    `TREE=CLEAN <HEAD sha>` under `## Evidence`. Files the run created and does not deliver (scratch output, caches)
    are deleted, never committed. Changes recorded as pre-existing at the start are not the run's: do not commit or
