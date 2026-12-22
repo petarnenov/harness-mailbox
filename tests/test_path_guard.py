@@ -158,6 +158,15 @@ class EditPathTests(unittest.TestCase):
         self.assertEqual('allow', edit('test', f'{SCRATCHPAD}/notes.py'))
         self.assertEqual('deny', edit('test', 'server.py'))
 
+    def test_test_role_edits_the_scratchpad_through_its_macos_path(self):
+        self.assertEqual('allow', edit('test', f'/private{SCRATCHPAD}/notes.py'))
+
+    def test_macos_scratchpad_path_does_not_open_other_directories(self):
+        for path in ('/private/tmp/other/notes.py', f'/repo/private{SCRATCHPAD}/notes.py',
+                     '/private/tmp/claude-1000/../../../repo/server.py'):
+            with self.subTest(path=path):
+                self.assertEqual('deny', edit('test', path))
+
     def test_code_role_may_edit_a_production_path_written_through_the_tests_directory(self):
         self.assertEqual('allow', edit('code', 'tests/../server.py'))
 

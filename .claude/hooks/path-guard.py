@@ -17,7 +17,7 @@ import shlex
 import sys
 
 TEST_PATH = re.compile(r"((^|/)tests/|\.test\.[cm]?js$|_test\.py$|(^|/)test_[^/]+\.py$)")
-SCRATCHPAD_PATH = re.compile(r"^/tmp/claude-")
+SCRATCHPAD_PATH = re.compile(r"^(/private)?/tmp/claude-")
 SHELL_WRITE = re.compile(
     r"(sed\s+(-[a-zA-Z]*i|--in-place)|\btee\b|\bcp\b|\bmv\b|\brm\b|\btouch\b|\bmkdir\b|\bln\b|\bchmod\b|"
     r"\bdd\b|\bpatch\b|perl\s+-[a-zA-Z]*i|\bpython3?\b|\bnode\s+-e|"
