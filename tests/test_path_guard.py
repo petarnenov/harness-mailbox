@@ -141,6 +141,21 @@ class ScratchpadCopyTests(unittest.TestCase):
     def test_protect_copy_of_production_file_is_denied_for_test_role(self):
         self.assertEqual('deny', shell('test', f'cp server.py {SCRATCHPAD}/server.py'))
 
+    def test_copy_that_leaves_an_allowed_directory_through_parent_segments_is_denied(self):
+        for command in ('cp tests/test_x.py /tmp/claude-1000/../../repo/server.py',
+                        'cp tests/test_x.py /private/tmp/claude-1000/../../../repo/server.py',
+                        'cp tests/test_x.py tests/../server.py',
+                        f'cp tests/../server.py {SCRATCHPAD}/server.py',
+                        'git worktree add /tmp/claude-1000/../../repo/base 193e1c8'):
+            with self.subTest(command=command):
+                self.assertEqual('deny', shell('test', command))
+
+    def test_protect_copy_whose_parent_segments_stay_in_an_allowed_directory_is_allowed(self):
+        for command in (f'cp tests/js/../test_x.py {SCRATCHPAD}/base/../test_x.py',
+                        f'cp {SCRATCHPAD}/test_x.py tests/'):
+            with self.subTest(command=command):
+                self.assertEqual('allow', shell('test', command))
+
     def test_protect_code_role_may_not_copy(self):
         self.assertEqual('deny', shell('code', f'cp tests/test_x.py {SCRATCHPAD}/test_x.py'))
 

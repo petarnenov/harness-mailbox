@@ -44,12 +44,17 @@ def deny(reason):
     sys.exit(0)
 
 
+# Resolves `..`; keeps the trailing slash that marks a test directory such as `tests/`.
+def normalized(path):
+    return posixpath.normpath(path) + ("/" if path.endswith("/") else "")
+
+
 def is_test_path(path):
-    return bool(TEST_PATH.search(path))
+    return bool(TEST_PATH.search(normalized(path)))
 
 
 def is_scratchpad_path(path):
-    return bool(SCRATCHPAD_PATH.match(path))
+    return bool(SCRATCHPAD_PATH.match(normalized(path)))
 
 
 def body_after_cd(cmd):
