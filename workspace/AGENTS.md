@@ -3,6 +3,8 @@
 Read README.md before using this workspace. Project workers identify their project via projects.json. The orchestrator uses the separate orchestrator routing identity. Follow the repository's own AGENTS.md and rulebook for code work.
 
 - Use English for coordination records.
+- Keep each task within the user-approved scope. Do not overengineer it. Use the simplest solution that meets the acceptance criteria. Reuse working tools and configurations. Add scripts, infrastructure or checks only when a specific requirement cannot be met with what already exists.
+- Before reporting or carrying forward a blocker, quote the original user instruction, Jira criterion or binding rule and explain exactly why the observed failure prevents that outcome. Trace every citation back to its source. Our plans, tests, runbooks, decisions and handoffs cannot create requirements. If only our chosen method failed, continue with the simplest authorized alternative. Respect explicit holds and safety limits.
 - Write everything addressed to the user in chat and terminal in Bulgarian (explicit user instruction, 2026-11-17). Mailbox records, code, commits and PRs keep their own language rules.
 - The `team` application uses English for its interface, command output, source code, and comments.
 - Register only your own session; use null if its actual ID is unknown.
