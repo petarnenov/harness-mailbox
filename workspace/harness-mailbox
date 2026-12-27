@@ -43,6 +43,12 @@ ORCHESTRATOR = {
     'pause': ('status_round_runner.py', ('wake-control', '--state', 'paused'), 'Set a manual wake hold'),
     'resume': ('status_round_runner.py', ('wake-control', '--state', 'active'), 'Remove a manual wake hold'),
 }
+HOOK = {
+    'create': ('arguslog_hook.py', ('create',), 'Create the Arguslog hook and print its address'),
+    'status': ('arguslog_hook.py', ('status',), 'Read the Arguslog hook and its last notification'),
+    'remove': ('arguslog_hook.py', ('remove',), 'Stop and remove the Arguslog hook'),
+}
+SCRIPT_GROUPS = {'orchestrator': ORCHESTRATOR, 'hook': HOOK}
 
 
 ARGUMENTS = {
@@ -124,6 +130,10 @@ def command_parser():
     descriptions = {name: route[2] for name, route in ORCHESTRATOR.items()}
     for name, description in {'start': 'Start a standalone orchestrator session', **descriptions}.items():
         commands.add_parser(name, help=description, add_help=False, allow_abbrev=False)
+    hook = groups.add_parser('hook', help='receive Arguslog alerts in the mailbox', allow_abbrev=False)
+    commands = hook.add_subparsers(dest='command', required=True)
+    for name, route in HOOK.items():
+        commands.add_parser(name, help=route[2], add_help=False, allow_abbrev=False)
     return parser
 
 
@@ -184,6 +194,7 @@ def capabilities():
                 reconnect='Attach to the verified orchestrator', stop='Stop one worker or the managed team')
     orchestration = dict(start='Start a standalone orchestrator session')
     orchestration.update({name: route[2] for name, route in ORCHESTRATOR.items()})
+    hook = {name: route[2] for name, route in HOOK.items()}
     return {
         'schema_version': SCHEMA_VERSION, 'cli_version': CLI_VERSION, 'executable': 'harness-mailbox',
         'common_options': ['--mailbox PATH', '--json'],
@@ -194,7 +205,7 @@ def capabilities():
              'context': 'orchestrator_pane' if group == 'team' and name in
              ('working-time', 'transition') else 'terminal',
              'help_argv': [group, name, '--help']}
-            for group, commands in [('team', team), ('orchestrator', orchestration)]
+            for group, commands in [('team', team), ('orchestrator', orchestration), ('hook', hook)]
             for name, description in commands.items()
         ],
     }
@@ -291,7 +302,7 @@ def main(argv=None):
             if not sys.stdin.isatty() and not ('--help' in extras or '-h' in extras):
                 raise ValueError('Standalone orchestrator startup requires an interactive terminal.')
             return execute(root / 'copilot-mailbox/start', ['orchestrator', *extras])
-        script, prefix, _ = ORCHESTRATOR[command]
+        script, prefix, _ = SCRIPT_GROUPS[group][command]
         flags = forwards(parser, extras)
         # A caller cannot turn the explicit pause/resume aliases into another state.
         if command in ('pause', 'resume') and any(

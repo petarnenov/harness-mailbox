@@ -128,6 +128,7 @@ One row per completed run. Numbers come from the run log, never from estimates.
 | 2026-12-20 | `lesson-review.md` | LOW | da.loop@2026-12-20.1 | 3,maxparallel2 | 2 | 0 | 9 fixed | 0 | unavailable | 759s | 0 / 0 / 0 / 0 | 2 |
 | 2026-12-20 | `cpu-wake.md` | MEDIUM | da.loop@2026-12-20.2 | 3,maxparallel2 | 1 | 0 | 1 fixed | 0 | unavailable | 452s | 0 / 0 / 0 / 0 | 1 |
 | 2026-12-20 | `review-wake.md` | MEDIUM | da.loop@2026-12-20.2 | 3,maxparallel2 | 1 | 0 | 1 fixed | 0 | unavailable | 524s | 0 / 0 / 0 / 0 | 1 |
+| 2026-12-27 | `2026-12-27-arguslog-hook.md` | HIGH | da.loop@2026-12-21.2 | 12, max parallel 2 | 1 | 0 | 7 fixed | 0 | unavailable | 7094s | 0 / 0 / 0 / 0 | 2 |
 
 ## Lessons
 
