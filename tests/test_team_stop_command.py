@@ -117,12 +117,13 @@ class BackgroundStopTests(CommandFixture):
     def scripts(self):
         return self.root / '.agents' / 'skills' / 'mailbox-orchestrator' / 'scripts'
 
-    def test_commands_stop_runner_then_watcher_under_this_interpreter(self):
+    def test_commands_stop_runner_watcher_and_arguslog_hook_under_this_interpreter(self):
         self.assertEqual(stop_command.background_commands(self.root), [
             [sys.executable, str(self.scripts() / 'status_round_runner.py'), '--root', str(self.root), 'stop'],
-            [sys.executable, str(self.scripts() / 'watch_factory.py'), '--root', str(self.root), 'stop']])
+            [sys.executable, str(self.scripts() / 'watch_factory.py'), '--root', str(self.root), 'stop'],
+            [sys.executable, str(self.scripts() / 'arguslog_hook.py'), '--root', str(self.root), 'stop']])
 
-    def test_both_commands_run_without_stdin_and_with_captured_output(self):
+    def test_all_commands_run_without_stdin_and_with_captured_output(self):
         run = MagicMock(return_value=MagicMock(returncode=0, stdout=RAW_TMUX_ERROR))
         self.assertTrue(stop_command.run_background_stops(self.root, run=run))
         self.assertEqual([c.args[0] for c in run.call_args_list], stop_command.background_commands(self.root))
@@ -131,16 +132,18 @@ class BackgroundStopTests(CommandFixture):
             self.assertTrue(invocation.kwargs['capture_output'])
             self.assertEqual(invocation.kwargs['timeout'], stop_command.BACKGROUND_TIMEOUT)
 
-    def test_failure_of_one_command_is_unconfirmed_and_the_other_still_runs(self):
+    def test_failure_of_one_command_is_unconfirmed_and_the_others_still_run(self):
+        ok = MagicMock(returncode=0)
         failures = {
-            'non-zero exit': MagicMock(side_effect=[MagicMock(returncode=2), MagicMock(returncode=0)]),
-            'missing script': MagicMock(side_effect=[FileNotFoundError(RAW_TMUX_ERROR), MagicMock(returncode=0)]),
-            'timeout': MagicMock(side_effect=[subprocess.TimeoutExpired('x', 1), MagicMock(returncode=0)]),
+            'non-zero exit': MagicMock(side_effect=[MagicMock(returncode=2), ok, ok]),
+            'missing script': MagicMock(side_effect=[FileNotFoundError(RAW_TMUX_ERROR), ok, ok]),
+            'timeout': MagicMock(side_effect=[subprocess.TimeoutExpired('x', 1), ok, ok]),
+            'hook fails last': MagicMock(side_effect=[ok, ok, MagicMock(returncode=1)]),
         }
         for name, run in failures.items():
             with self.subTest(name):
                 self.assertFalse(stop_command.run_background_stops(self.root, run=run))
-                self.assertEqual(run.call_count, 2)
+                self.assertEqual(run.call_count, 3)
 
     def test_raw_output_and_error_text_never_reach_the_terminal(self):
         run = MagicMock(side_effect=OSError(RAW_TMUX_ERROR))

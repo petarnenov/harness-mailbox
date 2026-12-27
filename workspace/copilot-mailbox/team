@@ -235,6 +235,18 @@ def ensure_watcher(root, launcher, name, socket, settings):
         print("Could not start the factory watcher window.", file=sys.stderr)
 
 
+def start_arguslog_hook(root):
+    """Start the Arguslog hook of a mailbox that created one; a failure never affects the team."""
+    if not os.path.lexists(root / ".arguslog-hook" / "settings.json"):
+        return
+    script = root / ".agents" / "skills" / "mailbox-orchestrator" / "scripts" / "arguslog_hook.py"
+    try:
+        subprocess.run([sys.executable, "-B", str(script), "--root", str(root), "start"],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError):
+        print("Could not start the Arguslog hook.", file=sys.stderr)
+
+
 def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_target=False,
                watcher=RoleSettings("claude", None, None), objective=None):
     launcher = root / "copilot-mailbox" / "start"
@@ -297,6 +309,7 @@ def setup_team(root, projects, orchestrator, workers, new_team=False, *, attach_
         coordinator = next(pane for pane, role in roles.items() if role == "orchestrator")
         if not os.path.lexists(transition_record):
             ensure_watcher(root, launcher, name, socket, watcher)
+        start_arguslog_hook(root)
         observed = tmux("display-message", "-p", "-t", coordinator, control["IDENTITY"] + " #{socket_path}",
                         socket=socket).stdout.rstrip("\n")
         identity, _, observed_socket = observed.partition(" ")

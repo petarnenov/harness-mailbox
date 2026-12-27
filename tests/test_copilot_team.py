@@ -10,6 +10,7 @@ import runpy
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -384,6 +385,81 @@ class CopilotTeamTests(TeamFixture):
         killed, = [c for c in self.server.calls if c[0] == 'kill-session']
         self.assertEqual(killed[killed.index('-t') + 1].lstrip('='), created[created.index('-s') + 1])
         attached.assert_not_called()
+
+
+class ArguslogHookStartTests(TeamFixture):
+    """The team starts a created Arguslog hook; a mailbox without one behaves as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.hook_calls = []
+        self.hook_failure = None
+
+    def create_hook(self):
+        (self.root / '.arguslog-hook').mkdir()
+        (self.root / '.arguslog-hook' / 'settings.json').write_text('{}')
+
+    def open_team(self):
+        server = self.server
+
+        def run(arguments, **options):
+            if arguments[0] == 'tmux':
+                return server(arguments, **options)
+            self.hook_calls.append((arguments, options, len(self.watcher_windows())))
+            if self.hook_failure:
+                raise self.hook_failure
+            return subprocess.CompletedProcess(arguments, 0)
+        run.calls, run.socket_path = server.calls, server.socket_path
+        self.server = run
+        try:
+            status, errors, _ = self.invoke('alpha')
+        finally:
+            self.server = server
+        return status, errors
+
+    def watcher_windows(self):
+        return [call for call in self.server.calls if is_watcher_window(call)]
+
+    def expected_command(self):
+        script = self.root / '.agents/skills/mailbox-orchestrator/scripts/arguslog_hook.py'
+        return [sys.executable, '-B', str(script), '--root', str(self.root), 'start']
+
+    def test_team_without_a_created_hook_starts_nothing_and_says_nothing(self):
+        self.assertEqual(self.open_team(), (0, ''))
+        self.assertEqual(self.hook_calls, [])
+
+    def test_new_and_existing_team_start_the_created_hook_after_the_watcher(self):
+        self.create_hook()
+        for _ in range(2):
+            self.assertEqual(self.open_team(), (0, ''))
+        self.assertEqual([call[0] for call in self.hook_calls], [self.expected_command()] * 2)
+        options = self.hook_calls[0][1]
+        self.assertEqual((options['stdin'], options['capture_output'], options['check'], options['timeout']),
+                         (subprocess.DEVNULL, True, True, 30))
+        self.assertEqual(self.hook_calls[0][2], 1)
+
+    def test_team_after_a_committed_harness_transition_still_starts_the_hook(self):
+        self.create_hook()
+        self.assertEqual(self.open_team(), (0, ''))
+        self.hook_calls.clear()
+        self.server.calls.clear()
+        self.server.release_watcher()
+        (self.root / '.copilot-mailbox-transition.json').write_text('{}')
+        api = {'read_operation': lambda root: {'phase': 'committed'},
+               'verify_committed_team': lambda root, operation: None}
+        with patch.dict(self.program.__globals__, transition_api=lambda: api):
+            self.assertEqual(self.open_team(), (0, ''))
+        self.assertEqual([call[0] for call in self.hook_calls], [self.expected_command()])
+        self.assertEqual(self.watcher_windows(), [])
+
+    def test_hook_failure_is_one_fixed_line_and_the_team_still_opens(self):
+        self.create_hook()
+        raw = 'untrusted hook failure /home/private'
+        for failure in (OSError(raw), subprocess.CalledProcessError(1, raw, stderr=raw),
+                        subprocess.TimeoutExpired(raw, 30)):
+            with self.subTest(failure=type(failure).__name__):
+                self.hook_failure = failure
+                self.assertEqual(self.open_team(), (0, 'Could not start the Arguslog hook.\n'))
 
 
 class TmuxDouble:

@@ -46,6 +46,54 @@ class CopilotLauncherTests(unittest.TestCase):
         return subprocess.run([self.launcher, *args], env=self.env, capture_output=True,
                               text=True, timeout=5, check=False)
 
+    def start_claude(self, *args, channel='1'):
+        """Run the launcher with a fake Claude Code; the session id it was given, or None."""
+        binary = self.root.parent / 'claude'
+        binary.write_text(FAKE_COPILOT, encoding='utf-8')
+        binary.chmod(0o700)
+        self.env.pop('HARNESS_MAILBOX_CLAUDE_CHANNEL', None)
+        if channel:
+            self.env['HARNESS_MAILBOX_CLAUDE_CHANNEL'] = channel
+        result = self.launch(*args, '--harness', 'claude')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options = json.loads(result.stdout)['options']
+        return options[options.index('--session-id') + 1] if '--session-id' in options else None
+
+    def test_orchestrator_start_lock_names_the_session_it_was_given(self):
+        lock = self.root / '.copilot-mailbox-orchestrator.lock'
+        lock.write_text('stale content that is longer than the new record ' * 4)
+        session = self.start_claude('orchestrator')
+        self.assertIsNotNone(session)
+        self.assertEqual(json.loads(lock.read_text()), {'session_id': session})
+
+    def test_orchestrator_start_without_a_session_id_empties_the_previous_record(self):
+        lock = self.root / '.copilot-mailbox-orchestrator.lock'
+        lock.write_text(json.dumps({'session_id': '00000000-0000-4000-8000-000000000001'}))
+        self.assertIsNone(self.start_claude('orchestrator', channel=None))
+        self.assertEqual(lock.read_text(), '')
+
+    def test_session_record_takes_the_launcher_flag_only_and_never_fails_the_start(self):
+        record_session = runpy.run_path(str(LAUNCHER))['record_session']
+        lock = self.root / 'lock'
+        cases = {'launcher flag': (['claude', '--session-id', 'abc', '--', 'prompt'], '{"session_id": "abc"}'),
+                 'no flag': (['claude', '--model', 'x'], ''),
+                 'prompt text only': (['claude', '--', '--session-id', 'abc'], '')}
+        for name, (command, expected) in cases.items():
+            with self.subTest(name):
+                descriptor = os.open(lock, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+                self.addCleanup(os.close, descriptor)
+                record_session(descriptor, command)
+                self.assertEqual(lock.read_text(), expected)
+        read_only = os.open(lock, os.O_RDONLY)
+        self.addCleanup(os.close, read_only)
+        self.assertIsNone(record_session(read_only, ['claude', '--session-id', 'abc']))
+
+    def test_worker_start_leaves_the_orchestrator_lock_alone(self):
+        lock = self.root / '.copilot-mailbox-orchestrator.lock'
+        lock.write_text('untouched')
+        self.assertIsNotNone(self.start_claude('worker', 'sample'))
+        self.assertEqual(lock.read_text(), 'untouched')
+
     def test_worker_uses_registered_checkout_and_preserves_model_selection(self):
         result = self.launch('worker', 'sample', '--model', 'auto')
         self.assertEqual(result.returncode, 0, result.stderr)

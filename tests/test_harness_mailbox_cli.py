@@ -21,7 +21,9 @@ SCRIPT = APP / 'workspace/harness-mailbox'
 MISSING = '5584b43e-ea59-4681-90c9-92afa03ef709'
 
 
-class InstalledCLI(unittest.TestCase):
+class InstalledMailbox(unittest.TestCase):
+    """A prepared mailbox with its CLI installed for a throwaway home."""
+
     def setUp(self):
         fixture = tempfile.TemporaryDirectory()
         self.addCleanup(fixture.cleanup)
@@ -71,6 +73,8 @@ class InstalledCLI(unittest.TestCase):
         self.assertEqual(payload['ok'], code == 0)
         return payload
 
+
+class InstalledCLI(InstalledMailbox):
     def test_installs_separately_and_preserves_a_conflicting_team_command(self):
         legacy = self.bin / 'team'
         legacy.write_text('#!/bin/sh\nprintf "legacy-team\\n"\n')
@@ -208,6 +212,39 @@ class InstalledCLI(unittest.TestCase):
         self.assertEqual(payload['error']['code'], 'operation_failed')
         self.assertNotIn('SECRET', repr(payload))
 
+    def test_hook_group_creates_reports_and_removes_the_installed_arguslog_hook(self):
+        created = self.json_call('hook', 'create')['data']
+        self.assertRegex(created['address'], r'^http://host\.docker\.internal:\d+/hook/[A-Za-z0-9_-]{43}$')
+        self.assertFalse(created['running'])
+        self.assertEqual(self.json_call('hook', 'create')['data']['address'], created['address'])
+        status = self.json_call('hook', 'status')['data']
+        self.assertEqual((status['created'], status['running'], status['projects']), (True, False, ['demo']))
+        self.assertNotIn(created['address'].rsplit('/', 1)[1], json.dumps(status))
+        self.assertEqual(self.json_call('hook', 'remove')['data'], {'removed': True})
+        self.assertFalse((self.root / '.arguslog-hook/settings.json').exists())
+
+    def test_hook_group_lists_three_commands_and_refuses_others_and_a_second_root(self):
+        catalog = json.loads(self.cli('capabilities').stdout)
+        self.assertEqual({item['argv'][1] for item in catalog['commands'] if item['argv'][0] == 'hook'},
+                         {'create', 'status', 'remove'})
+        for args in (('hook', 'run'), ('hook', 'start'), ('hook', 'create', '--root', '/tmp'),
+                     ('hook', 'create', '--ro=/tmp')):
+            with self.subTest(args=args):
+                self.assertEqual(self.json_call(*args, code=2)['error']['code'], 'invalid_arguments')
+        self.assertFalse((self.root / '.arguslog-hook').exists())
+
+    def test_readme_and_env_example_describe_the_hook_settings(self):
+        readme = (APP / 'README.md').read_text(encoding='utf-8')
+        section = readme[readme.index('## Arguslog hook'):readme.index('## Delivery package')]
+        for text in ('ARGUSLOG_PAT', 'harness-mailbox hook create', 'webhook', 'error` and `fatal`',
+                     'pause of 0', 'HARNESS_MAILBOX_CLAUDE_CHANNEL=1'):
+            with self.subTest(text):
+                self.assertIn(text, section)
+        example = (APP / '.env.example').read_text(encoding='utf-8')
+        for name in ('ARGUSLOG_PAT=', 'ARGUSLOG_API_URL='):
+            self.assertIn('\n' + name + '\n', example)
+        self.assertIn('.arguslog-hook', (APP / '.gitignore').read_text(encoding='utf-8'))
+
     def test_machine_calls_real_gate_and_preserves_refusal(self):
         result = self.cli('--json', 'orchestrator', 'dispatch', '--task', 'missing', '--worker-id', MISSING)
         self.assertNotEqual(result.returncode, 0)
@@ -215,6 +252,150 @@ class InstalledCLI(unittest.TestCase):
         self.assertFalse(output['ok'])
         self.assertFalse(output['data']['allowed'])
         self.assertFalse((self.root / 'inbox').exists())
+
+
+class CommandRouting(InstalledMailbox):
+    """The entry point in this process: what it prints and what it would execute."""
+
+    def setUp(self):
+        super().setUp()
+        self.program = runpy.run_path(str(SCRIPT))['main'].__globals__
+        for context in (patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'path', list(sys.path))):
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
+        self.mailbox_root = self.root.resolve()
+
+    def run_main(self, *args, stream=io.StringIO):
+        out, err = stream(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                status = self.program['main'](list(args))
+            except SystemExit as exit_:
+                status = exit_.code
+        return status or 0, out.getvalue(), err.getvalue()
+
+    def executed(self, *args):
+        with patch.object(os, 'execv') as execv:
+            self.run_main('--mailbox', str(self.root), *args)
+        execv.assert_called_once()
+        return execv.call_args.args[1]
+
+    def script_command(self, script, *args):
+        path = self.mailbox_root / '.agents/skills/mailbox-orchestrator/scripts' / script
+        return [sys.executable, '-B', str(path), '--root', str(self.mailbox_root), *args]
+
+    def test_hook_commands_run_the_installed_script_on_the_selected_mailbox(self):
+        for command in ('create', 'status', 'remove'):
+            with self.subTest(command=command):
+                self.assertEqual(self.executed('hook', command),
+                                 self.script_command('arguslog_hook.py', command))
+
+    def test_orchestrator_commands_forward_their_arguments(self):
+        self.assertEqual(self.executed('orchestrator', 'pause', '--endpoint', MISSING),
+                         self.script_command('status_round_runner.py', 'wake-control', '--state', 'paused',
+                                             '--endpoint', MISSING))
+        self.assertEqual(self.executed('orchestrator', 'task', '--project', 'demo', '--', '--root'),
+                         self.script_command('new_task.py', '--project', 'demo', '--', '--root'))
+        status, _, err = self.run_main('--mailbox', str(self.root), 'orchestrator', 'resume', '--sta', 'paused')
+        self.assertEqual((status, err), (2, self.program['USAGE'] + '\n'))
+
+    def test_team_commands_forward_to_the_installed_launcher(self):
+        team = str(self.mailbox_root / 'copilot-mailbox/team')
+        self.assertEqual(self.executed('team', 'start', 'demo'), [team, '--new-team', '--detach', 'demo'])
+        self.assertEqual(self.executed('team', 'transition-status'), [team, 'transition-status'])
+        self.assertEqual(self.executed('team', 'ui'),
+                         [str(SCRIPT.parent / 'team'), '--mailbox', str(self.mailbox_root)])
+        status, _, _ = self.run_main('--mailbox', str(self.root), 'team', 'start', '--attach', '--detach', 'demo')
+        self.assertEqual(status, 2)
+
+    def test_standalone_orchestrator_needs_a_terminal(self):
+        with patch.object(sys, 'stdin', io.StringIO()):
+            status, _, err = self.run_main('--mailbox', str(self.root), 'orchestrator', 'start')
+        self.assertEqual((status, err),
+                         (1, 'Standalone orchestrator startup requires an interactive terminal.\n'))
+        terminal = Mock(isatty=Mock(return_value=True))
+        with patch.object(sys, 'stdin', terminal):
+            command = self.executed('orchestrator', 'start')
+        self.assertEqual(command, [str(self.mailbox_root / 'copilot-mailbox/start'), 'orchestrator'])
+
+    def test_help_catalog_and_refusals_need_no_mailbox(self):
+        self.assertIn('usage:', self.run_main()[1])
+        catalog = json.loads(self.run_main('capabilities')[1])
+        for spec in catalog['commands']:
+            with self.subTest(spec=spec['argv']):
+                self.assertIn(' '.join(spec['argv']), self.run_main(*spec['help_argv'])[1])
+                self.assertTrue(json.loads(self.run_main('--json', *spec['help_argv'])[1])['ok'])
+        for args in (('capabilities', 'extra'), ('team', 'status', 'extra'), ('unknown',)):
+            with self.subTest(args=args):
+                status, out, _ = self.run_main('--json', *args)
+                self.assertEqual((status, json.loads(out)['error']['code']), (2, 'invalid_arguments'))
+        status, out, _ = self.run_main('--json', 'team', 'ui')
+        self.assertEqual((status, json.loads(out)['error']['code']), (2, 'interactive_required'))
+        self.assertIn('1.0.0', json.loads(self.run_main('--json', '--version')[1])['data']['text'])
+
+    def test_unavailable_mailbox_gives_one_fixed_line(self):
+        missing = str(self.base / 'private missing mailbox')
+        line = self.program['UNAVAILABLE']
+        self.assertEqual(self.run_main('--mailbox', missing, 'hook', 'status'), (1, '', line + '\n'))
+        status, out, _ = self.run_main('--json', '--mailbox', missing, 'hook', 'status')
+        self.assertEqual((status, json.loads(out)['error']),
+                         (1, {'code': 'operation_unavailable', 'message': line}))
+
+    def test_machine_result_of_a_script_is_validated(self):
+        cases = {'valid': (0, '{"state": "x"}', 0, None), 'not json': (0, 'raw', 1, 'invalid_response'),
+                 'not finite': (0, '{"a": NaN}', 1, 'invalid_response'),
+                 'failed': (3, '', 3, 'operation_failed'), 'signalled': (-9, '', 137, 'operation_failed')}
+        for name, (code, stdout, expected, error) in cases.items():
+            with self.subTest(name), patch.object(
+                    subprocess, 'run', return_value=subprocess.CompletedProcess([], code, stdout, 'SECRET')):
+                status, out, _ = self.run_main('--json', '--mailbox', str(self.root), 'hook', 'status')
+                self.assertEqual((status, json.loads(out).get('error', {}).get('code')), (expected, error))
+                self.assertNotIn('SECRET', out)
+
+    def team_call(self, snapshot, *args, confirmed=True, tty=False):
+        sys.path.insert(0, str(SCRIPT.parent / 'copilot-mailbox'))
+        import team_control
+        import team_stop
+        import team_ui_data
+
+        def stop_managed(root, managed, role=None, before_stop=None):
+            if before_stop:
+                before_stop()
+
+        class Output(io.StringIO):
+            def isatty(self):
+                return tty
+
+        terminal = Mock(isatty=Mock(return_value=tty))
+        with patch('shutil.which', return_value='/fixture/tmux'), \
+                patch.object(team_control, 'managed_team', return_value=snapshot), \
+                patch.object(team_control, 'stop_managed', side_effect=stop_managed), \
+                patch.object(team_stop, 'run_background_stops', return_value=confirmed), \
+                patch.object(team_ui_data, 'reconnect') as reconnect, \
+                patch.object(sys, 'stdin', terminal):
+            return (*self.run_main('--mailbox', str(self.root), 'team', *args, stream=Output), reconnect)
+
+    def test_team_status_and_stop_report_the_managed_team(self):
+        snapshot = {'panes': {'orchestrator': '%1'}, 'projects': ['demo']}
+        status, out, _, _ = self.team_call(snapshot, 'status')
+        self.assertEqual(json.loads(out), {'running': True, 'workers': [{'slot': 'demo', 'running': False}]})
+        self.assertEqual(json.loads(self.team_call(None, 'status')[1]), {'running': False, 'workers': []})
+        status, out, err, _ = self.team_call(snapshot, 'stop', confirmed=False)
+        self.assertEqual((status, err), (0, 'A background process did not confirm its stop.\n'))
+        self.assertEqual(json.loads(out), {'stopped': True, 'worker': None, 'background_confirmed': False})
+        status, out, err, _ = self.team_call(snapshot, 'stop', '--worker', 'demo')
+        self.assertEqual((json.loads(out)['background_confirmed'], err), (None, ''))
+
+    def test_team_reconnect_needs_a_team_and_a_terminal(self):
+        snapshot = {'panes': {}, 'projects': []}
+        status, _, err, _ = self.team_call(None, 'reconnect')
+        self.assertEqual((status, err), (1, self.program['TEAM_ERROR'] + '\n'))
+        status, _, err, reconnect = self.team_call(snapshot, 'reconnect')
+        self.assertEqual((status, err), (1, 'Reconnect requires an interactive terminal.\n'))
+        reconnect.assert_not_called()
+        status, _, _, reconnect = self.team_call(snapshot, 'reconnect', tty=True)
+        self.assertEqual(status, 0)
+        reconnect.assert_called_once_with(self.mailbox_root, snapshot)
 
 
 class ManagedLauncher(unittest.TestCase):

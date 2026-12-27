@@ -355,6 +355,17 @@ def role_launch_lock(root, managed, transition):
             os.close(descriptor)
 
 
+def record_session(lock, command):
+    """Name the session the command was given in the orchestrator lock this process keeps through exec."""
+    flags = command[:command.index("--")] if "--" in command else command
+    if "--session-id" not in flags:
+        return
+    session = flags[flags.index("--session-id") + 1]
+    # Without the record only the Arguslog hook waits; the orchestrator still starts.
+    with contextlib.suppress(OSError):
+        os.write(lock, json.dumps({"session_id": session}).encode("utf-8"))
+
+
 def launch_wakeable_codex(plugin, command, root, route, cwd):
     server_settings = []
     # Codex can filter inherited variables for either role before running skill commands.
@@ -433,6 +444,7 @@ def main(on_ready=None, *, managed=False, transition_prompt=None, transition_cla
         parser.exit(2, "Choose a project ID from projects.json.\n")
     if args.resume and not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", args.resume):
         parser.exit(2, "Enter the full Copilot session UUID.\n")
+    orchestrator_lock = None
     try:
         extra_directories = []
         if watcher:
@@ -447,7 +459,10 @@ def main(on_ready=None, *, managed=False, transition_prompt=None, transition_cla
             # Keep the lock in the foreground CLI process through exec; the kernel
             # releases it on exit. Never delete the inode while a listener owns it.
             with role_launch_lock(root, managed, transition_prompt is not None):
-                hold_exclusive_lock(root / (WATCHER_LOCK if watcher else ORCHESTRATOR_LOCK))
+                lock = hold_exclusive_lock(root / (WATCHER_LOCK if watcher else ORCHESTRATOR_LOCK))
+                if not watcher:
+                    os.ftruncate(lock, 0)  # The previous holder's session is over.
+                    orchestrator_lock = lock
     except TransitionHeld:
         parser.exit(1, TRANSITION_HELD + "\n")
     except BlockingIOError:
@@ -495,6 +510,8 @@ def main(on_ready=None, *, managed=False, transition_prompt=None, transition_cla
             launch_wakeable_codex(plugin, command, root, route, cwd)
             if transition_prompt is not None:
                 parser.exit(1, "Could not verify the replacement Codex session.\n")
+        if orchestrator_lock is not None:
+            record_session(orchestrator_lock, command)
         os.execvp(command[0], command)
     except OSError:
         parser.exit(1, {"copilot": "Copilot CLI", "codex": "Codex CLI", "claude": "Claude Code"}[args.harness]

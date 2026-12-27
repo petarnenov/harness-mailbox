@@ -32,7 +32,7 @@ REPARENT_TIMEOUT = 5.0
 BACKGROUND_TIMEOUT = 30
 RESULT_LIMIT = 512
 MIN_PIPE_FD = 10
-BACKGROUND_SCRIPTS = ("status_round_runner.py", "watch_factory.py")
+BACKGROUND_SCRIPTS = ("status_round_runner.py", "watch_factory.py", "arguslog_hook.py")
 SCRIPTS_DIRECTORY = (".agents", "skills", "mailbox-orchestrator", "scripts")
 WATCHER_WINDOW = "watcher"
 STOPPER_REFUSALS = frozenset({
@@ -85,7 +85,7 @@ def background_commands(root):
 
 
 def run_background_stops(root, run=subprocess.run):
-    """Stop the runner and the watcher; True when both confirmed. Their output is never relayed."""
+    """Stop the background processes; True when all confirmed. Their output is never relayed."""
     confirmed = True
     for command in background_commands(root):
         try:

@@ -46,6 +46,8 @@ htmlcov/
 /next-work/
 /.team-runtime-backups/
 /.status-round-runner.lock
+/.arguslog-hook/
+/arguslog-projects.json
 /watch-runs/
 /incidents/
 /.watch-factory.lock

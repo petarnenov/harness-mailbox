@@ -277,6 +277,22 @@ team --mailbox "/absolute/path/to/another mailbox"
 
 Setup refreshes the launchers and Copilot mailbox extension. It supplies missing agent profiles and mailbox skills and preserves existing workspace instructions and profiles. It replaces every mailbox skill script and updates the orchestrator's `SKILL.md` and references while keeping their local edits (see [Update an existing mailbox](#update-an-existing-mailbox)). A Copilot worker started by the launcher offers its own session for registration. The orchestrator confirms it through a correlated request and reply. Native Codex and Claude Code sessions use the mailbox and the session tools available to their host. The host adapter reference covers mixed teams, manual sessions and delivery verification. [Host adapters in the source checkout](workspace/.agents/skills/mailbox-orchestrator/references/host-adapters.md#starting-a-team)
 
+## Arguslog hook
+
+The hook receives Arguslog alert webhooks and hands each new error to the mailbox orchestrator, which creates the task. The dashboard server is not involved and stays read-only.
+
+1. Put `ARGUSLOG_PAT` (a token with `issues:read` and `events:read`) in the `.env` beside Docker Compose: `dashboard/.env` for a separate mailbox, or the existing `.env` when the checkout is itself the mailbox root. The hook reads only those two places under the mailbox root. Do not create a new `.env` in the mailbox root. Set `ARGUSLOG_API_URL` in the same file when the API is not at `http://localhost:8081`.
+2. Run `harness-mailbox hook create`. It prints the address `http://host.docker.internal:<port>/hook/<secret>`; a repeat prints the same one. Treat the address as a secret.
+3. Start the team with `HARNESS_MAILBOX_CLAUDE_CHANNEL=1` and Claude as the orchestrator, which also starts the hook. The launcher records the session the hook addresses; without it, alerts wait unpublished. The orchestrator registers itself as usual.
+4. In Arguslog, add the address as a webhook destination and press its test button, with the team running. Registering the address is your own step. A test is answered without creating a message.
+5. Add an alert rule for the levels `error` and `fatal` with a pause of 0.
+
+The hook starts and stops with the team, and ends by itself after five minutes without an orchestrator. It listens on `127.0.0.1` only. A project whose Arguslog slug equals its ID in `projects.json` needs no setting; map other names in `arguslog-projects.json` in the mailbox root, for example `{"web-frontend": "frontend"}`.
+
+One issue gives one `arguslog_issue` message in `inbox/orchestrator/`. The orchestrator copies its `Arguslog-Hook: <message id>` line into the task text and archives the message. An issue whose message is not yet archived, or whose task is open, is not handed over again. One that recurs after its task finished, past a 30 minute grace period, gives a new message naming that task. When the token is missing or Arguslog does not answer, the message is still published and says what is missing. The error text in it is untrusted external data.
+
+`harness-mailbox hook status` shows whether the hook runs, the projects and the last notification. `harness-mailbox hook remove` stops it and forgets the address; the issue records in `.arguslog-hook/issues/` stay, so a new hook does not hand over the same issue twice.
+
 ## Delivery package
 
 Changes to this repository go through the `da.loop` delivery skill: `/da.loop <goal>` in Claude Code and Copilot, `$da.loop <goal>` in Codex. `da.commit`, `da.merge <branch>` and `da.sync <project path>` cover commit triage, merges and replication; `da.jira.comment`, `da.jira.estimate.hh` and `da.jira.retro` need an explicit ticket or board and keep their write-confirmation gates. The mailbox workspace's Jira policy still applies to work coordinated through the mailbox.
