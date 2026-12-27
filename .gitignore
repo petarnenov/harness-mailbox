@@ -106,3 +106,7 @@ static/unity/TemplateData/
 # Local provenance and source archives
 /.claude/skills/*/references/*-origin/
 /.claude/skills/*/references/upstream.json
+
+# Local integration locks
+/.ai-assistant-bot-integration.lock
+/ai-assistant-bot-integration.lock
