@@ -6,6 +6,7 @@ const DECISION = /^\s*(?:- )?lesson-decision\s*:/;
 const DECISION_LINE = /^(?:- )?lesson-decision: (F[1-9]\d*) -> (?:(K\d{2})|none \((.+)\))\s*$/;
 const PR_REVIEW = /^\s*(?:- )?pr-review\s*:/;
 const PR_REVIEW_LINE = /^(?:- )?pr-review: (?:none|#\d+ blocking=(\d+)|#\d+ unavailable \((.+)\))\s*$/;
+const PR_SUMMARY = /^\s*(?:- )?(?:the )?(?:automated )?(?:PR|Pull Request|Codex)\b/i;
 const REPORTED_COUNTS = [/\bBLOCKING=(\d+)/gi, /(?<![\w#.])(\d+) blocking(?= (?:findings?|and)\b|\s*(?:[,;.:()]|$))/gi,
     /\bblocking (\d+)(?=\s*(?:[,;.):]|$))/gi];
 const BLOCK_VERDICT = /(?:: |\bVERDICT=)BLOCK\b/;
@@ -52,7 +53,8 @@ function reportedBlocking(line) {
     return counts.length ? Math.max(...counts) : Number(BLOCK_VERDICT.test(line));
 }
 
-const reviewReports = (review) => review.filter((line) => !FINDING.test(line) && !PR_REVIEW.test(line)).map(reportedBlocking);
+const largestReport = (review) => Math.max(0, ...review
+    .filter((line) => !FINDING.test(line) && !PR_REVIEW.test(line)).map(reportedBlocking));
 
 function findingGaps({ findings, malformed }, review) {
     const gaps = [];
@@ -60,7 +62,7 @@ function findingGaps({ findings, malformed }, review) {
         gaps.push(`${malformed} malformed \`blocking-finding:\` line(s); expected \`blocking-finding: F1 <text>\` (step 7)`);
     }
     duplicates(findings.map(({ id }) => id)).forEach((id) => gaps.push(`finding ${id} is listed twice (step 7)`));
-    const reported = Math.max(0, ...reviewReports(review));
+    const reported = largestReport(review.filter((line) => !PR_SUMMARY.test(line)));
     const listed = findings.filter(({ fromPr }) => !fromPr).length;
     if (listed < reported) {
         gaps.push(`\`## Review\` reports ${reported} blocking finding(s) but lists ${listed} \`blocking-finding:\` line(s) (step 7)`);
@@ -125,7 +127,7 @@ export function lessonDecisionCounts(lines) {
     const { findings } = parseFindings(review);
     const { decisions } = parseDecisions(linesUnder(lines, '## Retro'));
     return {
-        blocking: findings.length || reviewReports(review).reduce((sum, count) => sum + count, 0),
+        blocking: findings.length || largestReport(review),
         decided: decisions.length,
         filed: decisions.filter(({ lesson }) => lesson).length,
     };

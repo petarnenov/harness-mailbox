@@ -76,6 +76,16 @@ test('a later round that repeats a finding does not raise the count', () => {
     assert.deepEqual(gaps({ review, retro: ['lesson-decision: F1 -> K01'] }), []);
 });
 
+test('a summary of the Pull Request review is not a finding of another review', () => {
+    const pr = 'pr-review: #22 blocking=1';
+    const finding = 'blocking-finding: F1 PR strategies run without a bound';
+    const retro = ['lesson-decision: F1 -> K01'];
+    for (const summary of ['PR review: 1 blocking', '- Codex review of the change: 1 blocking']) {
+        assert.deepEqual(gaps({ pr, review: [summary, finding], retro }), [], summary);
+    }
+    assert.match(gaps({ pr, review: ['code r1: 1 blocking', finding], retro }).join('\n'), /reports 1 .* lists 0/);
+});
+
 test('prose about blocking work is not a finding count', () => {
     assert.deepEqual(gaps({ review: ['the pool holds 8 blocking threads', 'no BLOCK rounds'] }), []);
 });
@@ -132,7 +142,7 @@ test('learn.mjs check prints the totals and fails on a missing decision', (t) =>
 });
 
 test('learn.mjs check counts the reported findings of older logs without failing them', (t) => {
-    const output = checkedRepository(t, runLog({ review: ['r1: 2 blocking'], pr: null, loop: 'da.loop@2026-12-28.2' }));
+    const output = checkedRepository(t, runLog({ review: ['r1: 2 blocking', 'r2: 2 blocking', 'r3: PASS'], pr: null, loop: 'da.loop@2026-12-28.2' }));
     assert.match(output, / blocking=2 decided=0 filed=0$/m);
     assert.doesNotMatch(output, /2026-12-29-sample\.md: /);
 });
