@@ -18,7 +18,8 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { lessonSections, mentionsLogName, visibleLines } from './run-close-hook.mjs';
+import { lessonDecisionCounts, lessonDecisionGaps } from './lesson-decisions.mjs';
+import { lessonSections, mentionsLogName, needsLessonDecisions, visibleLines } from './run-close-hook.mjs';
 
 const LEDGER = '.claude/skills/da.loop/lessons.md';
 const BOOKS = {
@@ -473,10 +474,21 @@ function runLogs(root) {
             if (!name.endsWith('.md')) continue;
             const [head, ...lines] = visibleLines(read(path.join(abs, name)));
             const { markers, recurred, evidence } = lessonSections(lines);
-            logs.push({ name, dir, ...runHeader(head), markers, recurred, uses: lessonUses(evidence) });
+            logs.push({ name, dir, head, lines, ...runHeader(head), markers, recurred, uses: lessonUses(evidence) });
         }
     }
     return logs;
+}
+
+const isActive = (log) => log.valid && ['running', 'waiting-user'].includes(log.status);
+
+function decisionTotals(logs) {
+    const totals = { blocking: 0, decided: 0, filed: 0 };
+    for (const log of logs) {
+        const counts = lessonDecisionCounts(log.lines);
+        Object.keys(totals).forEach((key) => { totals[key] += counts[key]; });
+    }
+    return Object.entries(totals).map(([key, count]) => `${key}=${count}`).join(' ');
 }
 
 // The original UTC start survives resumes, renames and copies across both log directories.
@@ -609,6 +621,9 @@ function cmdCheck(root) {
         if (!mentionsLogName(runsSection, log.name)) {
             errors.push(`run log ${log.name} has no row under ## Runs`);
         }
+        if (!isActive(log) && needsLessonDecisions(log.head)) {
+            lessonDecisionGaps(log.lines, read(ledgerFile)).forEach((gap) => errors.push(`${log.name}: ${gap}`));
+        }
     }
 
     if (/\|[^\n]*\|\n\s*\n\s*\|/.test(runsSection)) {
@@ -680,7 +695,7 @@ function cmdCheck(root) {
     }
 
     const status = errors.length ? 'FAIL' : 'OK';
-    console.log(`LESSONS=${status} lessons=${parsed.rows.length} runs=${logs.length} invalid=${logs.filter(log => !log.valid).length}`);
+    console.log(`LESSONS=${status} lessons=${parsed.rows.length} runs=${logs.length} invalid=${logs.filter(log => !log.valid).length} ${decisionTotals(logs)}`);
     [...errors.map((line) => `error    ${line}`), ...warnings.map((line) => `warn     ${line}`)]
         .forEach((line) => console.log(line));
     return errors.length ? 1 : 0;

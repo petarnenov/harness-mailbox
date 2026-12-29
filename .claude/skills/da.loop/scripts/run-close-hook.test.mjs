@@ -205,7 +205,7 @@ test('requiresAdrReview needs both tracked ADRs and a code writer delegation', (
 const G2_GAP = '`tier: HIGH` run without a `G2: approved|authorized` line under `## Gates` (step 9)';
 function g2Log({ tier = 'HIGH', status = 'done', loop = 'da.loop@2026-12-03.1', gates = ['- G2: approved by the user'], heading = 'Gates' } = {}) {
     return [`# sample ticket: none tier: ${tier} start: 2026-12-03T10:00Z status: ${status} step: 10 loop: ${loop}`,
-        '## Tasks', '- [x] T1 · done', ...(heading === null ? [] : [`## ${heading}`, ...gates]), '## Evidence', 'LESSONS=OK',
+        '## Tasks', '- [x] T1 · done', '## Review', 'pr-review: none', ...(heading === null ? [] : [`## ${heading}`, ...gates]), '## Evidence', 'LESSONS=OK',
         '## Report', 'Changed one file.', '## Retro', 'No friction.', 'recurred: none', ''].join('\n');
 }
 test('C10 a done HIGH run at da.loop@2026-12-03.1 without a G2 line has the G2 gap', () => {

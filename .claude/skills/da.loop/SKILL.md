@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-21.2
+LOOP: da.loop@2026-12-29.1
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -238,6 +238,9 @@ A run is closed only when all of these hold:
 - a header with a final status (`done`, `escalated` or `stopped`) and `step: 10`;
 - a non-empty `## Report` with the step 9 report (the chat report is a copy of it);
 - a `## Retro` with retro text and exactly one `recurred:` line;
+- for a header `loop:` of `da.loop@2026-12-29.1` or later: one `blocking-finding:` line per blocking finding and
+  exactly one `pr-review:` line under `## Review` (steps 7 and 8), and one `lesson-decision:` line per finding under
+  `## Retro` (step 10.2);
 - its row under `## Runs` in `lessons.md`;
 - a `LESSONS=OK|FAIL` line under `## Evidence`;
 - for `done` only: every task ticked;
@@ -470,6 +473,16 @@ blocking; outside-scope changes are findings. Write every finding under `## Revi
 one-line scenario) so a later session can reuse it; never log only a pointer to a chat report. Findings are
 never posted externally automatically.
 
+Every blocking finding of the G1 spec review, a code review or the Pull Request review also gets one machine line under
+`## Review`, outside code fences, with an id that is unique in the run and is kept across fix rounds:
+
+```text
+blocking-finding: F1 <one-line scenario>
+blocking-finding: F2 PR <one-line scenario of a P0 or P1 comment of the Pull Request review>
+```
+
+The number of these lines is the `blocking review` value of the run row in `lessons.md`.
+
 ### 8. Fix and G2
 
 Reopen the owner of an in-scope finding. Blocking/should-fix issues require scoped verification and reviewer
@@ -478,6 +491,13 @@ possible and send the changed diff plus finding ids. Out-of-scope/pre-existing i
 proposed (standing rule on strict task scope); they stay untouched and unreported unless they block a criterion.
 Completion requires every in-scope AC passed and no unresolved blocking/should-fix finding; a reviewer
 suggestion outside the scope is dropped, an in-scope one is fixed or recorded as not applicable. User exclusions/acceptances cannot be invented by the loop.
+
+An automated review arrives after the Pull Request is opened, usually within two minutes. When the run opens an
+authorized Pull Request, poll its reviews and comments for up to 10 minutes. Until the review is read, do not close the
+run and do not report the Pull Request as ready to merge. When the Pull Request is opened after the run was closed, set
+the run back to `running` and close it again after the review. Record exactly one line under `## Review`:
+`pr-review: none` (the run opened no Pull Request), `pr-review: #22 blocking=1` (the number of P0 and P1 comments) or
+`pr-review: #22 unavailable (<reason>)` when no review arrived in that time.
 
 If PR comments are in scope, read all pages of review threads with the configured repository-host CLI,
 with ids, author, resolved state, location and text. Classify against applicable rules, route accepted changes
@@ -503,9 +523,20 @@ Missing usage is `unavailable`, never estimated. Do not make unavailable account
 
 The loop learns from every run by itself. After drafting the report, in the same run:
 
-1. Write the retro from concrete friction; `none` is a valid answer. End `## Retro` with `recurred: K12, K30`
+1. Write the retro from concrete friction. End `## Retro` with `recurred: K12, K30`
    when an already applied rule's signal showed up again, otherwise `recurred: none`.
-2. File each reusable lesson as one row under `## Lessons` in `lessons.md`: `target: conventions §K<n> (P1|P2|P3)`,
+2. Decide for every `blocking-finding:` line whether it teaches a reusable lesson, and write exactly one line per finding
+   under `## Retro`, before the `recurred:` line:
+
+   ```text
+   lesson-decision: F1 -> K01
+   lesson-decision: F2 -> none (covered by §K<n>.<m>, the writer did not apply it)
+   ```
+
+   A lesson is reusable when the same mistake can happen in another file or a later task and no current rule states how
+   to avoid it. `none` needs the concrete reason: the rule that already covers it, or why it cannot happen again.
+   Several findings may name the same lesson. Friction without a blocking finding can also give a lesson.
+   File each reusable lesson as one row under `## Lessons` in `lessons.md`: `target: conventions §K<n> (P1|P2|P3)`,
    `target: tests §T<n> (P1|P2|P3)` or, for a mailbox orchestrator lesson, `target: orchestrator §O<n> (P1|P2|P3)`
    (book `workspace/.agents/skills/mailbox-orchestrator/references/rulebook.md`; evidence may be an incident id or a
    `docs/retrospectives/` path) — the section that owns the concern — one imperative `rule` sentence
@@ -571,8 +602,8 @@ The loop learns from every run by itself. After drafting the report, in the same
    and `git diff FETCH_HEAD...HEAD` for unrelated changes and collaboration artifacts. Stop before
    publication on any mismatch. Record the verified task HEAD and push only that task branch to origin.
    Open or reuse a PR from that branch to PARENT. Record its repository, number, URL, base and head SHA.
-   Merge immediately once required checks and branch protections allow it. Wait for optional review
-   only if requested, then address findings and require approval for the final revision. Monitor pending
+   Merge once required checks and branch protections allow it and the `pr-review:` line of step 8 is recorded.
+   Wait for any other optional review only if requested, then address findings and require approval for the final revision. Monitor pending
    checks. Immediately before merging, re-read the open PR and verify repository, source branch, PARENT,
    diff, checks and any requested approval against the verified head. Require that exact head SHA in the
    merge request. On drift, stop the merge and revalidate the changed inputs. Never bypass protections.
