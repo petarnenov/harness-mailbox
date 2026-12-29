@@ -28,6 +28,7 @@ const HOOK_FILES = ['.claude/hooks/path-guard.py', '.claude/skills/da.loop/scrip
 const RENDERER = '.claude/skills/da.loop/scripts/render-agents.mjs';
 const LEARN = '.claude/skills/da.loop/scripts/learn.mjs';
 const LOOP_TESTS = ['.claude/skills/da.loop/scripts/learn.test.mjs', '.claude/skills/da.loop/scripts/run-close-hook.test.mjs',
+    '.claude/skills/da.loop/scripts/lesson-decisions.test.mjs',
     '.claude/skills/da.loop/scripts/adr-gate-hook.test.mjs', '.claude/skills/da.loop/scripts/g1-spec-review-hook.test.mjs',
     '.claude/skills/da.loop/scripts/hook-wiring.test.mjs', '.claude/skills/da.loop/scripts/hook-matrix.test.mjs'];
 const LEDGER = '.claude/skills/da.loop/lessons.md';
