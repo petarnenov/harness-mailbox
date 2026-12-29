@@ -8,6 +8,14 @@
         "cwd": ".",
         "timeoutSec": 10
       }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "f=\"$(git rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/run-close-hook.mjs\"; [ -f \"$f\" ] || exit 0; command -v node >/dev/null || { echo \"da.loop hook not run: node is not on PATH\" >&2; exit 1; }; exec node \"$f\"",
+        "cwd": ".",
+        "timeoutSec": 10
+      }
     ]
   }
 }

@@ -10,15 +10,17 @@ The workflow in `SKILL.md` is shared across supported hosts. This file records r
 | canonical agents | `.claude/agents/*.md` | `.claude/agents/*.md`, rendered into `.codex/agents/` | `.claude/agents/*.md`, rendered into `.github/agents/` |
 | renderer | `.claude/skills/da.loop/scripts/render-agents.mjs` | same renderer | same renderer |
 | G1 hook config | `.claude/settings.json`, skill frontmatter and `.claude/skills/da.loop/scripts/g1-spec-review-hook.mjs` | `.codex/hooks.json` | `.github/hooks/da-loop.json` |
-| run close hook | `.claude/settings.json` and skill frontmatter (Stop) and `.claude/skills/da.loop/scripts/run-close-hook.mjs` | `.codex/hooks.json` (Stop), trust once with `/hooks` | none (no Stop event); pre-flight reports the unclosed run at the next start |
-| ADR gate | writer agent Stop hook (`.claude/skills/da.loop/scripts/adr-gate-hook.mjs --event writer-done`) marks the run; `.claude/settings.json` and skill PreToolUse (`Agent\|AskUserQuestion`) and Stop gate it | none (no per-agent hook); step 5 text and closing contract (`ADR-review: PASS`) | none (no per-agent hook); step 5 text and closing contract via pre-flight |
+| run close hook | `.claude/settings.json` and skill frontmatter (Stop) and `.claude/skills/da.loop/scripts/run-close-hook.mjs` | `.codex/hooks.json` (Stop), trust once with `/hooks` | `.github/hooks/da-loop.json` (`agentStop`) |
+| ADR gate | writer agent Stop hook (`.claude/skills/da.loop/scripts/adr-gate-hook.mjs --event writer-done`) marks the run; `.claude/settings.json` and skill PreToolUse (`Agent\|AskUserQuestion`) and Stop gate it | none (no per-agent hook); step 5 text and closing contract (`ADR-review: PASS`) | none (no per-agent hook); step 5 text and closing contract on `agentStop` |
 | path guard | `.claude/hooks/path-guard.py` | role boundary in the agent prompt plus diff review | role boundary in the agent prompt plus diff review |
 | run logs | `.claude/goal-runs/` | same | same |
 
 All three hosts follow the lesson evidence format in `SKILL.md` (Durable state) and run the same
 `sh .claude/skills/da.loop/scripts/da-node.sh learn.mjs validate` after preflight. The main conversation
 records applicability, actual use, observed results and recurrence. No hook supplies or infers evidence.
-Copilot uses the same step 10 and next-start audit even without a Stop event.
+Copilot CLI ends a turn with the `agentStop` event and accepts the same `decision: block` answer as the other hosts (GitHub
+hooks reference, read 2026-12-29; not yet confirmed in a live Copilot session). The same reference says that Copilot CLI
+also reads `.claude/settings.json`; if it runs both registrations, the hook counts one block for that stop.
 
 Canonical agents are maintained in `.claude/agents/`. After changing an agent, run the repository renderer from the root and review generated adapters. Do not edit rendered adapters by hand. Preserve existing host configuration when merging hook or agent registrations.
 
