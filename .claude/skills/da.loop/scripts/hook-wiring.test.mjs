@@ -66,7 +66,7 @@ const everyHookCommand = () => [
 
 test('every hook command on every host reports a missing node instead of passing silently', () => {
     const commands = everyHookCommand();
-    assert.equal(commands.length, 15);
+    assert.equal(commands.length, 16);
     for (const command of commands) {
         assert.ok(command.includes(`{ echo "${NODE_MISSING}" >&2; exit 1; }`), command);
         assert.ok(!command.includes('! command -v node >/dev/null ||'), command);

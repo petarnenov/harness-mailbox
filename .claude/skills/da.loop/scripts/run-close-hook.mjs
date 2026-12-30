@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // da.loop hook: a run never ends before its closing steps — step 9 report and step 10 retro and ledger — are done.
 //
-// Hosts: Claude Code (`.claude/settings.json` and skill frontmatter) and Codex (`.codex/hooks.json`) call it on Stop. Copilot has no Stop
-// event; there pre-flight reports the same gaps through `closingGaps()` at the next start.
+// Hosts: Claude Code (`.claude/settings.json` and skill frontmatter) and Codex (`.codex/hooks.json`) call it on Stop, Copilot CLI
+// (`.github/hooks/da-loop.json`) on agentStop. Pre-flight reports the same gaps through `closingGaps()`.
 // - The run is the run log under `.claude/goal-runs/` modified last, and only when modified within
 //   RECENT_MS, so a session that is not driving a run is never gated by an old log.
 // - `status: running` ends no turn: continue the run, or set `waiting-user`, `escalated`, `stopped` or `done`.
@@ -11,7 +11,8 @@
 //   `git status --porcelain=v1 -uall` prints nothing (everything the run changed is committed).
 // - `status: waiting-user` (a pending question or gate) passes.
 // Blocks are capped at MAX_STOP_BLOCKS per run log, counted in a `<log>.closehook` side file, so a run that
-// cannot be closed never traps the session. Node >= 18, no dependencies.
+// cannot be closed never traps the session. A host may run two registrations of this hook for one stop; calls within
+// SAME_STOP_MS of the last counted block repeat that block without counting it. Node >= 18, no dependencies.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +21,7 @@ import { adrDirs } from './adr-gate-hook.mjs';
 import { lessonDecisionGaps } from './lesson-decisions.mjs';
 
 const MAX_STOP_BLOCKS = 3;
+const SAME_STOP_MS = 5 * 1000;
 const RECENT_MS = 2 * 60 * 60 * 1000;
 const FINAL_STATUSES = new Set(['done', 'escalated', 'stopped']);
 const STATUS = /\bstatus: ([a-z-]+)/;
@@ -259,8 +261,15 @@ function currentRunLog(root, now) {
 }
 
 // True while this run log has blocks left; counts the block it grants.
+function answersCountedStop(counter) {
+    return fs.existsSync(counter) && Math.abs(Date.now() - fs.statSync(counter).mtimeMs) < SAME_STOP_MS;
+}
+
 function takeStopBlock(log) {
     const counter = log + '.closehook';
+    if (answersCountedStop(counter)) {
+        return true;
+    }
     const used = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) || 0 : 0;
     if (used >= MAX_STOP_BLOCKS) {
         return false;

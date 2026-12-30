@@ -80,10 +80,20 @@ test('a summary of the Pull Request review is not a finding of another review', 
     const pr = 'pr-review: #22 blocking=1';
     const finding = 'blocking-finding: F1 PR strategies run without a bound';
     const retro = ['lesson-decision: F1 -> K01'];
-    for (const summary of ['PR review: 1 blocking', '- Codex review of the change: 1 blocking']) {
+    const summaries = ['PR review: 1 blocking', '- the Pull Request review: 1 blocking', '- PR #22: 1 blocking',
+        ...['Copilot', 'Claude', 'Codex', 'Maria'].flatMap((reviewer) => [`${reviewer} review of PR #22: 1 blocking`,
+            `- ${reviewer} PR review: 1 blocking`, `${reviewer} review on the Pull Request: 1 blocking`])];
+    for (const summary of summaries) {
         assert.deepEqual(gaps({ pr, review: [summary, finding], retro }), [], summary);
     }
     assert.match(gaps({ pr, review: ['code r1: 1 blocking', finding], retro }).join('\n'), /reports 1 .* lists 0/);
+});
+
+test('a review that does not name the Pull Request counts as a review of the run, whoever wrote it', () => {
+    const labels = ['Copilot review', 'Claude review', 'Codex review', 'code review', 'pre-PR review', 'review before the PR'];
+    for (const label of labels) {
+        assert.match(gaps({ review: [`${label}: 1 blocking`] }).join('\n'), /reports 1 .* lists 0/, label);
+    }
 });
 
 test('prose about blocking work is not a finding count', () => {

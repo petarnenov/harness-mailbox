@@ -6,7 +6,10 @@ const DECISION = /^\s*(?:- )?lesson-decision\s*:/;
 const DECISION_LINE = /^(?:- )?lesson-decision: (F[1-9]\d*) -> (?:(K\d{2})|none \((.+)\))\s*$/;
 const PR_REVIEW = /^\s*(?:- )?pr-review\s*:/;
 const PR_REVIEW_LINE = /^(?:- )?pr-review: (?:none|#\d+ blocking=(\d+)|#\d+ unavailable \((.+)\))\s*$/;
-const PR_SUMMARY = /^\s*(?:- )?(?:the )?(?:automated )?(?:PR|Pull Request|Codex)\b/i;
+// The label must name the Pull Request; who wrote the review does not matter.
+const PR_SUMMARY = new RegExp([/^\s*(?:- )?(?:the )?(?:automated )?(?:PR|Pull Request)\b/,
+    /^\s*(?:- )?[\w@.-]+ (?:PR|Pull Request) review\b/,
+    /^[^:]*\breview (?:of|on|for) (?:the )?(?:PR|Pull Request)\b/].map(({ source }) => source).join('|'), 'i');
 const REPORTED_COUNTS = [/\bBLOCKING=(\d+)/gi, /(?<![\w#.])(\d+) blocking(?= (?:findings?|and)\b|\s*(?:[,;.:()]|$))/gi,
     /\bblocking (\d+)(?=\s*(?:[,;.):]|$))/gi];
 const BLOCK_VERDICT = /(?:: |\bVERDICT=)BLOCK\b/;
@@ -94,7 +97,7 @@ function decisionGaps({ decisions, malformed }, findings, lessons) {
     return gaps;
 }
 
-// The automated review of a Pull Request arrives after it is opened.
+// A review of a Pull Request arrives after it is opened.
 function prReviewGaps(review, findings) {
     const claims = review.filter((line) => PR_REVIEW.test(line));
     if (claims.length !== 1) {

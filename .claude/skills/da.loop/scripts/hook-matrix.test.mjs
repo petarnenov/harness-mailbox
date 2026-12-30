@@ -34,7 +34,7 @@ const states = (matrix) => Object.fromEntries(matrix.map(({ gate, cells }) => [g
 test('a checkout that names every hook is wired wherever the host has the gate and none elsewhere', (t) => {
     assert.deepEqual(states(hookMatrix(wiredCheckout(t))), {
         'g1-spec-review': ['wired', 'wired', 'wired'],
-        'run-close': ['wired', 'wired', 'none'],
+        'run-close': ['wired', 'wired', 'wired'],
         adr: ['wired', 'none', 'none'],
         'path-guard': ['wired', 'none', 'none'],
     });
@@ -70,7 +70,7 @@ test('the report prints one aligned row per gate under the host header', (t) => 
         'HOOKS=OK',
         'gate            claude   codex    copilot',
         'g1-spec-review  wired    wired    wired',
-        'run-close       wired    wired    none',
+        'run-close       wired    wired    wired',
         'adr             wired    none     none',
         'path-guard      wired    none     none',
     ]);

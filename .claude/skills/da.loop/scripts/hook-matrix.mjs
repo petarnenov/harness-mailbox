@@ -21,7 +21,7 @@ export const GATES = {
     'run-close': {
         claude: [[SETTINGS, 'run-close-hook.mjs'], [SKILL, 'run-close-hook.mjs']],
         codex: [['.codex/hooks.json', 'run-close-hook.mjs']],
-        copilot: null,
+        copilot: [['.github/hooks/da-loop.json', 'run-close-hook.mjs']],
     },
     adr: {
         claude: [[SETTINGS, 'adr-gate-hook.mjs'], [SKILL, 'adr-gate-hook.mjs'],

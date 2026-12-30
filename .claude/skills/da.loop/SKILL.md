@@ -23,7 +23,7 @@ hooks:
           command: 'f="$(git -C "${CLAUDE_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null)/.claude/skills/da.loop/scripts/adr-gate-hook.mjs"; [ -f "$f" ] || exit 0; command -v node >/dev/null || { echo "da.loop hook not run: node is not on PATH" >&2; exit 1; }; exec node "$f"'
 ---
 
-LOOP: da.loop@2026-12-29.1
+LOOP: da.loop@2026-12-29.2
 
 # DA Loop — harness-mailbox dashboard (Python + buildless JavaScript)
 
@@ -256,12 +256,17 @@ turn. `escalated` and `stopped` runs close the same way. Never end a turn with `
 work, or set `waiting-user` when a user decision is needed.
 
 Enforcement:
-- `scripts/run-close-hook.mjs` runs on Stop (Claude `.claude/settings.json` and skill frontmatter, `.codex/hooks.json`). It checks the run log
+- `scripts/run-close-hook.mjs` runs on Stop (Claude `.claude/settings.json` and skill frontmatter, `.codex/hooks.json`) and on `agentStop` (Copilot,
+  `.github/hooks/da-loop.json`). It checks the run log
   modified last, if that was within the last two hours. A turn cannot end while that log is `running`, or while it
   has a final status with closing gaps, a dirty working tree included. The hook blocks at most three times per log; the counter is
-  `<log>.closehook`, which is gitignored.
+  `<log>.closehook`, which is gitignored. Calls within five seconds of a counted block belong to the same stop and
+  are not counted again.
 - Pre-flight reports every unclosed run since `da.loop@2026-11-20.1` as `stale` on every host, Copilot included,
   so the next start closes it first.
+- A hook can be inactive (not trusted, not loaded or not supported by the installed host). Unless the hook is confirmed
+  active in this session, run `preflight.mjs` again after the last write to the run log and before the final report. No
+  `stale` line may name this run; finish the steps it lists first.
 
 ## Task checklist — required for every goal
 
@@ -478,7 +483,7 @@ Every blocking finding of the G1 spec review, a code review or the Pull Request 
 
 ```text
 blocking-finding: F1 <one-line scenario>
-blocking-finding: F2 PR <one-line scenario of a P0 or P1 comment of the Pull Request review>
+blocking-finding: F2 PR <one-line scenario of a blocking comment on the Pull Request>
 ```
 
 The number of these lines is the `blocking review` value of the run row in `lessons.md`.
@@ -492,12 +497,20 @@ proposed (standing rule on strict task scope); they stay untouched and unreporte
 Completion requires every in-scope AC passed and no unresolved blocking/should-fix finding; a reviewer
 suggestion outside the scope is dropped, an in-scope one is fixed or recorded as not applicable. User exclusions/acceptances cannot be invented by the loop.
 
-An automated review arrives after the Pull Request is opened, usually within two minutes. When the run opens an
+A review of the Pull Request can come from Copilot, Claude, Codex, another tool or a person; all follow the same rules. An
+automated review usually arrives within a few minutes after the Pull Request is opened. When the run opens an
 authorized Pull Request, poll its reviews and comments for up to 10 minutes. Until the review is read, do not close the
 run and do not report the Pull Request as ready to merge. When the Pull Request is opened after the run was closed, set
 the run back to `running` and close it again after the review. Record exactly one line under `## Review`:
-`pr-review: none` (the run opened no Pull Request), `pr-review: #22 blocking=1` (the number of P0 and P1 comments) or
+`pr-review: none` (the run opened no Pull Request), `pr-review: #22 blocking=1` (the number of blocking comments) or
 `pr-review: #22 unavailable (<reason>)` when no review arrived in that time.
+
+Judge a comment by its content, not by its label or author. It is blocking when it shows a wrong result, a security or
+data-loss risk, a broken contract or a missed criterion, or when a person asks for the change before the merge. Labels
+such as P0, P1, "critical" or "changes requested" are signs of a blocking comment; a comment without a label can be blocking
+too. When a comment with such a label is not blocking, write the reason under `## Review`. Count a problem that several
+reviewers report once. A prose summary of such a review names the Pull Request, for example
+`Copilot review of PR #22: 1 blocking`; a summary that does not name it counts as a review inside the run.
 
 If PR comments are in scope, read all pages of review threads with the configured repository-host CLI,
 with ids, author, resolved state, location and text. Classify against applicable rules, route accepted changes
